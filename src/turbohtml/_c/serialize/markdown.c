@@ -9083,10 +9083,12 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
 }
 
 #ifdef MD_CHECK_PASSES
-/* Abort unless the result as md_unfence_code leaves it, read afresh from its start, still has each code block it left
-   fenced inside the block's own code fence at the end of the block's text, as the writer assumed. Every rewrite that
-   changes which of the result's lines open or close a block comes before this reading, the code span rewrite included;
-   a result read on from an open block of the output's (scan) has no fresh start to read from. */
+/* Abort when the result as the writer's rewrites leave it, read afresh from its start, has a code block it left fenced
+   outside the block's own code fence at the end of the block's text in every reading, where the writer assumed it
+   inside. Every rewrite that changes which of the result's lines open or close a block comes before this reading, the
+   code span rewrite included; a result read on from an open block of the output's (scan) has no fresh start to read
+   from. The readings cover the states the output before the result may leave, so only none holding the fence is sure
+   to be wrong. */
 static void md_unfence_check(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len, const md_origin *marks,
                              Py_ssize_t mark_count) {
     if (ctx->scan.at >= 0) {
@@ -9102,7 +9104,11 @@ static void md_unfence_check(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t 
         }
         Py_ssize_t end = mark + 1 < mark_count ? marks[mark + 1].at : len;
         md_fence_reading_to(ctx, data, len, end, &reading);
-        if (reading.count > 0 && !md_reading_holds(&reading, -marks[mark].id, 0)) {
+        int held = 0;
+        for (int index = 0; index < reading.count; index++) {
+            held |= reading.scan[index].fence == '`' && reading.scan[index].fence_len == -marks[mark].id;
+        }
+        if (reading.count > 0 && !held) {
             abort();
         }
     }
@@ -9130,20 +9136,11 @@ static PyObject *md_unfence_code(const md_ctx *ctx, PyObject *result, md_origin 
         TH_WORK_STEP();
         rewritten |= marks[first].id > MD_ORIGIN_WRITER || marks[first].id == MD_ORIGIN_EITHER;
     }
-    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
-    Py_UCS4 room[MD_STACK_TEXT];
-#ifdef MD_CHECK_PASSES
-    if (first == mark_count) {
-        Py_UCS4 *whole = md_ucs4(result, room);
-        md_unfence_check(ctx, whole, len, marks, mark_count);
-        if (whole != room) {
-            PyMem_Free(whole);
-        }
-    }
-#endif
     if (first == mark_count) {
         return Py_NewRef(result);
     }
+    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+    Py_UCS4 room[MD_STACK_TEXT];
     Py_UCS4 *data = md_ucs4(result, room);
     if (data == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         return NULL;    /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -9308,9 +9305,6 @@ static PyObject *md_unfence_code(const md_ctx *ctx, PyObject *result, md_origin 
             written = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, text.data, text.len);
         }
     }
-#ifdef MD_CHECK_PASSES
-    md_unfence_check(ctx, unfenced ? text.data : data, unfenced ? text.len : len, marks, mark_count);
-#endif
     PyMem_Free(text.data);
     if (data != room) {
         PyMem_Free(data);
@@ -9810,6 +9804,16 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         }
         Py_DECREF(result);
         result = unfenced;
+#ifdef MD_CHECK_PASSES
+        Py_UCS4 check_room[MD_STACK_TEXT];
+        Py_UCS4 *check = ctx->code_traced ? md_ucs4(result, check_room) : NULL;
+        if (check != NULL) {
+            md_unfence_check(ctx, check, len, marks, mark_count);
+        }
+        if (check != check_room) {
+            PyMem_Free(check);
+        }
+#endif
     }
     if (!ctx->converting) {
         ctx->span_doubt = 0;
