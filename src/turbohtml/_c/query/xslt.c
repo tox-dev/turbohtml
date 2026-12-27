@@ -10571,15 +10571,18 @@ static th_node *unwrap_element(th_node *element, th_node *root) {
 }
 
 /* The slot of eng->xlink_text, a power-of-two open-addressing table, that holds the name atom of result element
-   `element`, or the empty slot where it would go. The keyed mix spreads the atoms a document numbers in order. */
+   `element`, or the empty slot where it would go. The keyed mix spreads the atoms a document numbers in order. Each
+   slot probed is a work step, so a lookup that grows with the names recorded shows in the step count. */
 static size_t xlink_text_slot(const xslt_text_name *table, size_t capacity, const th_node *element, uint32_t atom) {
     uint64_t key = (uint64_t)(uintptr_t)element ^ ((uint64_t)atom * UINT64_C(0x9E3779B97F4A7C15));
     size_t slot = (size_t)th_key_mix(key) & (capacity - 1);
-    while (table[slot].element != NULL && (table[slot].element != element || table[slot].atom != atom)) {
+    for (;;) {
         TH_WORK_STEP();
+        if (table[slot].element == NULL || (table[slot].element == element && table[slot].atom == atom)) {
+            return slot;
+        }
         slot = (slot + 1) & (capacity - 1);
     }
-    return slot;
 }
 
 /* Records that html output writes the attribute of result element `element` named by atom, an xlink:local or
