@@ -6,6 +6,108 @@
 
 .. towncrier release notes start
 
+.. _release-1-18-2:
+
+**********************
+ v1.18.2 (2026-12-27)
+**********************
+
+.. _release-1-18-2-fixed:
+
+Fixed
+=====
+
+- :class:`~turbohtml.Minify` keeps every tag inside ``textarea``, ``title`` and other elements whose content a reparse
+  reads as text, so leaving out an optional ``body`` or ``rp`` tag no longer changes that text (:pr:`3271`) by
+  :user:`gaborbernat`.
+- HTML output no longer writes a nameless ``</>`` end tag for a template moved into a raw-text element when its content
+  ends in a raw-text element holding markup, or in a comment ``Minify`` strips (:pr:`3271`) by :user:`gaborbernat`.
+- HTML output writes a ``style`` or other raw-text element's text literally after an end tag inside a ``select``, as the
+  parser reads select content by the rules around it, rather than escaping it (:pr:`3271`) by :user:`gaborbernat`.
+- XSLT ``cdata-section-elements`` now matches expanded names and joins every ``xsl:output`` list; the ``html`` method
+  writes no CDATA section, so a copied one is escaped text (:pr:`3268`) by :user:`gaborbernat`.
+- XSLT now raises ``ValueError`` for a namespace node copied after attributes, one rebinding a prefix the element binds,
+  and a default namespace node on an element in no namespace, per erratum E25 (:pr:`3268`) by :user:`gaborbernat`.
+- ``Minify`` leaves out optional end tags after a ``style`` or other raw-text element whose last child is a formatting
+  element such as ``b``: a reparse reads that child as text (:pr:`3271`) by :user:`gaborbernat`.
+- ``Minify`` writes the markup a ``textarea``, ``title``, escaped raw-text element, or foreign element read as one holds
+  as ``serialize()`` does, with quoted attributes and uncollapsed spaces, since a reparse reads it as text (:pr:`3271`)
+  by :user:`gaborbernat`.
+- ``XMLSchema`` and ``RelaxNG`` raise :exc:`RecursionError` instead of crashing when compiled from deep C recursion on a
+  small thread stack under CPython 3.13 or older (:pr:`3269`) by :user:`gaborbernat`.
+- ``XMLSchema`` raises ``ValueError`` for an ``xs:complexContent`` with no ``xs:extension`` or ``xs:restriction`` child,
+  which the schema for schemas forbids, instead of compiling it as empty content (:pr:`3269`) by :user:`gaborbernat`.
+- ``XMLSchema`` raises ``ValueError`` for an ``xs:simpleContent`` with no ``xs:extension`` or ``xs:restriction`` child,
+  which the schema for schemas forbids, instead of compiling it as content of any text (:pr:`3273`) by
+  :user:`gaborbernat`.
+- ``XMLSchema`` raises ``ValueError`` for simple types whose restrictions lead back to themselves, which XSD 1.0
+  forbids, instead of compiling them as restrictions of ``xs:anySimpleType`` (:pr:`3269`) by :user:`gaborbernat`.
+- ``XMLSchema`` raises ``ValueError`` when a complex type extends a simple type by ``xs:simpleContent`` and the simple
+  type's ``final`` (or the schema's ``finalDefault``) names ``extension`` or ``#all`` (:pr:`3269`) by
+  :user:`gaborbernat`.
+- ``XMLSchema`` resolves a ``substitutionGroup`` QName by namespace too: a head named through a prefix bound to another
+  namespace, or to none, raises ``ValueError`` instead of matching a target-namespace element by local name (:pr:`3269`)
+  by :user:`gaborbernat`.
+- ``XMLSchema`` validates a child that a strict ``xs:any`` matches against its ``xsi:type`` when no global declaration
+  names it, as XSD 1.0 allows, instead of reporting it undeclared (:pr:`3269`) by :user:`gaborbernat`.
+
+.. _release-1-18-2-security:
+
+Security
+========
+
+- A converter result that puts whitespace after a list item marker no longer lets a code block's ``[x]:`` line become a
+  link reference definition once the item's wider content column leaves the fence outside it (:pr:`3270`) by
+  :user:`gaborbernat`.
+- A converter that drops or replaces its children no longer lets the document text after it become the title of a link
+  reference definition that an earlier converter's result left open (:pr:`3270`) by :user:`gaborbernat`.
+- HTML output escapes ``style`` and other raw-text elements' text after a ``table`` nested outside a cell, whose start
+  tag closes the outer table on reparse and let an end tag close outer MathML content (:pr:`3271`) by
+  :user:`gaborbernat`.
+- HTML output escapes ``style`` and other raw-text elements' text where a start tag the parser ignores, such as ``td``
+  outside a table, inside SVG or MathML lets an end tag close outer foreign content (:pr:`3271`) by :user:`gaborbernat`.
+- HTML output escapes ``style`` and other raw-text elements' text where an ``input`` or nested ``select`` closes an open
+  ``select`` on reparse, which let an end tag close outer MathML or SVG content (:pr:`3271`) by :user:`gaborbernat`.
+- HTML output escapes a raw-text element's text inside an ``xmp`` or other raw-text element that a reparse may read in
+  SVG or as raw text, such as one after a ``colgroup`` that closes a ``caption`` (:pr:`3271`) by :user:`gaborbernat`.
+- HTML output escapes comment and processing-instruction data spelling the end tag of a MathML or SVG ``style``,
+  ``script`` or similar element a reparse may read as HTML, where it ended the element (:pr:`3271`) by
+  :user:`gaborbernat`.
+- HTML output escapes raw-text elements' text where a start tag closes the HTML elements on a MathML or SVG integration
+  point and a later end tag of its name closes it on reparse (:pr:`3271`) by :user:`gaborbernat`.
+- HTML output escapes raw-text elements' text where template content starting with a non-table tag ignores a later
+  ``td`` or other table part, which let an end tag close outer SVG or MathML content (:pr:`3271`) by
+  :user:`gaborbernat`.
+- Markdown output escapes a ``]:`` that a converter's result inside link text writes, which, with the writer's ``](``
+  after it, turned the paragraph into a link reference definition (:pr:`3270`) by :user:`gaborbernat`.
+- Markdown output escapes a link reference definition in a code block's text when a converter's result breaks the
+  block's fence around it, such as with a quote or list marker (:pr:`3270`) by :user:`gaborbernat`.
+- Markdown output escapes the quote or parenthesis of document text that follows a converter's result ending a link
+  reference definition's destination, which made that text the definition's title (:pr:`3270`) by :user:`gaborbernat`.
+- Markdown output no longer lets a link's second ``]:`` code span, or one after emphasis written as raw HTML, end the
+  link's label and make the paragraph a link reference definition (:pr:`3270`) by :user:`gaborbernat`.
+- Markdown output no longer takes a character after an escaped backslash for escaped, which let a link whose ``]:`` code
+  span came before ``\(`` read as a link reference definition (:pr:`3270`) by :user:`gaborbernat`.
+- Markdown output writes a link's ``]:`` code span as raw HTML when a converter's result began the link's line, such as
+  with a list or quote marker, which made the paragraph a link reference definition (:pr:`3270`) by :user:`gaborbernat`.
+- Markdown output writes each ``]:`` code span in text handed to a converter as raw HTML, as the converter may put a
+  ``[`` before it and make its text a link reference definition's destination (:pr:`3270`) by :user:`gaborbernat`.
+- XSLT checks the result tree memory limit before building a long attribute, comment or processing instruction value or
+  copying a large fragment, so a rejected transform no longer peaks near 2 GB (:pr:`3268`) by :user:`gaborbernat`.
+
+.. _release-1-18-2-performance:
+
+Performance
+===========
+
+- Markdown output with converters reads a line that starts with a tag, such as a raw ``<code>`` span, for an HTML block
+  name in a handful of comparisons instead of one per name (:pr:`3270`) by :user:`gaborbernat`.
+- ``XMLSchema`` keeps one bit per substitution group member and head on its chain instead of a copy of the member per
+  head: 100,000 members under a 100-head chain now compile in 64 MB instead of 440 MB (:pr:`3269`) by
+  :user:`gaborbernat`.
+- ``XMLSchema`` looks a child up by name in an ``xs:choice`` of single elements and in a large content model, so 16,000
+  children of a 16,000-branch choice validate in 3 ms instead of 3.7 s (:pr:`3269`) by :user:`gaborbernat`.
+
 .. _release-1-18-1:
 
 **********************
