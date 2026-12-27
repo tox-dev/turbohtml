@@ -2898,9 +2898,9 @@ int eval_function(const xp_program *prog, int32_t idx, xp_ctx *ctx, xp_result *o
             rc = ctx->extension(ctx->extension_ctx, (xp_item){ctx->node, ctx->attr}, fn->str, fn->str_len, args, argc,
                                 out);
         }
-        /* a node-set has no order or repeats of its own (XPath 1.0 section 1), and a function may return a node, or two
-           members of one text run, more than once */
-        if (rc == 0 && out->kind == XP_NODESET && out->nodes.len > 1) {
+        /* a node-set has no order or repeats of its own (XPath 1.0 section 1), and a Python function may return a node,
+           or two members of one text run, more than once; the XSLT functions build theirs in document order */
+        if (rc == 0 && ctx->before_python != NULL && out->kind == XP_NODESET && out->nodes.len > 1) {
             if (xp_sort_unique(ctx->caches, &out->nodes) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                 xp_result_free(out);                            /* GCOVR_EXCL_LINE */
                 rc = -1;                                        /* GCOVR_EXCL_LINE */
