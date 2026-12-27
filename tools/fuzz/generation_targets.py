@@ -73,7 +73,10 @@ def encoding_observation(
         if document.text != unicode_text:
             msg = f"Encoded parser text differs: {document.text!r} != {unicode_text!r}"
             raise AssertionError(msg)
-        expected: Final[str] = _reference_text(parse_reference(decoded))
+        reference: Final[Element | None] = parse_reference(decoded)
+        if reference is None:
+            return document.text
+        expected: Final[str] = _reference_text(reference)
         if unicode_text != expected:
             msg = f"Encoded parser text differs: {document.text!r} != {expected!r}"
             raise AssertionError(msg)
