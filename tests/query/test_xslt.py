@@ -14068,6 +14068,49 @@ def test_transform_html_method_copied_text_leaves_result_names_alone(
     assert Transform(sheet)(page) == frame.format(expected)
 
 
+@pytest.mark.parametrize(
+    ("body", "html", "xml"),
+    [
+        pytest.param(
+            f'<p><xsl:copy-of select="//div/@*"/><xsl:attribute name="xlink:href" namespace="{_XLINK_URI}">LIT'
+            "</xsl:attribute></p>",
+            f'<p zz="2" foo:z="F" k="1" xmlns:ns_1="{_XLINK_URI}" xlink:href="LIT"></p>',
+            f'<p zz="2" k="1" xmlns:ns_1="{_XLINK_URI}" ns_1:href="LIT"/>',
+            id="xlink-attribute-after-copied-text",
+        ),
+        pytest.param(
+            f'<p><xsl:attribute name="xlink:href" namespace="{_XLINK_URI}">LIT</xsl:attribute>'
+            '<xsl:copy-of select="//div/@*"/></p>',
+            f'<p xmlns:ns_1="{_XLINK_URI}" xlink:href="LIT" zz="2" foo:z="F" k="1"></p>',
+            f'<p xmlns:ns_1="{_XLINK_URI}" ns_1:href="LIT" zz="2" k="1"/>',
+            id="xlink-attribute-before-copied-text",
+        ),
+        pytest.param(
+            '<p xmlns:xlink="urn:other" xmlns:q="urn:q" xlink:t="o" q:a="1"><xsl:copy-of select="//svg/*/@*"/></p>',
+            f'<p xmlns:xlink="urn:other" xmlns:q="urn:q" xlink:t="o" q:a="1" xmlns:ns_1="{_XLINK_URI}"'
+            ' xlink:href="S"></p>',
+            f'<p xmlns:xlink="urn:other" xmlns:q="urn:q" xlink:t="o" q:a="1" xmlns:ns_1="{_XLINK_URI}" ns_1:href="S"/>',
+            id="copied-xlink-attribute-where-xlink-binds-another-namespace",
+        ),
+        pytest.param(
+            f'<p xmlns:q="{_XLINK_URI}" q:href="L" q:title="T"><i q:role="R"/></p>',
+            f'<p xmlns:q="{_XLINK_URI}" xlink:href="L" xlink:title="T"><i xlink:role="R"></i></p>',
+            f'<p xmlns:q="{_XLINK_URI}" q:href="L" q:title="T"><i q:role="R"/></p>',
+            id="literal-attributes-in-xlink",
+        ),
+    ],
+)
+def test_transform_html_method_writes_xlink_attributes_as_xlink(body: str, html: str, xml: str) -> None:
+    # HTML's serialization algorithm names an attribute in XLink xlink:local whatever prefix binds it, and the result's
+    # own attribute outranks attribute text copied from an HTML parse under that name; XML output keeps the binding
+    page = turbohtml.parse('<div xlink:href="SRC" zz="2" foo:z="F" k="1"></div><svg><a xlink:href="S"/></svg>')
+    outputs = [
+        Transform(_sheet(f'<xsl:template match="/">{body}</xsl:template>', method=method))(page)
+        for method in ("html", "xml")
+    ]
+    assert outputs == [html, xml]
+
+
 @pytest.mark.parametrize(("method", "child"), [("xml", "<c/>"), ("html", "<c></c>")])
 @pytest.mark.parametrize(
     ("instruction", "expected"),

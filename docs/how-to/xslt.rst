@@ -146,6 +146,10 @@ result element it is copied onto keeps its namespace. XML output cannot hold an 
 a namespace, so the ``xml`` method leaves it out, and so does the default method when it writes XML. The ``html`` method
 writes it as it is, and it does not stop the default method from choosing ``html`` for an ``html`` document element.
 
+The ``html`` method names an attribute in XLink ``xlink:`` plus its local name, as HTML's serialization algorithm does,
+even where the result binds it with another prefix such as a generated ``ns_1``. Attribute text copied from an HTML
+parse under that name gives way to it. The ``xml`` method keeps the prefix the result binds.
+
 *********************
  Import a stylesheet
 *********************

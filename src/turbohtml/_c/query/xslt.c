@@ -10385,12 +10385,168 @@ static int starts_like_comment_end(const Py_UCS4 *text, Py_ssize_t len) {
     return start < len && text[start] == '>';
 }
 
+/* Whether the result tree holds a declaration of a prefix other than xlink: only through one can an attribute be in
+   XLink under another name. The tree interns only names some element carries, so this reads its name table once. */
+static int declares_other_prefixes(engine *eng) {
+    uint32_t count = th_tree_attr_generation(eng->out_tree);
+    for (uint32_t index = 0; index < count; index++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(eng->out_tree, TH_ATTR__DYNAMIC_BASE + index, &name_len);
+        if (name_len > 6 && memcmp(name, "xmlns:", 6) == 0 && !name_eq(name + 6, name_len - 6, "xlink", 5)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+typedef struct {
+    th_node *element;
+    Py_ssize_t index;
+} xlink_spelling;
+
+typedef struct {
+    xlink_spelling *items;
+    size_t count;
+    size_t capacity;
+} xlink_spellings;
+
+/* Adds to found each attribute of result element `element` that a prefix other than xlink puts in XLink. Returns -1 on
+   allocation failure. */
+static int find_xlink_spellings(engine *eng, th_node *element, xlink_spellings *found) {
+    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+        if (element->attrs[index].name_atom < TH_ATTR__DYNAMIC_BASE) {
+            continue;
+        }
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(eng->out_tree, element->attrs[index].name_atom, &name_len);
+        const char *colon = memchr(name, ':', (size_t)name_len);
+        if (colon == NULL || name_eq(name, colon - name, "xlink", 5) || name_eq(name, colon - name, "xmlns", 5)) {
+            continue;
+        }
+        const th_node_attr *declared;
+        if (output_prefix_binding(eng, element, name, colon - name, &declared) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                                                                /* GCOVR_EXCL_LINE */
+        }
+        if (declared == NULL || !ns_binding_matches(declared, XLINK_URI, XLINK_URI_LEN)) {
+            continue;
+        }
+        if (found->count == found->capacity) {
+            size_t capacity;
+            size_t bytes;
+            /* GCOVR_EXCL_BR_START: allocation failure */
+            if (!th_grow_cap(found->count + 1, found->capacity, 8, sizeof(*found->items), &capacity, &bytes)) {
+                return -1; /* GCOVR_EXCL_LINE */
+            }
+            xlink_spelling *grown = PyMem_Realloc(found->items, bytes);
+            if (grown == NULL) {
+                return -1; /* GCOVR_EXCL_LINE */
+            }
+            /* GCOVR_EXCL_BR_STOP */
+            found->items = grown;
+            found->capacity = capacity;
+        }
+        found->items[found->count++] = (xlink_spelling){element, index};
+    }
+    return 0;
+}
+
+/* Whether attribute name `name` is the local part, after its prefix, of one of the count attributes of saved that
+   spells lists. */
+static int spelled_local(engine *eng, const th_node_attr *saved, const xlink_spelling *spells, size_t count,
+                         const char *name, Py_ssize_t name_len) {
+    for (size_t spell = 0; spell < count; spell++) {
+        Py_ssize_t other_len;
+        const char *other = th_attr_name(eng->out_tree, saved[spells[spell].index].name_atom, &other_len);
+        const char *colon = memchr(other, ':', (size_t)other_len);
+        if (name_eq(colon + 1, other_len - (colon - other) - 1, name, name_len)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Renames the count attributes of result element `element` that spells lists, in order, to xlink:local. An attribute
+   the element carries under that name in another namespace or none, such as attribute text copied from an HTML parse,
+   gives way, as a name the result made outranks copied text. Returns -1 on allocation failure. */
+static int spell_xlink_names(engine *eng, th_node *element, const xlink_spelling *spells, size_t count) {
+    Py_ssize_t attr_count = element->attr_count;
+    th_node_attr *saved = PyMem_Malloc((size_t)attr_count * sizeof(th_node_attr));
+    if (saved == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    memcpy(saved, element->attrs, (size_t)attr_count * sizeof(th_node_attr));
+    th_node_attrs_clear(eng->out_tree, element);
+    size_t next = 0;
+    int rc = 0;
+    for (Py_ssize_t index = 0; index < attr_count && rc == 0; index++) { /* GCOVR_EXCL_BR_LINE: rc fails to allocate */
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(eng->out_tree, saved[index].name_atom, &name_len);
+        char *spelled = NULL;
+        if (next < count && spells[next].index == index) {
+            next++;
+            const char *colon = memchr(name, ':', (size_t)name_len);
+            Py_ssize_t local_len = name_len - (colon - name) - 1;
+            spelled = PyMem_Malloc((size_t)local_len + 7);
+            if (spelled == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
+                rc = -1;           /* GCOVR_EXCL_LINE */
+                break;             /* GCOVR_EXCL_LINE */
+            }
+            name_len = snprintf(spelled, (size_t)local_len + 7, "xlink:%.*s", (int)local_len, colon + 1);
+            name = spelled;
+        } else if (name_len > 6 && memcmp(name, "xlink:", 6) == 0 &&
+                   spelled_local(eng, saved, spells, count, name + 6, name_len - 6)) {
+            continue;
+        }
+        rc = th_node_attr_set(eng->out_tree, element, name, name_len, saved[index].value, saved[index].value_len,
+                              saved[index].value != NULL);
+        PyMem_Free(spelled);
+    }
+    PyMem_Free(saved);
+    return rc;
+}
+
+/* HTML's serialization algorithm writes an attribute in XLink as xlink:local whatever prefix the result binds it with,
+   so html output renames each attribute another prefix puts in XLink. Every binding is read before the first rename,
+   which shifts the attributes whose positions the declarations memo holds. Returns -1 with an exception set on
+   allocation failure. */
+static int write_html_xlink_names(engine *eng, th_node *root) {
+    if (!declares_other_prefixes(eng)) {
+        return 0;
+    }
+    xlink_spellings found = {0};
+    int rc = 0;
+    for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
+        /* GCOVR_EXCL_BR_START: allocation failure */
+        if (node->type == TH_NODE_ELEMENT && find_xlink_spellings(eng, node, &found) < 0) {
+            rc = -1; /* GCOVR_EXCL_LINE */
+            break;   /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+    }
+    for (size_t first = 0; first < found.count && rc == 0;) { /* GCOVR_EXCL_BR_LINE: rc fails only to allocate */
+        size_t end = first + 1;
+        while (end < found.count && found.items[end].element == found.items[first].element) {
+            end++;
+        }
+        rc = spell_xlink_names(eng, found.items[first].element, found.items + first, end - first);
+        first = end;
+    }
+    PyMem_Free(found.items);
+    if (rc < 0) {         /* GCOVR_EXCL_BR_LINE: alloc */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+    }
+    return rc;
+}
+
 /* HTML has no escape inside a comment or processing instruction, and the output method is final only once the result
    tree exists, so created and copied nodes get checked here; a PI's `>` is Serialization 3.1 err:SERE0015. A CDATA
    section copied from the source is text in the data model, and an HTML parser reads `<![CDATA[` outside foreign
    content as a comment that ends at the first `>`, after which the section's text would be markup; escaped text reads
    the same everywhere, foreign content included. */
 static int prepare_html_leaves(engine *eng, th_node *root) {
+    if (write_html_xlink_names(eng, root) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+        return -1;                               /* GCOVR_EXCL_LINE */
+    }
     for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
         if (node->type == TH_NODE_CDATA) {
             node->type = TH_NODE_TEXT;
