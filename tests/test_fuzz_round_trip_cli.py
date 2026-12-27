@@ -756,9 +756,9 @@ def _callback_in(source: Path) -> Target:
     return Target(name="probe", callback=FunctionType(code, {}), exports=())
 
 
-def test_reachability_rejects_a_function_outside_package_and_checkout(tmp_path: Path) -> None:
+def test_reachability_rejects_a_function_outside_package_and_checkout() -> None:
     with pytest.raises(ValueError, match=r"elsewhere\.py lies neither in the turbohtml package"):
-        target_functions(_callback_in(tmp_path / "elsewhere.py"))
+        target_functions(_callback_in(Path(Path.cwd().anchor, "elsewhere.py")))
 
 
 def test_reachability_ignores_protocol_stubs() -> None:
