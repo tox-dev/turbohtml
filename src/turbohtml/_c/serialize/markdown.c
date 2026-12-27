@@ -425,6 +425,7 @@ typedef struct {
     int suppress_break;
     int interrupt_blank;
     int block_ended;
+    int item_marker;
     int tight;
     int list_depth;
     int g_bold;
@@ -4934,6 +4935,7 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
         .suppress_break = ctx->suppress_break,
         .interrupt_blank = ctx->interrupt_blank,
         .block_ended = ctx->block_ended,
+        .item_marker = ctx->item_marker,
         .tight = ctx->tight,
         .list_depth = ctx->list_depth,
         .g_bold = ctx->g_bold,
@@ -9260,6 +9262,8 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     ctx->suppress_break = saved->suppress_break;
     ctx->interrupt_blank = saved->interrupt_blank;
     ctx->block_ended = saved->block_ended;
+    /* the result goes on the list marker's line, which the children's lines did not */
+    ctx->item_marker = saved->item_marker;
     ctx->tight = saved->tight;
     ctx->list_depth = saved->list_depth;
     ctx->g_bold = saved->g_bold;
