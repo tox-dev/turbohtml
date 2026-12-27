@@ -58,9 +58,11 @@ so an unprefixed name test keeps matching them. ``xml:lang`` still counts where 
 MathML element it overrides ``lang``, and an XML tree reads only ``xml:lang``, as XPath 1.0 specifies. On a
 :func:`~turbohtml.parse_xml` tree, ``local-name()`` drops the prefix and ``namespace-uri()`` returns the URI the
 declarations in scope bind, so ``//*[local-name() = 'a']`` finds ``<q:a>``. An SVG or MathML element moved there from an
-HTML parse keeps the namespace the parser gave it, as does an adjusted attribute on it such as ``xlink:href``: name
-tests, ``namespace-uri()`` and XSLT patterns read the one the XML serializer declares for it, whatever the declarations
-around it bind. HTML elements below it still read the declarations in scope.
+HTML parse keeps the namespace the parser gave it, whatever the declarations around it bind. An adjusted attribute on it
+such as ``xlink:href`` keeps its namespace only while no declaration in scope binds the prefix. Under an ancestor's
+``xmlns:xlink="urn:o"``, name tests, ``namespace-uri()``, XSLT patterns and the XML serializer all put it in ``urn:o``,
+because the tree records no difference between it and an attribute set under that binding. HTML elements below the moved
+element still read the declarations in scope.
 
 A :func:`~turbohtml.parse_xml` tree keeps each ``xmlns`` and ``xmlns:prefix`` declaration in
 :attr:`~turbohtml.Element.attrs` (see :doc:`/explanation/xml`), but the attribute axis leaves them out, as XPath 1.0
