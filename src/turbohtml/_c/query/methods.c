@@ -2095,7 +2095,7 @@ static int xpath_nodeset_push(xp_nodeset *set, th_node *node) {
 /* Returned nodes must belong to the evaluation arena. */
 static int xpath_check_result_owner(xpath_ext_ctx *ec, PyObject *obj) {
     if (!node_owned_by((NodeObject *)obj, ec->handle)) {
-        PyErr_SetString(PyExc_ValueError, "xpath extension returned an element from a different document");
+        PyErr_SetString(PyExc_ValueError, "xpath extension returned a node from a different document");
         return -1;
     }
     return 0;
@@ -2119,7 +2119,7 @@ static int xpath_append_result_node(xpath_ext_ctx *ec, PyObject *obj, xp_nodeset
 }
 
 /* Marshal an extension's return value into an xp_result: a Python scalar keeps the
-   str/int/float/bool conversion; a single element or an iterable of elements becomes
+   str/int/float/bool conversion; a single node or an iterable of nodes becomes
    a node-set (issue #265). */
 static int xpath_extension_result(xpath_ext_ctx *ec, PyObject *obj, xp_result *out) {
     if (PyBool_Check(obj) || PyLong_Check(obj) || PyFloat_Check(obj) || PyUnicode_Check(obj)) {
@@ -2133,7 +2133,7 @@ static int xpath_extension_result(xpath_ext_ctx *ec, PyObject *obj, xp_result *o
     PyObject *iterator = PyObject_GetIter(obj);
     if (iterator == NULL) {
         PyErr_Format(PyExc_TypeError,
-                     "xpath extension result must be str, int, float, bool, an element, or an iterable of elements, "
+                     "xpath extension result must be str, int, float, bool, a node, or an iterable of nodes, "
                      "not %.80s",
                      Py_TYPE(obj)->tp_name);
         return -1;
@@ -2143,11 +2143,10 @@ static int xpath_extension_result(xpath_ext_ctx *ec, PyObject *obj, xp_result *o
     PyObject *item;
     while ((item = PyIter_Next(iterator)) != NULL) {
         if (!is_node(item, ec->state)) {
-            PyErr_Format(
-                PyExc_TypeError,
-                "xpath extension result must be str, int, float, bool, an element, or an iterable of elements, "
-                "not %.80s",
-                Py_TYPE(item)->tp_name);
+            PyErr_Format(PyExc_TypeError,
+                         "xpath extension result must be str, int, float, bool, a node, or an iterable of nodes, "
+                         "not %.80s",
+                         Py_TYPE(item)->tp_name);
             Py_DECREF(item);
             goto done;
         }
@@ -2177,7 +2176,7 @@ done:
     return status;
 }
 
-/* SimpleNamespace(context_node=element): the lightweight context lxml extensions
+/* SimpleNamespace(context_node=node): the lightweight context lxml extensions
    read .context_node off. */
 static PyObject *xpath_extension_context(PyObject *element) {
     PyObject *types = PyImport_ImportModule("types");
@@ -2464,7 +2463,7 @@ static int xpath_pyobject_to_scalar(PyObject *obj, xp_result *out) {
 static int xpath_push_element(PyObject *obj, module_state *state, PyObject *reference_handle, xp_nodeset *ns) {
     if (!is_node(obj, state)) {
         PyErr_Format(PyExc_TypeError,
-                     "xpath variable must be str, int, float, bool, an element, or an iterable of elements, not %.80s",
+                     "xpath variable must be str, int, float, bool, a node, or an iterable of nodes, not %.80s",
                      Py_TYPE(obj)->tp_name);
         return -1;
     }
@@ -2502,7 +2501,7 @@ static int xpath_var_value(PyObject *obj, xp_result *out, module_state *state, P
     if (iterator == NULL) {
         PyErr_Clear();
         PyErr_Format(PyExc_TypeError,
-                     "xpath variable must be str, int, float, bool, an element, or an iterable of elements, not %.80s",
+                     "xpath variable must be str, int, float, bool, a node, or an iterable of nodes, not %.80s",
                      Py_TYPE(obj)->tp_name);
         return -1;
     }

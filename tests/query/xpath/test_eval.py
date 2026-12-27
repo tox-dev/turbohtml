@@ -4675,12 +4675,12 @@ def test_unbound_variable_same_length_different_name(variable_doc: turbohtml.Nod
 
 
 def test_unsupported_variable_type(variable_doc: turbohtml.Node) -> None:
-    with pytest.raises(TypeError, match="an iterable of elements"):
+    with pytest.raises(TypeError, match="an iterable of nodes"):
         variable_doc.xpath("//p[@id=$x]", x=[1, 2])  # ty: ignore[invalid-argument-type]  # ints are not elements
 
 
 def test_unsupported_type_after_a_valid_binding_frees_the_partial(variable_doc: turbohtml.Node) -> None:
-    with pytest.raises(TypeError, match="an iterable of elements"):
+    with pytest.raises(TypeError, match="an iterable of nodes"):
         variable_doc.xpath("$good", good="x", bad=[1])  # ty: ignore[invalid-argument-type]  # the second binding is unsupported
 
 
@@ -4747,7 +4747,7 @@ def test_python_elements_at_each_xpath_entry(
 def test_python_values_of_another_type_at_each_xpath_entry_raise(
     value: bytes | dict[str, int] | None, entry: Callable[[Document, _PythonValue], XPathResult]
 ) -> None:
-    with pytest.raises(TypeError, match="must be str, int, float, bool, an element, or an iterable of elements"):
+    with pytest.raises(TypeError, match="must be str, int, float, bool, a node, or an iterable of nodes"):
         entry(parse_xml("<r/>"), value)
 
 
@@ -4955,7 +4955,7 @@ def test_node_set_variable_iterable_moving_the_context_node_to_another_tree(
 def test_node_set_variable_rejects_unsupported_values(
     variable_doc: turbohtml.Node, make_items: Callable[[turbohtml.Node], object]
 ) -> None:
-    with pytest.raises(TypeError, match="an iterable of elements"):
+    with pytest.raises(TypeError, match="an iterable of nodes"):
         variable_doc.xpath("$items", items=make_items(variable_doc))  # ty: ignore[invalid-argument-type]  # deliberately wrong value type
 
 
