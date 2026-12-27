@@ -177,7 +177,8 @@ static int xsd_read_occurs(th_tree *tree, th_node *particle, int maximum, int *r
 }
 
 /* Whether a form value, a formChoice, says qualified: 1 for qualified, 0 for unqualified and -1 for any other value,
-   which xsd_require_form refuses. formChoice derives from NMTOKEN, so the value is whitespace-collapsed first. */
+   which xsd_require_form and xsd_form_default refuse. formChoice derives from NMTOKEN, so the value is
+   whitespace-collapsed first. */
 static int xsd_form_qualified(const Py_UCS4 *form, Py_ssize_t len) {
     while (len > 0 && is_xml_space(form[len - 1])) {
         len--;
@@ -4306,6 +4307,21 @@ static int xsd_check_expansion(th_schema *schema);
 static int xsd_check_all_extension(th_schema *schema, th_node *node);
 static int xsd_check_varieties(th_schema *schema);
 
+/* The schema's elementFormDefault or attributeFormDefault, a formChoice like form: 1 for qualified, 0 for unqualified
+   or when absent, and -1 with an exception for any other value, which would leave every local declaration's namespace
+   unknown. */
+static int xsd_form_default(th_schema *schema, const char *attr) {
+    Py_ssize_t len = 0;
+    const Py_UCS4 *value = xsd_attr(schema->tree, schema->root, attr, &len);
+    const int qualified = value != NULL ? xsd_form_qualified(value, len) : 0;
+    if (qualified < 0) {
+        char buffer[256];
+        PyErr_Format(PyExc_ValueError, "%s must be qualified or unqualified, not '%s'", attr,
+                     name_utf8(value, len, buffer, sizeof(buffer)));
+    }
+    return qualified;
+}
+
 static int xsd_compile(th_schema *schema) {
     th_tree *tree = schema->tree;
     if (!is_schema_el(schema, schema->root, XSD_NS, "schema")) {
@@ -4317,8 +4333,14 @@ static int xsd_compile(th_schema *schema) {
     const Py_UCS4 *ns = xsd_attr(tree, schema->root, "targetNamespace", &ns_len);
     schema->target_ns = ns;
     schema->target_ns_len = ns == NULL ? 0 : ns_len;
-    schema->element_qualified = xsd_attr_is(tree, schema->root, "elementFormDefault", "qualified");
-    schema->attribute_qualified = xsd_attr_is(tree, schema->root, "attributeFormDefault", "qualified");
+    schema->element_qualified = xsd_form_default(schema, "elementFormDefault");
+    if (schema->element_qualified < 0) {
+        return 0;
+    }
+    schema->attribute_qualified = xsd_form_default(schema, "attributeFormDefault");
+    if (schema->attribute_qualified < 0) {
+        return 0;
+    }
 
     for (th_node *child = schema->root->first_child; child != NULL; child = child->next_sibling) {
         if (child->type != TH_NODE_ELEMENT) {

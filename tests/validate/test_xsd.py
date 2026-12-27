@@ -1891,6 +1891,39 @@ def test_form_outside_its_values_is_refused(content: str, form: str, shown: str)
         )
 
 
+@pytest.mark.parametrize("default", ["elementFormDefault", "attributeFormDefault"])
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        pytest.param("yes", "yes", id="other-word"),
+        pytest.param("", "", id="empty"),
+        pytest.param("qualified unqualified", "qualified unqualified", id="two-tokens"),
+    ],
+)
+def test_form_default_outside_its_values_is_refused(default: str, value: str, shown: str) -> None:
+    with pytest.raises(ValueError, match=f"^{default} must be qualified or unqualified, not '{shown}'$"):
+        XMLSchema(f'<xs:schema {_XS} {default}="{value}"><xs:element name="r"/></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    ("instance", "valid"),
+    [
+        pytest.param("<t:r xmlns:t='urn:t' t:a='1'><t:c>1</t:c></t:r>", True, id="qualified"),
+        pytest.param("<t:r xmlns:t='urn:t' t:a='1'><c>1</c></t:r>", False, id="unqualified-element"),
+        pytest.param("<t:r xmlns:t='urn:t' a='1'><t:c>1</t:c></t:r>", False, id="unqualified-attribute"),
+    ],
+)
+def test_form_defaults_are_whitespace_collapsed(instance: str, *, valid: bool) -> None:
+    # formChoice derives from NMTOKEN, so the defaults collapse like form does
+    schema = (
+        f'<xs:schema {_XS} targetNamespace="urn:t" xmlns:t="urn:t" elementFormDefault=" qualified&#10;"'
+        ' attributeFormDefault="&#9;qualified "><xs:element name="r"><xs:complexType><xs:sequence>'
+        '<xs:element name="c" type="xs:int"/></xs:sequence><xs:attribute name="a" type="xs:int"/></xs:complexType>'
+        "</xs:element></xs:schema>"
+    )
+    assert check(schema, instance).valid is valid
+
+
 @pytest.mark.parametrize(
     ("declarations", "content", "kind"),
     [
