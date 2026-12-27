@@ -1282,6 +1282,7 @@ typedef struct engine {
     Py_ssize_t nspaces;
     Py_ssize_t spaces_cap;
     match_set *space_sets; /* per run, the elements each spaces entry's prog matches */
+    int space_xml;         /* per run, whether the source is an XML parse, for space_name_matches */
     xslt_nsalias *aliases;
     Py_ssize_t naliases;
     Py_ssize_t aliases_cap;
@@ -9925,8 +9926,8 @@ static uint16_t space_tag_atom(const Py_UCS4 *name, Py_ssize_t len) {
    space_name_matches can read without it. */
 static int space_name_resolve(engine *eng, th_node *element, xslt_space *entry) {
     entry->prog = compile_pattern(eng, element, entry->name, entry->name_len);
-    if (entry->prog == NULL) {
-        return -1;
+    if (entry->prog == NULL) { /* GCOVR_EXCL_BR_LINE: a QName or prefix:* compiles; only allocation fails */
+        return -1;             /* GCOVR_EXCL_LINE */
     }
     Py_ssize_t prefix_len = 0;
     while (prefix_len < entry->name_len && entry->name[prefix_len] != ':') {
@@ -9993,12 +9994,13 @@ static int parse_space(engine *eng, th_node *element, int strip) {
         entry->any = entry->name_len == 1 && entry->name[0] == '*';
         entry->instruction = element;
         entry->prog = NULL;
-        int prefixed_wildcard = entry->name_len >= 3 && entry->name[entry->name_len - 1] == '*' &&
-                                xml_is_ncname(entry->name, entry->name_len - 2) &&
-                                entry->name[entry->name_len - 2] == ':';
-        if (!entry->any && (prefixed_wildcard || xml_is_qname(entry->name, entry->name_len)) &&
-            space_name_resolve(eng, element, entry) < 0) {
-            return -1;
+        int prefixed_wildcard = entry->name_len >= 3 && entry->name[entry->name_len - 2] == ':' &&
+                                entry->name[entry->name_len - 1] == '*' &&
+                                xml_is_ncname(entry->name, entry->name_len - 2);
+        if (!entry->any && (prefixed_wildcard || xml_is_qname(entry->name, entry->name_len))) {
+            if (space_name_resolve(eng, element, entry) < 0) { /* GCOVR_EXCL_BR_LINE: only allocation fails */
+                return -1;                                     /* GCOVR_EXCL_LINE */
+            }
         }
         entry->strip = strip;
         entry->specificity = space_specificity(entry->name, entry->name_len);
@@ -11766,11 +11768,11 @@ static int analyze(engine *eng, th_node *sheet_root, th_node **imports, Py_ssize
 /* Whether a strip/preserve NameTest matches element of a source without namespace declarations, as the evaluation of
    its pattern would decide (element_name_matches): a known HTML tag by its atom, any other element by its spelling,
    on an XML source only in no namespace for an unprefixed test, and by the namespace the prefix binds otherwise. */
-static int space_name_matches(const engine *eng, const xslt_space *entry, const th_node *element) {
+XSLT_FORCEINLINE static int space_name_matches(const engine *eng, const xslt_space *entry, const th_node *element) {
     if (entry->prog == NULL) {
         return 0;
     }
-    int xml = th_tree_is_xml(eng->src_tree);
+    int xml = eng->space_xml;
     if (!entry->any_local) {
         if (element->atom != TH_TAG_UNKNOWN && element->ns == TH_NS_HTML) {
             if (element->atom != entry->atom) {
@@ -11828,7 +11830,8 @@ static int space_sets_build(engine *eng) {
             return fail_py(eng);
         }
     }
-    /* a source without declarations needs no evaluation: space_name_matches reads each element */
+    eng->space_xml = th_tree_is_xml(eng->src_tree);
+    /* only an XML parse records declarations; without them space_name_matches reads each element */
     if (!th_tree_has_xml_ns(eng->src_tree)) {
         return 0;
     }
@@ -11836,7 +11839,6 @@ static int space_sets_build(engine *eng) {
     if (eng->space_sets == NULL) {         /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
-    int xml = th_tree_is_xml(eng->src_tree);
     for (Py_ssize_t index = 0; index < eng->nspaces; index++) {
         const xslt_space *entry = &eng->spaces[index];
         if (entry->prog == NULL) {
@@ -11845,32 +11847,26 @@ static int space_sets_build(engine *eng) {
         xp_result matched;
         const char *feature = NULL;
         xslt_pattern_scope scope = {.eng = eng, .instruction = entry->instruction};
-        xp_lang_memo *langs = NULL;
-        xp_caches *order = NULL;
-        xp_name_memo *names = NULL;
-        int status = xml ? xp_eval_pattern_at(entry->prog, eng->src_tree, eng->src_root, NULL, NULL,
-                                              pattern_callback_needed(eng, entry->prog) ? pattern_name_test : NULL,
-                                              &scope, &matched, &feature)
-                         : xp_eval_at(entry->prog, eng->src_tree, &(xp_item){eng->src_root, -1}, eng->src_root, 1, 1,
-                                      NULL, NULL, NULL, NULL, &langs, NULL, &order, &matched, &feature, &names);
-        xp_lang_memo_free(langs);
-        xp_shared_caches_free(order);
-        xp_name_memo_free(names);
+        int status = xp_eval_pattern_at(entry->prog, eng->src_tree, eng->src_root, NULL, NULL,
+                                        pattern_callback_needed(eng, entry->prog) ? pattern_name_test : NULL, &scope,
+                                        &matched, &feature);
+        /* GCOVR_EXCL_START: every prefix is bound, checked above, and a NameTest spends no operations, so only
+           allocation fails */
         if (status < 0) {
-            /* a NameTest spends no operations, so only an undeclared prefix fails here, and it raised */
-            if (!PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE */
-                PyErr_Format(PyExc_ValueError, "xslt: strip-space pattern error (%s)", feature); /* GCOVR_EXCL_LINE */
+            if (!PyErr_Occurred()) {
+                PyErr_Format(PyExc_ValueError, "xslt: strip-space pattern error (%s)", feature);
             }
             return fail_py(eng);
         }
-        if (match_set_reserve(&eng->space_sets[index], (size_t)matched.nodes.len) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            xp_result_free(&matched);                                                    /* GCOVR_EXCL_LINE */
-            return fail(eng, "out of memory");                                           /* GCOVR_EXCL_LINE */
+        if (match_set_reserve(&eng->space_sets[index], (size_t)matched.nodes.len) < 0) {
+            xp_result_free(&matched);
+            return fail(eng, "out of memory");
         }
+        /* GCOVR_EXCL_STOP */
         for (Py_ssize_t item = 0; item < matched.nodes.len; item++) {
-            if (match_set_add(&eng->space_sets[index], matched.nodes.items[item].node, -1) <
-                0) {                               /* GCOVR_EXCL_BR_LINE */
-                xp_result_free(&matched);          /* GCOVR_EXCL_LINE: alloc */
+            int added = match_set_add(&eng->space_sets[index], matched.nodes.items[item].node, -1);
+            if (added < 0) {                       /* GCOVR_EXCL_BR_LINE: alloc */
+                xp_result_free(&matched);          /* GCOVR_EXCL_LINE */
                 return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
             }
         }

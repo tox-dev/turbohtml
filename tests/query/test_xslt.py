@@ -3388,6 +3388,7 @@ def test_transform_strip_space_on_html_source_holding_xml_declarations(elements:
         pytest.param('<r xmlns:o="urn:a"><o:p> <i/> </o:p></r>', "o:*", "2", id="same-prefix-other-uri-wildcard"),
         pytest.param("<r><p> <i/> </p></r>", "p", "0", id="no-namespace"),
         pytest.param("<r><p> <i/> </p></r>", "h:p", "2", id="xhtml-skips-no-namespace"),
+        pytest.param('<r xmlns:a="urn:a"><a:p> <i/> </a:p></r>', "*", "0", id="wildcard-with-declarations"),
     ],
 )
 def test_transform_strip_space_name_tests_on_xml_source(source: str, elements: str, expected: str) -> None:
@@ -3396,6 +3397,27 @@ def test_transform_strip_space_name_tests_on_xml_source(source: str, elements: s
         '<xsl:template match="/"><xsl:value-of select="count(/*/*/text())"/></xsl:template>'
     )
     assert Transform(_sheet(body, declare=_SPACE_DECLARE))(turbohtml.parse_xml(source)) == expected
+
+
+@pytest.mark.parametrize(
+    ("elements", "expected"),
+    [
+        pytest.param("g", "2", id="unprefixed-skips-svg"),
+        pytest.param("s:*", "0", id="svg-wildcard"),
+    ],
+)
+def test_transform_strip_space_svg_element_moved_into_xml_source(elements: str, expected: str) -> None:
+    # an XML pattern's unprefixed name test matches only elements in no namespace
+    source = turbohtml.parse_xml("<r/>")
+    svg_g = turbohtml.parse("<svg><g> <a></a> </g></svg>").select_one("g")
+    assert source.root is not None
+    assert svg_g is not None
+    source.root.append(svg_g)
+    body = (
+        f'<xsl:strip-space elements="{elements}"/>'
+        '<xsl:template match="/"><xsl:value-of select="count(/r/*/text())"/></xsl:template>'
+    )
+    assert Transform(_sheet(body, declare=_SPACE_DECLARE))(source) == expected
 
 
 @pytest.mark.parametrize(
@@ -8095,11 +8117,22 @@ def test_transform_namespace_alias_requires_stylesheet_prefix() -> None:
         transform(_sheet(body), turbohtml.parse_xml("<r/>"))
 
 
-def test_transform_strip_space_star_suffixed_non_prefix_token() -> None:
+@pytest.mark.parametrize(
+    "elements",
+    [
+        pytest.param("x* p", id="star-suffixed-non-prefix"),
+        pytest.param("1:* p", id="non-ncname-prefix-wildcard"),
+        pytest.param("x:b p", id="prefixed-name"),
+        pytest.param("\u00e9 p", id="non-ascii-name"),
+        pytest.param(f"{'l' * 70} p", id="long-name"),
+    ],
+)
+def test_transform_strip_space_other_tokens_leave_p_matching(elements: str) -> None:
     body = (
-        '<xsl:strip-space elements="x* p"/><xsl:template match="/"><xsl:apply-templates select="//p"/></xsl:template>'
+        f'<xsl:strip-space elements="{elements}"/>'
+        '<xsl:template match="/"><xsl:apply-templates select="//p"/></xsl:template>'
     )
-    assert _run("<r><p> <b>z</b> </p></r>", body) == "z"
+    assert Transform(_sheet(body, declare='xmlns:x="urn:x"'))(turbohtml.parse_xml("<r><p> <b>z</b> </p></r>")) == "z"
 
 
 def test_transform_transform_element_root() -> None:
