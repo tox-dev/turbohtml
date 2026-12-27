@@ -5956,7 +5956,12 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
         PyMem_Free(tags);
     }
     /* every block a reader may have open gets the text that ends it, all on one line: none of them ends the others
-       early, and where none is open the line is text */
+       early, and where none is open the line is text. Where a result put the block in a container of its own, or a
+       converter around the element may move the line, the line may be out of the block's container, which ends the
+       block there (CommonMark 5.1) and leaves its raw HTML open to a browser, so the line reads as raw HTML there too:
+       an end tag goes inline in a paragraph, and the end of a comment is an empty one, `<!-->`, which a line may start
+       an HTML block with (4.6) and which holds no `--` before its end for markdown-it to read past */
+    const char *comment_end = ctx->converting || ctx->html_nested ? "<!-->" : "-->";
     close[0] = '\0';
     if (kind == 1) {
         strcat(close, md_html_raw_end(ctx->out.data, opener, ctx->out.len));
@@ -5966,7 +5971,7 @@ static int md_html_block_open(md_ctx *ctx, Py_ssize_t from, int continued, int f
     unsigned model = kind > 1 && kind < 6 ? 1u << kind : 0;
     for (int end_kind = 2; end_kind < 6; end_kind++) {
         if ((model | maybe) >> end_kind & 1) {
-            strcat(close, MD_HTML_BLOCK_ENDS[end_kind]);
+            strcat(close, end_kind == 2 ? comment_end : MD_HTML_BLOCK_ENDS[end_kind]);
         }
     }
     in_block |= touched;
