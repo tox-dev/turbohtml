@@ -110,12 +110,11 @@ def test_section_from_python_enters_as_its_run(expression: str, expected: str | 
     def member(_context: SimpleNamespace) -> list[Node]:
         return [section]
 
-    # the stubs name only Element for variables and extension results, where the runtime takes any node
     found = root.xpath(
         expression,
-        v=section,  # ty: ignore[invalid-argument-type]
-        both=[section, first],  # ty: ignore[invalid-argument-type]
-        extensions={(None, "member"): member},  # ty: ignore[invalid-argument-type]
+        v=section,  # ty: ignore[invalid-argument-type]  # the stub names Element, the runtime takes any node
+        both=[section, first],  # ty: ignore[invalid-argument-type]  # the same, for an iterable
+        extensions={(None, "member"): member},  # ty: ignore[invalid-argument-type]  # the same, for a result
     )
     assert found == expected
 
