@@ -8977,8 +8977,15 @@ static PyObject *md_unfence_code(const md_ctx *ctx, PyObject *result, md_origin 
         } else {
             sbuf_put_run(&text, data, start);
         }
+        /* after a run of backticks or tildes the block would go into the info string of the fence the run opens, so it
+           starts a line of its own, under the writer's prefix */
+        int run = start > line && (data[start - 1] == '`' || data[start - 1] == '~');
+        if (run) {
+            sbuf_putc(&text, '\n');
+            sbuf_put_run(&text, &data[opener + 1], skip);
+        }
         md_put_raw_code(&text, &data[code], end - code, skip, &data[info], opener - info, NULL,
-                        start > line && !is_space(data[start - 1]));
+                        !run && start > line && !is_space(data[start - 1]));
         shift = text.len - close;
         copied = close;
         unfenced = 1;

@@ -9104,6 +9104,22 @@ def test_converter_result_code_after_fence_an_earlier_result_left_open(after: st
 
 
 @pytest.mark.parametrize(
+    ("wrap", "expected"),
+    [
+        pytest.param("~~~{}", "~~~\n<pre><code>&#60;b&#62;qx1z</code></pre>", id="tildes"),
+        pytest.param("````{}", "````\n<pre><code>&#60;b&#62;qx1z</code></pre>", id="backticks"),
+        pytest.param("> ~~~{}", "> ~~~\n<pre><code>&#60;b&#62;qx1z</code></pre>", id="in-quote"),
+    ],
+)
+def test_converter_result_code_after_fence_run_starts_its_own_line(wrap: str, expected: str) -> None:
+    # on the line of a run that opens a fence the block would be the fence's info string, which a reader drops
+    converters = {"section": lambda _element, text: wrap.format(text)}
+    markdown = parse("<section><pre>&lt;b&gt;qx1z</pre></section>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert "qx1z" in "".join(_CODE_BLOCK.findall(MarkdownIt("commonmark").render(markdown)))
+
+
+@pytest.mark.parametrize(
     ("wrap", "pre", "expected"),
     [
         pytest.param("> {}", "&gt; x", "> <pre><code>&#62;&#32;x</code></pre>", id="quote-marker"),
