@@ -334,6 +334,7 @@ jobs:
             "$RUNNER_TEMP/build"
           meson compile -C "$RUNNER_TEMP/build"
           cp "$RUNNER_TEMP"/build/_html.*.so "$RUNNER_TEMP/build/_version.py" src/turbohtml/
+          mkdir -p /usr/lib/python3.14/dist-packages
           echo "$PWD/src" > /usr/lib/python3.14/dist-packages/turbohtml.pth
           echo "TARGET_PYTHON=$RUNNER_TEMP/python" >> "$GITHUB_ENV"
       - name: 🧪 Run the Linux suite
