@@ -14232,6 +14232,67 @@ def test_transform_html_method_xlink_names_scale_linearly(work_steps: WorkSteps)
     work_steps.assert_linear(build, (100, 400))
 
 
+def test_transform_literal_namespace_nodes_scale_linearly(work_steps: WorkSteps) -> None:
+    # every literal result element carries the namespace nodes of the prefixes its stylesheet ancestors declare; the
+    # result element a generated prefix lands on must not make its literal child check them all again
+    def build(size: int) -> Callable[[], object]:
+        decls = " ".join(f'xmlns:ns_{index}="urn:{index}"' for index in range(1, size + 1))
+        body = (
+            f'<xsl:template match="/"><r {decls}><xsl:for-each select="//p"><g>'
+            '<xsl:attribute name="k" namespace="urn:fresh">1</xsl:attribute><h/></g></xsl:for-each></r></xsl:template>'
+        )
+        return partial(Transform(_sheet(body, method="xml")), turbohtml.parse("<p></p>" * size))
+
+    work_steps.assert_linear(build, (100, 400))
+
+
+_MANY_DECLS: Final[str] = " ".join(f'xmlns:p{index}="urn:{index}"' for index in range(20))
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            f'<xsl:template match="/"><r {_MANY_DECLS}><xsl:for-each select="//p">'
+            '<xsl:element name="p3:x" namespace="urn:z"><b/></xsl:element>'
+            '<g><xsl:attribute name="k" namespace="urn:fresh">1</xsl:attribute><h/></g>'
+            "</xsl:for-each></r></xsl:template>",
+            f'<r {_MANY_DECLS}><p3:x xmlns:p3="urn:z"><b xmlns:p3="urn:3"/></p3:x>'
+            '<g xmlns:ns_1="urn:fresh" ns_1:k="1"><h/></g><p3:x xmlns:p3="urn:z"><b xmlns:p3="urn:3"/></p3:x>'
+            '<g xmlns:ns_2="urn:fresh" ns_2:k="1"><h/></g></r>',
+            id="rebound-prefix-redeclared",
+        ),
+        pytest.param(
+            f'<xsl:template match="/"><r {_MANY_DECLS} xmlns="urn:d"><xsl:for-each select="//p">'
+            '<xsl:element name="x" namespace="urn:e"><b/></xsl:element></xsl:for-each></r></xsl:template>',
+            f'<r {_MANY_DECLS} xmlns="urn:d"><x xmlns="urn:e"><b xmlns="urn:d"/></x>'
+            '<x xmlns="urn:e"><b xmlns="urn:d"/></x></r>',
+            id="rebound-default-redeclared",
+        ),
+        pytest.param(
+            f'<xsl:template match="/"><r {_MANY_DECLS}><xsl:apply-templates select="//p"/></r></xsl:template>'
+            '<xsl:template match="p"><q/></xsl:template>',
+            f"<r {_MANY_DECLS}><q/><q/></r>",
+            id="literal-with-few-beside-one-with-many",
+        ),
+        pytest.param(
+            f'<xsl:template match="/"><r {_MANY_DECLS}><xsl:for-each select="//p"><w a="1" xmlnsx="1"><b/></w>'
+            "</xsl:for-each></r></xsl:template>",
+            f'<r {_MANY_DECLS}><w a="1" xmlnsx="1"><b/></w><w a="1" xmlnsx="1"><b/></w></r>',
+            id="parent-declaring-nothing",
+        ),
+        pytest.param(
+            f'<xsl:template match="/"><xsl:variable name="v"><r {_MANY_DECLS}><s/></r></xsl:variable>'
+            '<o><xsl:copy-of select="$v"/><xsl:copy-of select="$v"/></o></xsl:template>',
+            f"<o><r {_MANY_DECLS}><s/></r><r {_MANY_DECLS}><s/></r></o>",
+            id="result-tree-fragment",
+        ),
+    ],
+)
+def test_transform_literal_under_many_declarations(body: str, expected: str) -> None:
+    assert _run("<d><p/><p/></d>", body, method="xml") == expected
+
+
 @pytest.mark.parametrize(
     ("method", "expected"),
     [

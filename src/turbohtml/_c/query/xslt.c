@@ -847,6 +847,56 @@ typedef struct {
     Py_ssize_t value_len;
 } xslt_ns_decl;
 
+/* A result scope: the bindings in scope at a result element are those at the nearest element at or above it that
+   carries a namespace declaration, its anchor. Scope 0, with no anchor, binds nothing. A scope is relevant when one of
+   its anchor's declarations uses a name some stylesheet declaration uses, or is the default one; otherwise no
+   literal result element can find its namespace nodes bound there and not in the parent scope. */
+typedef struct {
+    th_node *anchor;
+    size_t parent;
+    int relevant;
+} xslt_out_scope;
+
+/* The namespace nodes literal result element lre declares under one result scope: decls[start, start + len) of
+   xslt_out_scopes. A NULL lre marks a free slot. */
+typedef struct {
+    const th_node *lre;
+    size_t scope;
+    size_t start;
+    size_t len;
+} xslt_out_scope_entry;
+
+/* copy_namespace_decls answers for a literal result element with many namespace nodes from here, so a deep stylesheet
+   scope costs once per result scope rather than once per result element. A result element's declarations are fixed
+   once it has a child, as late attributes and namespace nodes are errors, and do not change between a literal child's
+   lookup and the time the child is appended, so the scope of each result element is found once. One set per result
+   tree. */
+typedef struct {
+    th_node_map of; /* result element to 1 plus its scope */
+    xslt_out_scope *scopes;
+    size_t scope_count;
+    size_t scope_cap;
+    xslt_out_scope_entry *entries;
+    size_t entry_count;
+    size_t entry_cap;
+    xslt_ns_decl *decls;
+    size_t decl_count;
+    size_t decl_cap;
+    th_node **chain; /* scratch: the result elements a scope lookup climbs through */
+    size_t chain_cap;
+    size_t *passed; /* scratch: the scopes a namespace node lookup climbs through */
+    size_t passed_cap;
+} xslt_out_scopes;
+
+static void out_scopes_free(xslt_out_scopes *scopes) {
+    PyMem_Free(scopes->of.entries);
+    PyMem_Free(scopes->scopes);
+    PyMem_Free(scopes->entries);
+    PyMem_Free(scopes->decls);
+    PyMem_Free(scopes->chain);
+    PyMem_Free(scopes->passed);
+}
+
 /* One xmlns:prefix attribute of a large result element, keyed by the element and the URI it binds, or one namespaced
    attribute of it, keyed also by its local name. position stays valid because result attributes are never removed,
    and the binding because no write rebinds a prefix a result element declares (see copy_attribute and
@@ -1251,7 +1301,9 @@ typedef struct engine {
     size_t out_bindings_cap;
     size_t out_bindings_len;
     th_node_map out_bindings_seen; /* large result element to the attributes recorded from it, plus one */
-    th_node_map instructions;      /* stylesheet element to its enum xsl_instr, plus one, set once at compile time */
+    xslt_out_scopes out_scopes;
+    th_node_map scoped_lres;  /* literal result elements whose namespace nodes out_scopes answers for, to 1 */
+    th_node_map instructions; /* stylesheet element to its enum xsl_instr, plus one, set once at compile time */
     /* Stylesheet elements with xml:space="preserve" in scope, and the text nodes in them that are kept even when
        whitespace-only (section 3.4), set once at compile time. */
     th_node_map preserving;
@@ -7690,7 +7742,9 @@ static int compute_binding(engine *eng, th_node *declaration, xp_result *out_val
     size_t output_bindings_len = eng->out_bindings_len;
     th_node_map output_bindings_seen = eng->out_bindings_seen;
     xslt_declarations output_declarations = eng->out_declarations;
+    xslt_out_scopes output_scopes = eng->out_scopes;
     eng->out_tree = fragment_tree;
+    eng->out_scopes = (xslt_out_scopes){0};
     eng->out_bindings = NULL;
     eng->out_bindings_cap = 0;
     eng->out_bindings_len = 0;
@@ -7701,7 +7755,9 @@ static int compute_binding(engine *eng, th_node *declaration, xp_result *out_val
     PyMem_Free(eng->out_bindings);
     PyMem_Free(eng->out_bindings_seen.entries);
     declarations_free(&eng->out_declarations);
+    out_scopes_free(&eng->out_scopes);
     eng->out_tree = output_tree;
+    eng->out_scopes = output_scopes;
     eng->out_charged = output_charged;
     eng->charged_block = output_block;
     eng->held_out_bytes -= output_bytes;
@@ -8592,29 +8648,277 @@ static int cache_namespace_decls(engine *eng, th_node *lre) {
     return 0;
 }
 
+/* Whether the cached namespace node decl is one copy declares under out_parent, NULL for a parent that binds nothing:
+   1 if so, 0 if not, -1 on allocation failure. A prefixed element that an alias moved into no namespace lost its
+   prefix, so a default declaration would pull it into that namespace. */
+static int ns_decl_needed(engine *eng, const th_node *lre, const th_node *copy, th_node *out_parent,
+                          const xslt_ns_decl *decl) {
+    if (copy->text_len != lre->text_len && decl->name_len == 5) {
+        return 0;
+    }
+    if (out_parent == NULL) {
+        return 1;
+    }
+    int in_scope = output_ns_in_scope(eng, out_parent, decl->name, decl->name_len, decl->value, decl->value_len);
+    return in_scope < 0 ? -1 : !in_scope; /* GCOVR_EXCL_BR_LINE: alloc */
+}
+
+/* Grows *items, of *cap elements of size bytes, to hold needed. Returns -1 on allocation failure. */
+static int out_scopes_grow(void **items, size_t *cap, size_t needed, size_t size) {
+    if (needed <= *cap) {
+        return 0;
+    }
+    size_t capacity;
+    size_t bytes;
+    /* GCOVR_EXCL_BR_START: allocation failure */
+    if (!th_grow_cap(needed, *cap, 8, size, &capacity, &bytes)) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    void *grown = PyMem_Realloc(*items, bytes);
+    if (grown == NULL) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    *items = grown;
+    *cap = capacity;
+    return 0;
+}
+
+/* 0 when result element `element` declares no namespace, 1 when its declarations use no name the stylesheet declares,
+   2 otherwise, as for the default namespace, which an alias can give a literal result element no declaration names. */
+static int out_scope_kind(engine *eng, const th_node *element) {
+    int kind = 0;
+    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+        TH_WORK_STEP();
+        Py_ssize_t name_len = 0;
+        const char *name = th_attr_name(eng->out_tree, element->attrs[index].name_atom, &name_len);
+        if (name_len < 5 || memcmp(name, "xmlns", 5) != 0 || (name_len > 5 && name[5] != ':')) {
+            continue;
+        }
+        if (name_len == 5 || th_attr_lookup(eng->sheet_tree, name, name_len) != UINT32_MAX) {
+            return 2;
+        }
+        kind = 1;
+    }
+    return kind;
+}
+
+/* The result scope of out_parent, into *scope, recording it for out_parent and each ancestor not yet recorded. Returns
+   -1 on allocation failure. */
+static int out_scope_of(engine *eng, th_node *out_parent, size_t *scope) {
+    xslt_out_scopes *scopes = &eng->out_scopes;
+    /* GCOVR_EXCL_BR_START: allocation failure */
+    if (scopes->scope_count == 0) {
+        if (out_scopes_grow((void **)&scopes->scopes, &scopes->scope_cap, 1, sizeof(xslt_out_scope)) < 0) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        scopes->scopes[0] = (xslt_out_scope){NULL, 0, 0};
+        scopes->scope_count = 1;
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    size_t depth = 0;
+    Py_ssize_t known = 0;
+    th_node *node = out_parent;
+    for (; node->type == TH_NODE_ELEMENT; node = node->parent) {
+        TH_WORK_STEP();
+        known = th_node_map_find(&scopes->of, node);
+        if (known != 0) {
+            break;
+        }
+        /* GCOVR_EXCL_BR_START: allocation failure */
+        if (out_scopes_grow((void **)&scopes->chain, &scopes->chain_cap, depth + 1, sizeof(th_node *)) < 0) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        scopes->chain[depth++] = node;
+    }
+    size_t current = known == 0 ? 0 : (size_t)known - 1;
+    while (depth > 0) {
+        th_node *element = scopes->chain[--depth];
+        int kind = out_scope_kind(eng, element);
+        if (kind != 0) {
+            /* GCOVR_EXCL_BR_START: allocation failure */
+            if (out_scopes_grow((void **)&scopes->scopes, &scopes->scope_cap, scopes->scope_count + 1,
+                                sizeof(xslt_out_scope)) < 0) {
+                return -1; /* GCOVR_EXCL_LINE */
+            }
+            /* GCOVR_EXCL_BR_STOP */
+            scopes->scopes[scopes->scope_count] = (xslt_out_scope){element, current, kind == 2};
+            current = scopes->scope_count++;
+        }
+        if (th_node_map_insert(&scopes->of, element, (Py_ssize_t)current + 1) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                                                               /* GCOVR_EXCL_LINE */
+        }
+    }
+    *scope = current;
+    return 0;
+}
+
+/* The slot of lre's entry under scope, or the free slot it would take; the table must hold a free slot. The hash is
+   keyed, so a stylesheet cannot choose elements that share one run of slots. */
+static xslt_out_scope_entry *out_scope_slot(const xslt_out_scopes *scopes, const th_node *lre, size_t scope) {
+    uint32_t hash = (uint32_t)th_key_mix(((uint64_t)lre->seq << 32) ^ (uint64_t)scope);
+    size_t slot = th_hash_slot(hash, scopes->entry_cap);
+    for (;;) {
+        xslt_out_scope_entry *entry = &scopes->entries[slot];
+        if (entry->lre == NULL || (entry->lre == lre && entry->scope == scope)) {
+            return entry;
+        }
+        TH_WORK_STEP();
+        slot = (slot + 1) & (scopes->entry_cap - 1);
+    }
+}
+
+/* Makes room for one more entry, rehashing the table at half load. Returns -1 on allocation failure. */
+static int out_scope_reserve(xslt_out_scopes *scopes) {
+    if (scopes->entry_count + 1 <= scopes->entry_cap / 2) {
+        return 0;
+    }
+    size_t capacity;
+    size_t bytes;
+    /* GCOVR_EXCL_BR_START: allocation failure */
+    if (!th_grow_cap(scopes->entry_cap + 1, scopes->entry_cap, 16, sizeof(xslt_out_scope_entry), &capacity, &bytes)) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    xslt_out_scope_entry *grown = PyMem_Calloc(1, bytes);
+    if (grown == NULL) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    xslt_out_scope_entry *old = scopes->entries;
+    size_t old_cap = scopes->entry_cap;
+    scopes->entries = grown;
+    scopes->entry_cap = capacity;
+    for (size_t index = 0; index < old_cap; index++) {
+        if (old[index].lre != NULL) {
+            *out_scope_slot(scopes, old[index].lre, old[index].scope) = old[index];
+        }
+    }
+    PyMem_Free(old);
+    return 0;
+}
+
+/* The namespace nodes lre declares under result scope `scope`, as decls[*start, *start + *len) of out_scopes. A scope
+   that is not relevant answers as its parent does; the first relevant one, or scope 0, is worked out from the cached
+   namespace nodes, and every scope passed on the way records the answer. Returns -1 on allocation failure. */
+static int out_scope_decls(engine *eng, th_node *lre, const th_node *copy, size_t scope, size_t *start, size_t *len) {
+    xslt_out_scopes *scopes = &eng->out_scopes;
+    size_t passed = 0;
+    size_t base = scope;
+    const xslt_out_scope_entry *hit = NULL;
+    for (;;) {
+        TH_WORK_STEP();
+        if (out_scope_reserve(scopes) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                       /* GCOVR_EXCL_LINE */
+        }
+        const xslt_out_scope_entry *entry = out_scope_slot(scopes, lre, base);
+        if (entry->lre != NULL) {
+            hit = entry;
+            break;
+        }
+        if (base == 0 || scopes->scopes[base].relevant) {
+            break;
+        }
+        /* GCOVR_EXCL_BR_START: allocation failure */
+        if (out_scopes_grow((void **)&scopes->passed, &scopes->passed_cap, passed + 1, sizeof(size_t)) < 0) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        scopes->passed[passed++] = base;
+        base = scopes->scopes[base].parent;
+    }
+    if (hit != NULL) {
+        *start = hit->start;
+        *len = hit->len;
+    } else {
+        if (eng->ns_cached_element != lre) {
+            if (cache_namespace_decls(eng, lre) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                return -1;                             /* GCOVR_EXCL_LINE */
+            }
+        }
+        *start = scopes->decl_count;
+        for (size_t index = 0; index < eng->ns_decls_len; index++) {
+            const xslt_ns_decl *decl = &eng->ns_decls[index];
+            int needed = ns_decl_needed(eng, lre, copy, scopes->scopes[base].anchor, decl);
+            if (needed < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                return -1;    /* GCOVR_EXCL_LINE */
+            }
+            if (!needed) {
+                continue;
+            }
+            /* GCOVR_EXCL_BR_START: allocation failure */
+            if (out_scopes_grow((void **)&scopes->decls, &scopes->decl_cap, scopes->decl_count + 1,
+                                sizeof(xslt_ns_decl)) < 0) {
+                return -1; /* GCOVR_EXCL_LINE */
+            }
+            /* GCOVR_EXCL_BR_STOP */
+            scopes->decls[scopes->decl_count++] = *decl;
+        }
+        *len = scopes->decl_count - *start;
+        *out_scope_slot(scopes, lre, base) = (xslt_out_scope_entry){lre, base, *start, *len};
+        scopes->entry_count++;
+    }
+    while (passed > 0) {
+        size_t passed_scope = scopes->passed[--passed];
+        if (out_scope_reserve(scopes) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                       /* GCOVR_EXCL_LINE */
+        }
+        *out_scope_slot(scopes, lre, passed_scope) = (xslt_out_scope_entry){lre, passed_scope, *start, *len};
+        scopes->entry_count++;
+    }
+    return 0;
+}
+
+/* copy_namespace_decls through out_scopes. */
+static int copy_scoped_namespace_decls(engine *eng, th_node *lre, th_node *copy, th_node *out_parent) {
+    size_t scope = 0;
+    size_t start = 0;
+    size_t len = 0;
+    /* GCOVR_EXCL_BR_START: allocation failure */
+    if (out_scope_of(eng, out_parent, &scope) < 0 || out_scope_decls(eng, lre, copy, scope, &start, &len) < 0) {
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    for (size_t index = start; index < start + len; index++) {
+        const xslt_ns_decl *decl = &eng->out_scopes.decls[index];
+        if (th_node_attr_set(eng->out_tree, copy, decl->name, decl->name_len, decl->value, decl->value_len, 1) < 0) {
+            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+        }
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    return 0;
+}
+
+/* A literal result element with this many namespace nodes or more answers from out_scopes: a stylesheet can declare
+   any number of prefixes on an ancestor, and checking each against the result scope at every copy cost that number
+   per result element. */
+#define SCOPED_NS_DECLS 16
+
 /* The compiled stylesheet owns these spans; output bindings still depend on each result parent. */
 static int copy_namespace_decls(engine *eng, th_node *lre, th_node *copy, th_node *out_parent) {
     if (eng->output_method == OUT_TEXT) {
         return 0;
+    }
+    if (eng->scoped_lres.count != 0 && th_node_map_find(&eng->scoped_lres, lre) != 0) {
+        return copy_scoped_namespace_decls(eng, lre, copy, out_parent);
     }
     if (eng->ns_cached_element != lre) {
         if (cache_namespace_decls(eng, lre) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return -1;                             /* GCOVR_EXCL_LINE */
         }
     }
-    /* A prefixed element that an alias moved into no namespace lost its prefix, so a default declaration would pull it
-       into that namespace. */
-    int dropped_prefix = copy->text_len != lre->text_len;
+    if (eng->ns_decls_len >= SCOPED_NS_DECLS) {
+        if (th_node_map_insert(&eng->scoped_lres, lre, 1) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return fail(eng, "out of memory");                   /* GCOVR_EXCL_LINE */
+        }
+        return copy_scoped_namespace_decls(eng, lre, copy, out_parent);
+    }
     for (size_t index = 0; index < eng->ns_decls_len; index++) {
         const xslt_ns_decl *decl = &eng->ns_decls[index];
-        if (dropped_prefix && decl->name_len == 5) {
-            continue;
-        }
-        int in_scope = output_ns_in_scope(eng, out_parent, decl->name, decl->name_len, decl->value, decl->value_len);
-        if (in_scope < 0) {                    /* GCOVR_EXCL_BR_LINE: alloc */
+        int needed = ns_decl_needed(eng, lre, copy, out_parent, decl);
+        if (needed < 0) {                      /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
-        if (in_scope) {
+        if (!needed) {
             continue;
         }
         /* GCOVR_EXCL_BR_START: alloc */
@@ -10930,6 +11234,8 @@ static void engine_clear(engine *eng) {
     PyMem_Free(eng->ns_decls);
     PyMem_Free(eng->out_bindings);
     PyMem_Free(eng->out_bindings_seen.entries);
+    out_scopes_free(&eng->out_scopes);
+    PyMem_Free(eng->scoped_lres.entries);
     PyMem_Free(eng->src_namespaced.entries);
     PyMem_Free(eng->src_scope.resolved.entries);
     PyMem_Free(eng->src_scope.found);
@@ -11003,6 +11309,8 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     eng->out_bindings_cap = 0;
     eng->out_bindings_len = 0;
     eng->out_bindings_seen = (th_node_map){0};
+    eng->out_scopes = (xslt_out_scopes){0};
+    eng->scoped_lres = (th_node_map){0};
     eng->gen_counter = 0;
     eng->depth = 0;
 #ifdef TH_STACK_FLOOR
