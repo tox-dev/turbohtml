@@ -13999,3 +13999,14 @@ def test_transform_attribute_named_with_namespace_declares_nothing(
     page = turbohtml.parse('<div foo:xmlns="urn:evil" k="2"></div><svg xml:lang="en"></svg>')
     sheet = _sheet(f'<xsl:template match="/"><r>{instruction}<c/></r></xsl:template>', method=method)
     assert Transform(sheet)(page) == f"{expected}{child}</r>"
+
+
+def test_transform_html_method_copied_xmlns_scales_linearly(work_steps: WorkSteps) -> None:
+    sheet = Transform(
+        _sheet('<xsl:template match="/"><html><xsl:copy-of select="//body/*"/></html></xsl:template>', method="html")
+    )
+
+    def build(size: int) -> Callable[[], object]:
+        return partial(sheet, turbohtml.parse('<div xmlns="">' * size))
+
+    work_steps.assert_linear(build, (100, 400))

@@ -9988,23 +9988,44 @@ static int rewritable_attrs(engine *eng) {
     return eng->rewritable_attrs;
 }
 
+/* Whether a copied xmlns attribute may be written on the children of result node `node`: it is no element, or an HTML
+   element an XML reader reads as no declaration, under such parents. The answer is kept in memo for each element
+   passed, so a deep chain is walked once; an answer the memo has no room for is only asked again. */
+static int xmlns_writable_below(engine *eng, th_node_map *memo, const th_node *node) {
+    const th_node *stop = node;
+    int writable = 1;
+    for (; stop->type == TH_NODE_ELEMENT; stop = stop->parent) {
+        Py_ssize_t known = th_node_map_find(memo, stop);
+        if (known != 0) {
+            writable = (int)known - 1;
+            break;
+        }
+        const th_node_attr *declared = xmlns_decl(eng->out_tree, stop);
+        if (stop->ns != TH_NS_HTML || stop->atom == TH_TAG_SVG || stop->atom == TH_TAG_MATH ||
+            (declared != NULL && written_as_xml(declared->value, declared->value_len))) {
+            writable = 0;
+            break;
+        }
+    }
+    for (const th_node *walk = node; walk != stop; walk = walk->parent) {
+        if (th_node_map_insert(memo, walk, writable + 1) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            break;                                              /* GCOVR_EXCL_LINE */
+        }
+    }
+    return writable;
+}
+
 /* Whether the html method writes an xmlns or xmlns:p attribute copied from an HTML parse onto result element `element`
    as the plain attribute it was. Only an HTML element keeps it: one in no namespace, or XHTML's, that an HTML parser of
    the output leaves in the HTML namespace. On any other element it reads as a namespace declaration, or sits on an
    element that parser puts in SVG or MathML. An ancestor's xmlns attribute counts as the declaration it is to an XML
    reader. */
-static int copied_xmlns_writable(engine *eng, const th_node *element) {
-    if (name_is_prefixed(element->text, element->text_len)) {
+static int copied_xmlns_writable(engine *eng, th_node_map *memo, const th_node *element) {
+    if (name_is_prefixed(element->text, element->text_len) || element->ns != TH_NS_HTML ||
+        element->atom == TH_TAG_SVG || element->atom == TH_TAG_MATH) {
         return 0;
     }
-    for (const th_node *node = element; node->type == TH_NODE_ELEMENT; node = node->parent) {
-        const th_node_attr *declared = node == element ? NULL : xmlns_decl(eng->out_tree, node);
-        if (node->ns != TH_NS_HTML || node->atom == TH_TAG_SVG || node->atom == TH_TAG_MATH ||
-            (declared != NULL && written_as_xml(declared->value, declared->value_len))) {
-            return 0;
-        }
-    }
-    return 1;
+    return xmlns_writable_below(eng, memo, element->parent);
 }
 
 /* Whether result element `element` carries an attribute adjust foreign attributes put in XLink. */
@@ -10069,8 +10090,8 @@ static int html_name_rewritten(const th_node *element, const char *name, Py_ssiz
 /* Rewrites the attributes of result element `element` in their order. Placing a copy from an HTML parse (settle 0), it
    drops each name XML output cannot write when `method` is xml, and otherwise puts DEFERRED_MARK before it. Settling
    (settle 1), it takes each mark off, keeping the name only where the html method writes it, and sets *unwrap when XML
-   output unwraps the element. Returns -1 on allocation failure. */
-static int rewrite_html_names(engine *eng, th_node *element, int method, int settle, int *unwrap) {
+   output unwraps the element. memo is copied_xmlns_writable's. Returns -1 on allocation failure. */
+static int rewrite_html_names(engine *eng, th_node *element, int method, int settle, th_node_map *memo, int *unwrap) {
     Py_ssize_t count = element->attr_count;
     Py_ssize_t first = 0;
     for (; first < count; first++) {
@@ -10107,7 +10128,7 @@ static int rewrite_html_names(engine *eng, th_node *element, int method, int set
                 name++;
                 name_len--;
                 if (method != OUT_HTML || (html_attr_name(element, name, name_len) == HTML_ATTR_XMLNS &&
-                                           !copied_xmlns_writable(eng, element))) {
+                                           !copied_xmlns_writable(eng, memo, element))) {
                     continue;
                 }
             } else if (method == OUT_XML) {
@@ -10163,8 +10184,8 @@ static int place_html_names(engine *eng, th_node *copy, int method) {
                 return -1;                                                    /* GCOVR_EXCL_LINE */
             }
         }
-        if (attrs && rewrite_html_names(eng, node, method, 0, NULL) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                                                     /* GCOVR_EXCL_LINE */
+        if (attrs && rewrite_html_names(eng, node, method, 0, NULL, NULL) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                                                           /* GCOVR_EXCL_LINE */
         }
         node = preorder_next(node, copy);
     }
@@ -10175,15 +10196,20 @@ static int place_html_names(engine *eng, th_node *copy, int method) {
    copy_attribute and do_copy do once the method is known, and html output writes them as they were, an xmlns or xmlns:p
    only where copied_xmlns_writable allows. */
 static int settle_deferred_names(engine *eng, th_node *root) {
+    th_node_map memo = {0};
     th_node *node = root->first_child;
     while (node != NULL) {
         int unwrap = 0;
-        int rc = node->type == TH_NODE_ELEMENT ? rewrite_html_names(eng, node, (int)eng->output_method, 1, &unwrap) : 0;
-        if (rc < 0) {  /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1; /* GCOVR_EXCL_LINE */
+        int rc = node->type == TH_NODE_ELEMENT
+                     ? rewrite_html_names(eng, node, (int)eng->output_method, 1, &memo, &unwrap)
+                     : 0;
+        if (rc < 0) {                 /* GCOVR_EXCL_BR_LINE: alloc */
+            PyMem_Free(memo.entries); /* GCOVR_EXCL_LINE */
+            return -1;                /* GCOVR_EXCL_LINE */
         }
         node = unwrap ? unwrap_element(node, root) : preorder_next(node, root);
     }
+    PyMem_Free(memo.entries);
     return 0;
 }
 
