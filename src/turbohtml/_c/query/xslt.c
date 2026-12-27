@@ -2733,7 +2733,7 @@ static xslt_rule *best_rule(engine *eng, th_node *node, Py_ssize_t attr, const P
                 continue;
             }
             if (last->axis != AX_ATTRIBUTE && ((last->test == NT_STAR && node->type != TH_NODE_ELEMENT) ||
-                                               (last->test == NT_TEXT && node->type != TH_NODE_TEXT) ||
+                                               (last->test == NT_TEXT && !xp_is_text(node)) ||
                                                (last->test == NT_NODE && node->type == TH_NODE_DOCTYPE))) {
                 continue;
             }
@@ -3037,6 +3037,27 @@ static int emit_text(engine *eng, th_node *out_parent, const Py_UCS4 *data, Py_s
     }
     th_node_append_child(out_parent, node);
     return 0;
+}
+
+/* Append a copy of the source text node that node starts (xp_text_string): a run holding CDATA becomes plain text,
+   which cdata-section-elements may wrap again. */
+static int copy_text(engine *eng, th_node *out_parent, th_node *node) {
+    if (node->type == TH_NODE_TEXT && !xp_text_is_run(node)) {
+        th_node *copy = th_tree_copy_node(eng->out_tree, eng->src_tree, node);
+        if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
+            return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+        }
+        th_node_append_child(out_parent, copy);
+        return 0;
+    }
+    Py_ssize_t len;
+    Py_UCS4 *text = xp_text_string(eng->src_tree, node, &len);
+    if (text == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
+        return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
+    }
+    int rc = emit_text(eng, out_parent, text, len);
+    PyMem_Free(text);
+    return rc;
 }
 
 /* Whether an expression is the self-context ".", which needs special handling when
@@ -3838,6 +3859,9 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
         return out_parent->type == TH_NODE_ELEMENT
                    ? copy_attribute(eng, out_parent, item.node, xp_item_attribute(eng->src_tree, item))
                    : 0;
+    }
+    if (xp_is_text(item.node)) {
+        return copy_text(eng, out_parent, item.node);
     }
     th_node *copy = th_tree_copy_node(eng->out_tree, eng->src_tree, item.node);
     if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
@@ -4926,7 +4950,10 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
         }
         return instantiate_under(eng, instruction, element, bound, node);
     }
-    if (node->type == TH_NODE_TEXT || node->type == TH_NODE_COMMENT || node->type == TH_NODE_PI) {
+    if (xp_is_text(node)) {
+        return copy_text(eng, out_parent, node);
+    }
+    if (node->type == TH_NODE_COMMENT || node->type == TH_NODE_PI) {
         th_node *copy = th_tree_copy_node(eng->out_tree, eng->src_tree, node);
         if (copy == NULL) {                    /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
@@ -5659,8 +5686,17 @@ static int number_pattern_has(engine *eng, xslt_number_pattern *pattern, th_node
     return pattern->set != NULL ? match_set_has(pattern->set, node, attr) : number_probe_has(eng, pattern, node, attr);
 }
 
+/* The node type a default count compares: text for a text node whichever member starts it, and for text no node stands
+   for (xp_text_hidden) the CDATA type, which no counted node then has. */
+static int number_kind(const th_node *node) {
+    if (!xp_is_text(node)) {
+        return node->type;
+    }
+    return xp_text_hidden(node) ? TH_NODE_CDATA : TH_NODE_TEXT;
+}
+
 static xslt_number_name number_local_name(const engine *eng, const th_node *node) {
-    xslt_number_name result = {.type = node->type};
+    xslt_number_name result = {.type = number_kind(node)};
     if (node->type == TH_NODE_PI) {
         result.name = node->text;
         result.name_len = node->attr_count;
@@ -6451,7 +6487,7 @@ static int number_counts_name(const engine *eng, const th_node *node) {
 }
 
 static int number_counts_default(const engine *eng, const th_node *node) {
-    if (node->type != eng->cur_node->type) {
+    if (number_kind(node) != number_kind(eng->cur_node)) {
         return 0;
     }
     if (node->type == TH_NODE_ELEMENT && eng->number_index.positions.count == 0 &&
@@ -7572,7 +7608,7 @@ static int compute_binding(engine *eng, th_node *declaration, xp_result *out_val
     Py_ssize_t text_len = 0;
     for (th_node *node = fragment->first_child; node != NULL; node = preorder_next(node, fragment)) {
         TH_WORK_STEP();
-        text_len += node->type == TH_NODE_TEXT ? node->text_len : 0;
+        text_len += xp_is_text(node) ? node->text_len : 0;
     }
     eng->held_out_bytes += th_tree_arena_used(fragment_tree) + (size_t)text_len * sizeof(Py_UCS4);
     if (charge_result_tree(eng, th_tree_arena_used(eng->out_tree)) < 0) {
@@ -7586,7 +7622,7 @@ static int compute_binding(engine *eng, th_node *declaration, xp_result *out_val
     }
     Py_ssize_t at = 0;
     for (th_node *node = fragment->first_child; node != NULL; node = preorder_next(node, fragment)) {
-        if (node->type == TH_NODE_TEXT) {
+        if (xp_is_text(node)) {
             memcpy(text + at, node->text, (size_t)node->text_len * sizeof(Py_UCS4));
             at += node->text_len;
         }
@@ -7898,13 +7934,16 @@ static int apply_builtin(engine *eng, th_node *node, Py_ssize_t attr, const Py_U
         const th_node_attr *attribute = xp_item_attribute(eng->src_tree, (xp_item){node, attr});
         return emit_text(eng, out_parent, attribute->value, attribute->value_len);
     }
-    if (node->type == TH_NODE_TEXT) {
+    if (node->type == TH_NODE_TEXT && !xp_text_is_run(node)) {
         Py_ssize_t text_len = node->text_len;
         const Py_UCS4 *text = th_node_realize_text(eng->src_tree, node);
         if (text == NULL && text_len != 0) {   /* GCOVR_EXCL_BR_LINE: alloc */
             return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
         }
         return emit_text(eng, out_parent, text, text_len);
+    }
+    if (xp_is_text(node)) {
+        return copy_text(eng, out_parent, node);
     }
     if (node->type == TH_NODE_ELEMENT || node->type == TH_NODE_DOCUMENT || node->type == TH_NODE_CONTENT) {
         /* a template application (section 5.8) like a matched rule, so it shares the cap that keeps a deep source off
@@ -7915,17 +7954,19 @@ static int apply_builtin(engine *eng, th_node *node, Py_ssize_t attr, const Py_U
         Py_ssize_t child_pos = 0;
         Py_ssize_t child_count = 0;
         for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
-            child_count++;
+            child_count += !xp_text_hidden(child);
         }
         int rc = 0;
         /* Only a wildcard-chain rule can match a text node, so without one a text child takes its built-in rule. */
         const int text_builtin = group == NULL || group->wild < 0;
         for (th_node *child = node->first_child; child != NULL && rc == 0; child = child->next_sibling) {
+            if (xp_text_hidden(child)) {
+                continue;
+            }
             child_pos++;
-            rc = text_builtin && child->type == TH_NODE_TEXT
-                     ? apply_builtin(eng, child, -1, mode, mode_len, group, out_parent)
-                     : apply_to_item(eng, (xp_item){child, -1}, child_pos, child_count, mode, mode_len, group, NULL, 0,
-                                     out_parent);
+            rc = text_builtin && xp_is_text(child) ? apply_builtin(eng, child, -1, mode, mode_len, group, out_parent)
+                                                   : apply_to_item(eng, (xp_item){child, -1}, child_pos, child_count,
+                                                                   mode, mode_len, group, NULL, 0, out_parent);
         }
         eng->depth--;
         return rc;
@@ -9851,7 +9892,7 @@ static int settle_copied_xmlns(engine *eng, th_node *root) {
 static PyObject *join_wide_text(th_node *root, Py_ssize_t length) {
     Py_UCS4 bits = 0;
     for (th_node *node = root->first_child; node != NULL && bits <= 0xFFFF; node = preorder_next(node, root)) {
-        if (node->type == TH_NODE_TEXT) {
+        if (xp_is_text(node)) {
             for (Py_ssize_t index = 0; index < node->text_len; index++) {
                 bits |= node->text[index];
             }
@@ -9865,7 +9906,7 @@ static PyObject *join_wide_text(th_node *root, Py_ssize_t length) {
     int kind = PyUnicode_KIND(out);
     Py_ssize_t at = 0;
     for (th_node *node = root->first_child; node != NULL; node = preorder_next(node, root)) {
-        if (node->type != TH_NODE_TEXT) {
+        if (!xp_is_text(node)) {
             continue;
         }
         const Py_UCS4 *text = node->text;
@@ -9896,7 +9937,7 @@ static PyObject *serialize_text(engine *eng, th_node *root) {
     (void)eng;
     Py_ssize_t length = 0;
     for (th_node *node = root->first_child; node != NULL; node = preorder_next(node, root)) {
-        if (node->type == TH_NODE_TEXT) {
+        if (xp_is_text(node)) {
             length += node->text_len;
         }
     }
@@ -9907,7 +9948,7 @@ static PyObject *serialize_text(engine *eng, th_node *root) {
     Py_UCS1 *destination = PyUnicode_1BYTE_DATA(out);
     Py_UCS4 bits = 0;
     for (th_node *node = root->first_child; node != NULL && bits <= 0x7F; node = preorder_next(node, root)) {
-        if (node->type == TH_NODE_TEXT) {
+        if (xp_is_text(node)) {
             const Py_UCS4 *text = node->text;
             Py_ssize_t text_len = node->text_len;
             for (Py_ssize_t index = 0; index < text_len; index++) {
@@ -10660,6 +10701,37 @@ static int strip_push(engine *eng, strip_frame **frames, size_t *length, size_t 
     return 0;
 }
 
+/* Detach the text node first starts (xp_text_string) when the frame's element strips whitespace and every member of
+   the run is whitespace, and move the frame past the run either way. */
+static int strip_text_run(engine *eng, strip_frame *frame, th_node *first) {
+    th_node *last = first;
+    int blank = frame->strips;
+    for (;;) {
+        if (blank) {
+            blank = th_node_text_is_blank(eng->src_tree, last);
+            if (blank < 0) {                       /* GCOVR_EXCL_BR_LINE: lazy text OOM */
+                return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE: allocation failure */
+            }
+        }
+        if (!xp_text_is_run(last)) {
+            break;
+        }
+        last = last->next_sibling;
+    }
+    frame->child = last->next_sibling;
+    if (!blank) {
+        return 0;
+    }
+    for (th_node *node = first, *next; node != frame->child; node = next) {
+        next = node->next_sibling;
+        if (strip_record(eng, node, frame->element, next) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                                           /* GCOVR_EXCL_LINE */
+        }
+        th_node_remove(node);
+    }
+    return 0;
+}
+
 /* Detach strippable whitespace text in document order while tracking inherited xml:space on a heap stack. */
 static int strip_walk(engine *eng, th_node *element, int inherited_preserve) {
     strip_frame *frames = NULL;
@@ -10678,18 +10750,10 @@ static int strip_walk(engine *eng, th_node *element, int inherited_preserve) {
         }
         th_node *child = frame->child;
         frame->child = child->next_sibling;
-        if (child->type == TH_NODE_TEXT) {
-            int blank = frame->strips ? th_node_text_is_blank(eng->src_tree, child) : 0;
-            if (blank < 0) {                       /* GCOVR_EXCL_BR_LINE: lazy text OOM */
-                PyMem_Free(frames);                /* GCOVR_EXCL_LINE: allocation failure */
-                return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE: allocation failure */
-            }
-            if (blank) {
-                if (strip_record(eng, child, frame->element, frame->child) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-                    PyMem_Free(frames);                                           /* GCOVR_EXCL_LINE */
-                    return -1;                                                    /* GCOVR_EXCL_LINE */
-                }
-                th_node_remove(child);
+        if (xp_is_text(child)) {
+            if (strip_text_run(eng, frame, child) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+                PyMem_Free(frames);                      /* GCOVR_EXCL_LINE */
+                return -1;                               /* GCOVR_EXCL_LINE */
             }
         } else if (child->type == TH_NODE_ELEMENT && /* GCOVR_EXCL_BR_LINE: failure requires allocation exhaustion */
                    strip_push(eng, &frames, &length, &capacity, child, frame->preserve) < 0) {

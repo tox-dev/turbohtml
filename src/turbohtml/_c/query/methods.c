@@ -1570,8 +1570,8 @@ static PyObject *xpath_item_to_py(module_state *state, PyObject *handle, th_tree
         const th_node_attr *attr = xp_item_attribute(tree, item);
         return attr->value == NULL ? PyUnicode_New(0, 0) : ucs4_to_str(attr->value, attr->value_len);
     }
-    if (item.node->type == TH_NODE_TEXT) {
-        return str_from_accessor(th_node_data, tree, item.node);
+    if (xp_is_text(item.node)) {
+        return str_from_accessor(xp_text_is_run(item.node) ? xp_text_string : th_node_data, tree, item.node);
     }
     return node_wrap(state, handle, item.node);
 }
@@ -1649,7 +1649,7 @@ static int xpath_snapshot_prepare(module_state *state, PyObject *handle, th_tree
     /* GC and smart-string constructors can adopt nodes before later results are wrapped. */
     for (Py_ssize_t index = 0; index < nodes->len; index++) {
         xp_item source = nodes->items[index];
-        snapshot->items[index].value = ec != NULL && source.attr == -1 && source.node->type != TH_NODE_TEXT
+        snapshot->items[index].value = ec != NULL && source.attr == -1 && !xp_is_text(source.node)
                                            ? xpath_owned_node(ec, source.node)
                                            : xpath_item_to_py(state, handle, tree, source);
         if (snapshot->items[index].value == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -1658,7 +1658,7 @@ static int xpath_snapshot_prepare(module_state *state, PyObject *handle, th_tree
         if (!smart_strings) {
             continue;
         }
-        if (xp_is_attribute(source.attr) || source.node->type == TH_NODE_TEXT) {
+        if (xp_is_attribute(source.attr) || xp_is_text(source.node)) {
             PyObject *parent = ec == NULL ? NULL : xpath_text_parent(ec, source.node);
             th_node *owner = xp_is_attribute(source.attr) ? source.node : source.node->parent;
             snapshot->items[index].parent = parent != NULL ? Py_NewRef(parent)
@@ -1883,7 +1883,7 @@ static int xpath_capture_owner(void *context, th_node *node) {
         PyErr_NoMemory();                                                          /* GCOVR_EXCL_LINE */
         return -1;                                                                 /* GCOVR_EXCL_LINE */
     }
-    if (node->type == TH_NODE_TEXT) {
+    if (xp_is_text(node)) {
         PyObject *prior = xpath_text_parent(previous, node);
         PyObject *parent = prior != NULL ? Py_NewRef(prior) : xpath_owned_node(previous, node->parent);
         if (parent == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */

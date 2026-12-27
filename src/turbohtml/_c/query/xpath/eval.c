@@ -1289,15 +1289,15 @@ static XP_STEP_INLINE int node_test_matches(struct th_node *node, const xn *step
     case NT_NS_STAR:
         return node->type == TH_NODE_ELEMENT ? element_ns_matches(node, match) : 0;
     case NT_TEXT:
-        return node->type == TH_NODE_TEXT;
+        return xp_is_text(node) && !xp_text_hidden(node);
     case NT_COMMENT:
         return node->type == TH_NODE_COMMENT;
     case NT_PI: /* a literal names the one target to match: the text up to the split point */
         return node->type == TH_NODE_PI &&
                (step->str == NULL || (node->attr_count == step->str_len &&
                                       memcmp(node->text, step->str, (size_t)step->str_len * sizeof(Py_UCS4)) == 0));
-    default: /* NT_NODE: every node but a doctype, which XPath 1.0 has no node type for */
-        return node->type != TH_NODE_DOCTYPE;
+    default: /* NT_NODE: every node but a doctype, which XPath 1.0 has no node type for, and hidden text */
+        return node->type != TH_NODE_DOCTYPE && !xp_text_hidden(node);
     }
 }
 
@@ -3501,7 +3501,7 @@ static Py_UCS4 *element_string(xp_string_scope *scope, struct th_tree *tree, str
         }
     }
     size_t walked;
-    Py_UCS4 *text = th_node_text_walked(tree, node, len, &walked);
+    Py_UCS4 *text = th_node_string_value(tree, node, len, &walked);
     if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
         return NULL;    /* GCOVR_EXCL_LINE */
     }
@@ -3517,6 +3517,33 @@ static Py_UCS4 *element_string(xp_string_scope *scope, struct th_tree *tree, str
         walked = 0;
     }
     charge_string(scope, walked, *len);
+    return text;
+}
+
+Py_UCS4 *xp_text_string(struct th_tree *tree, struct th_node *node, Py_ssize_t *len) {
+    Py_ssize_t total = 0;
+    for (struct th_node *member = node; member != NULL && xp_is_text(member); member = member->next_sibling) {
+        TH_WORK_STEP();
+        total += member->text_len;
+    }
+    *len = total;
+    Py_UCS4 *text = PyMem_Malloc((size_t)total * sizeof(Py_UCS4));
+    if (text == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced */
+        return NULL;    /* GCOVR_EXCL_LINE */
+    }
+    Py_ssize_t at = 0;
+    for (struct th_node *member = node; member != NULL && xp_is_text(member); member = member->next_sibling) {
+        if (member->text_len == 0) {
+            continue;
+        }
+        const Py_UCS4 *part = th_node_realize_text(tree, member);
+        if (part == NULL) {   /* GCOVR_EXCL_BR_LINE: lazy text OOM */
+            PyMem_Free(text); /* GCOVR_EXCL_LINE */
+            return NULL;      /* GCOVR_EXCL_LINE */
+        }
+        memcpy(text + at, part, (size_t)member->text_len * sizeof(Py_UCS4));
+        at += member->text_len;
+    }
     return text;
 }
 
@@ -3541,11 +3568,13 @@ Py_UCS4 *item_string(struct th_tree *tree, xp_item item, Py_ssize_t *len) {
         }
         return ucs4_dup(attr_record->value, *len);
     }
-    if (item.node->type == TH_NODE_TEXT || item.node->type == TH_NODE_COMMENT) {
+    if (xp_is_text(item.node) || item.node->type == TH_NODE_COMMENT) {
+        Py_UCS4 *text = xp_is_text(item.node) && xp_text_is_run(item.node) ? xp_text_string(tree, item.node, len)
+                                                                           : th_node_data(tree, item.node, len);
         if (scope != NULL) {
-            charge_string(scope, 0, item.node->text_len);
+            charge_string(scope, 0, *len);
         }
-        return th_node_data(tree, item.node, len);
+        return text;
     }
     if (item.node->type == TH_NODE_PI) { /* the data after the target and the space that splits them */
         Py_ssize_t start = item.node->attr_count + 1;
@@ -3555,7 +3584,11 @@ Py_UCS4 *item_string(struct th_tree *tree, xp_item item, Py_ssize_t *len) {
         }
         return ucs4_dup(item.node->text + start, *len);
     }
-    return scope != NULL ? element_string(scope, tree, item.node, len) : th_node_text(tree, item.node, len);
+    if (scope != NULL) {
+        return element_string(scope, tree, item.node, len);
+    }
+    size_t walked;
+    return th_node_string_value(tree, item.node, len, &walked);
 }
 
 /* Clinger's fast path: a digit run whose mantissa fits 2^53 with at most 22 digits after the point is
@@ -9018,8 +9051,8 @@ int xp_pattern_match(xp_pattern_walk *walk, xp_item item, xp_extension_fn extens
 
 int xp_eval_object(const xp_program *prog, struct th_tree *tree, struct th_node *context, const xp_bindings *vars,
                    const xp_namespaces *namespaces, xp_result *out, const char **feature) {
-    return eval_at(prog, tree, &(xp_item){context, -1}, NULL, 1, 1, vars, namespaces, NULL, NULL, NULL, NULL, NULL, out,
-                   feature, 0, 1, NULL);
+    return eval_at(prog, tree, &(xp_item){xp_text_head(context), -1}, NULL, 1, 1, vars, namespaces, NULL, NULL, NULL,
+                   NULL, NULL, out, feature, 0, 1, NULL);
 }
 
 int xp_eval_snapshot(const xp_program *prog, struct th_tree *tree, struct th_node *context, const xp_bindings *vars,
@@ -9031,6 +9064,7 @@ int xp_eval_snapshot(const xp_program *prog, struct th_tree *tree, struct th_nod
     size_t operations = 0;
 #endif
     xp_root root = {0};
+    context = xp_text_head(context);
     xp_ctx ctx = {
         tree,        context,       -1,   1,    1, feature, vars,  namespaces, extension, extension_ctx, 0, &caches,
         &live,       before_python, NULL, NULL, 0, 0,       &root, NULL,
