@@ -3184,22 +3184,77 @@ def test_transform_unused_undeclared_prefix_rule_still_raises(source: str) -> No
 
 
 @pytest.mark.parametrize("count", [pytest.param(15, id="fifteen-rules"), pytest.param(16, id="sixteen-rules")])
-def test_transform_prefixed_name_rule_raises_on_html_source_beside_named_rules(count: int) -> None:
+def test_transform_undeclared_prefix_rule_raises_on_html_source_beside_named_rules(count: int) -> None:
     padding = "".join(f'<xsl:template match="zz{index}"/>' for index in range(count - 1))
-    sheet = _sheet(f'{padding}<xsl:template match="p:a">A</xsl:template>', declare='xmlns:p="urn:p"')
+    sheet = _sheet(f'{padding}<xsl:template match="p:a">A</xsl:template>')
     with pytest.raises(ValueError, match="undefined namespace prefix"):
         Transform(sheet)(turbohtml.parse("<p>x</p>"))
 
 
 @pytest.mark.parametrize("pattern", [pytest.param("zzz[p:b]", id="predicate"), pytest.param("zzz/p:b", id="path")])
-def test_transform_prefixed_step_under_a_name_raises_on_html_source(pattern: str) -> None:
+def test_transform_undeclared_prefix_step_under_a_name_raises_on_html_source(pattern: str) -> None:
     padding = "".join(f'<xsl:template match="zz{index}"/>' for index in range(20))
     body = (
         '<xsl:template match="/"><xsl:apply-templates select="r/x"/></xsl:template>'
         f'{padding}<xsl:template match="{pattern}">Z</xsl:template><xsl:template match="x">X</xsl:template>'
     )
     with pytest.raises(ValueError, match="undefined namespace prefix"):
-        Transform(_sheet(body, declare='xmlns:p="urn:p"'))(turbohtml.parse("<r><x/><zzz/></r>"))
+        Transform(_sheet(body))(turbohtml.parse("<r><x/><zzz/></r>"))
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            '<xsl:template match="/"><xsl:apply-templates select="//*"/></xsl:template>'
+            '<xsl:template match="s:circle">C</xsl:template><xsl:template match="m:mi">M</xsl:template>'
+            '<xsl:template match="*"/>',
+            "CM",
+            id="match-svg-and-mathml",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+            '<xsl:template match="@x:href">[<xsl:value-of select="."/>]</xsl:template><xsl:template match="@*"/>',
+            "[#t]",
+            id="match-adjusted-xlink-attribute",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:value-of select="//@x:href"/></xsl:template>',
+            "#t",
+            id="select-adjusted-xlink-attribute",
+        ),
+        pytest.param(
+            '<xsl:key name="k" match="s:circle" use="@r"/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', '1'))\"/></xsl:template>",
+            "1",
+            id="key",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:for-each select="//*[local-name() = \'circle\']">'
+            '<xsl:number level="any" count="s:circle" from="s:svg"/></xsl:for-each></xsl:template>',
+            "1",
+            id="number-walking-back",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:apply-templates select="//*"/></xsl:template>'
+            '<xsl:template match="h:p">P</xsl:template><xsl:template match="*"/>',
+            "",
+            id="xhtml-matches-no-html-element",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:value-of select="count(//h:p)"/></xsl:template>',
+            "0",
+            id="xhtml-selects-no-html-element",
+        ),
+    ],
+)
+def test_transform_stylesheet_prefixes_resolve_on_html_source(body: str, expected: str) -> None:
+    # XSLT 1.0 section 5.2: a pattern's prefixes take the namespaces in scope on the instruction, whatever the source
+    declare = f'xmlns:s="{_SVG_URI}" xmlns:m="{_MATHML_URI}" xmlns:x="{_XLINK_URI}" xmlns:h="{_XHTML}"'
+    page = turbohtml.parse(
+        '<div><svg><circle r="1"/><a xlink:href="#t"/></svg><math><mi>x</mi></math><p xlink:href="h">t</p></div>'
+    )
+    assert Transform(_sheet(body, declare=declare))(page) == expected
 
 
 def test_transform_mode_isolates_templates() -> None:

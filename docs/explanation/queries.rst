@@ -82,7 +82,10 @@ match, or a back-reference, which needs backtracking, spends it faster than the 
 
 A prefix-to-URI mapping passed as ``namespaces`` resolves during evaluation rather than in the compiled program, so one
 cached program serves every mapping. A prefixed name test matches the foreign-content namespace the tree builder tagged
-(SVG or MathML); unprefixed tests stay namespace-agnostic over the null-namespace HTML tree.
+(SVG or MathML), and on the attribute axis the XLink or XML namespace the parser gives an adjusted foreign attribute
+such as ``xlink:href`` on an SVG element. Unprefixed tests stay namespace-agnostic over the null-namespace HTML tree, so
+a prefix bound to the XHTML namespace matches no HTML element. XSLT match patterns and expressions resolve the
+stylesheet's prefixes the same way on an HTML source.
 
 The core API keeps one name per concept and returns plain lists. jQuery-style chaining lives in an optional Python-side
 wrapper, :class:`turbohtml.query.Query`, whose traversal and mutation methods each return a wrapper.

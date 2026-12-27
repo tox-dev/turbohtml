@@ -2915,7 +2915,9 @@ static int pattern_grow(engine *eng) {
     return 0;
 }
 
-static xp_program *compile_pattern(engine *eng, const Py_UCS4 *source, Py_ssize_t length) {
+/* The pattern's program, compiled on first use with its prefixes bound to the namespaces in scope on element, the
+   instruction that holds it: an XML source resolves them through pattern_name_test, any other through the binding. */
+static xp_program *compile_pattern(engine *eng, th_node *element, const Py_UCS4 *source, Py_ssize_t length) {
     xp_program *program = pattern_lookup(eng, source, length);
     if (program != NULL) {
         return program;
@@ -2928,6 +2930,11 @@ static xp_program *compile_pattern(engine *eng, const Py_UCS4 *source, Py_ssize_
     program = compile_pattern_new(eng, source, length);
     if (program == NULL) {
         return NULL;
+    }
+    if (bind_expression_scope(eng, program, element) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        xp_free(program);                                   /* GCOVR_EXCL_LINE */
+        fail_py(eng);                                       /* GCOVR_EXCL_LINE */
+        return NULL;                                        /* GCOVR_EXCL_LINE */
     }
     /* Growth fails only on allocation or size overflow. */
     /* GCOVR_EXCL_BR_START */
@@ -5691,7 +5698,7 @@ static int number_pattern_open(engine *eng, th_node *instruction, const Py_UCS4 
     int alternatives = split_union(pattern, len, starts, lengths, 64);
     int dynamic = 0;
     for (int index = 0; index < alternatives; index++) {
-        programs[index] = compile_pattern(eng, pattern + starts[index], lengths[index]);
+        programs[index] = compile_pattern(eng, instruction, pattern + starts[index], lengths[index]);
         if (programs[index] == NULL) { /* GCOVR_EXCL_BR_LINE: compilation validates stylesheet patterns */
             return -1;                 /* GCOVR_EXCL_LINE */
         }
@@ -9212,7 +9219,7 @@ static int parse_template(engine *eng, th_node *element, int *position) {
         return fail(eng, "xslt: match pattern has too many alternatives");
     }
     for (int index = 0; index < alternatives; index++) {
-        xp_program *prog = compile_pattern(eng, match + starts[index], lens[index]);
+        xp_program *prog = compile_pattern(eng, element, match + starts[index], lens[index]);
         if (prog == NULL) {
             return -1;
         }
@@ -9243,7 +9250,7 @@ static int parse_key(engine *eng, th_node *element) {
     if (name == NULL || match == NULL || use == NULL) {
         return fail(eng, "xsl:key requires name, match and use attributes");
     }
-    xp_program *match_prog = compile_pattern(eng, match, match_len);
+    xp_program *match_prog = compile_pattern(eng, element, match, match_len);
     if (match_prog == NULL) {
         return -1;
     }
@@ -11221,8 +11228,8 @@ static int pattern_node_is_plain(uint8_t kind) {
 
 /* Set rule->key to the element name the pattern can match, or to NULL when any node may match it. A pattern that is not
    a plain path or comparison is never named: evaluating a function or a variable can raise whatever nodes the source
-   holds. A prefixed name test raises on an HTML source the same way, so its rule stays in the wildcard chain and is
-   built wherever the scan reaches it, as it always was. */
+   holds. A prefixed name test with an undeclared prefix raises the same way, so a rule with any prefixed name test
+   stays in the wildcard chain and is built wherever the scan reaches it, as it always was. */
 static void rule_element_key(xslt_rule *rule) {
     const xn *nodes = rule->prog->nodes;
     rule->key = NULL;
@@ -11420,7 +11427,7 @@ static int precompile_pattern_attribute(engine *eng, th_node *element, const cha
         return fail_py(eng);
     }
     for (int index = 0; index < alternatives; index++) {
-        if (compile_pattern(eng, source + starts[index], lengths[index]) == NULL) {
+        if (compile_pattern(eng, element, source + starts[index], lengths[index]) == NULL) {
             return -1;
         }
     }
