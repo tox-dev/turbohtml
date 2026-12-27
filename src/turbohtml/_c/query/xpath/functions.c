@@ -556,8 +556,10 @@ static Py_UCS4 *html_local_name(xp_ctx *ctx, xp_result *args, int argc, Py_ssize
     return name;
 }
 
-/* namespace-uri(): empty for HTML elements, namespace nodes, and non-elements; the foreign-content URI for an SVG or
-   MathML element, and for an attribute adjust foreign attributes puts in a namespace, that namespace. */
+/* namespace-uri() of a node of an HTML tree: XHTML for an HTML element, as HTML and DOM have it, the foreign-content
+   URI for an SVG or MathML element, and for an attribute adjust foreign attributes puts in a namespace, that namespace.
+   Empty for any other attribute, namespace nodes, and non-elements. An XML tree reaches it only for an SVG or MathML
+   element, or a node that is no element or attribute. */
 static Py_UCS4 *node_namespace_uri(xp_ctx *ctx, xp_result *args, int argc, Py_ssize_t *len) {
     struct th_node *node = ctx->node;
     Py_ssize_t attr = ctx->attr;
@@ -578,6 +580,9 @@ static Py_UCS4 *node_namespace_uri(xp_ctx *ctx, xp_result *args, int argc, Py_ss
         } else if (node->ns == TH_NS_MATHML) {
             uri = XP_MATHML_NS_URI;
             uri_len = sizeof(XP_MATHML_NS_URI) - 1;
+        } else {
+            uri = XP_XHTML_NS_URI;
+            uri_len = sizeof(XP_XHTML_NS_URI) - 1;
         }
     } else {
         const char *adjusted = adjusted_attr_uri(ctx, args, argc);

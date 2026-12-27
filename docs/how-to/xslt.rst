@@ -111,6 +111,12 @@ Only an edit gives a :func:`~turbohtml.parse_xml` document an element or attribu
 such as ``element.attrs["p:x"] = "1"``. It has no namespace to declare, so ``xml`` output leaves it out the same way,
 keeping an element's content in its place; ``html`` output writes the name as it is.
 
+On an HTML source, ``namespace-uri()`` reports ``http://www.w3.org/1999/xhtml`` for an HTML element, and a stylesheet
+prefix bound to that URI matches HTML elements in ``match``, ``select``, ``xsl:key`` and ``xsl:number`` patterns.
+Unprefixed patterns match them as before. Output is unchanged: ``xsl:copy`` and ``xsl:copy-of`` write a copied HTML
+element without a namespace declaration. An ``xsl:element`` given ``namespace="{namespace-uri()}"`` puts the new element
+in the XHTML namespace and declares it.
+
 An ``xsl:element`` puts the element in the namespace its ``namespace`` attribute gives and declares that namespace in
 the output; the prefix of its name is only a hint. Without a ``namespace`` attribute, the element takes the namespace
 the stylesheet binds to the name's prefix, or to the default namespace when the name has no prefix, and a prefix the

@@ -4583,7 +4583,9 @@ static int resolve_step_ns(xp_ctx *ctx, const Py_UCS4 *prefix, Py_ssize_t prefix
     } else if (ucs4_eq_ascii(uri, uri_len, XP_XLINK_NS_URI, sizeof(XP_XLINK_NS_URI) - 1)) {
         match->ns_unmatchable = 1;
         match->xlink_ns = 1;
-    } else if (uri_len == 0) {
+    } else if (uri_len == 0 || (!th_tree_is_xml(ctx->tree) &&
+                                ucs4_eq_ascii(uri, uri_len, XP_XHTML_NS_URI, sizeof(XP_XHTML_NS_URI) - 1))) {
+        /* HTML and DOM put an HTML document's HTML elements in the XHTML namespace */
         match->want_ns = TH_NS_HTML;
     } else {
         match->ns_unmatchable = 1;

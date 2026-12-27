@@ -53,9 +53,14 @@ its own and raises :class:`ValueError` once one step has read more than 10,000,0
 
 Two functions read the HTML document the way HTML means it, where ``lxml``'s legacy HTML parser returns nothing:
 ``lang()`` honors the HTML ``lang`` attribute (``lxml`` only consults ``xml:lang``), and ``namespace-uri()`` reports the
-real SVG and MathML namespace for foreign content (``lxml`` leaves it empty). HTML elements report no namespace in both,
-so an unprefixed name test keeps matching them. ``xml:lang`` still counts where it is in the XML namespace: on an SVG or
-MathML element it overrides ``lang``, and an XML tree reads only ``xml:lang``, as XPath 1.0 specifies. On a
+real namespace of every element of an HTML parse: ``http://www.w3.org/1999/xhtml`` for HTML elements, as the HTML and
+DOM standards place them, and the SVG or MathML namespace for foreign content (``lxml.html`` trees report no namespace
+for any of them). A prefix bound to the XHTML namespace matches HTML elements but not SVG or MathML ones:
+``xpath('//h:div', namespaces={'h': 'http://www.w3.org/1999/xhtml'})``. An unprefixed name test such as ``div`` keeps
+matching HTML elements, as HTML's XPath rules require, and a prefix bound to the empty URI does too. Attributes of HTML
+elements stay in no namespace, and serialized output does not change: XSLT ``xml`` output still writes a copied HTML
+element without a namespace declaration. ``xml:lang`` still counts where it is in the XML namespace: on an SVG or MathML
+element it overrides ``lang``, and an XML tree reads only ``xml:lang``, as XPath 1.0 specifies. On a
 :func:`~turbohtml.parse_xml` tree, ``local-name()`` drops the prefix and ``namespace-uri()`` returns the URI the
 declarations in scope bind, so ``//*[local-name() = 'a']`` finds ``<q:a>``. An SVG or MathML element moved there from an
 HTML parse keeps the namespace the parser gave it, whatever the declarations around it bind. An adjusted attribute on it

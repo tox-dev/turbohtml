@@ -69,6 +69,7 @@ def doc() -> turbohtml.Node:
 
 _SVG: Final[str] = "http://www.w3.org/2000/svg"
 _MATHML: Final[str] = "http://www.w3.org/1998/Math/MathML"
+_XHTML: Final[str] = "http://www.w3.org/1999/xhtml"
 _XLINK: Final[str] = "http://www.w3.org/1999/xlink"
 
 
@@ -1776,8 +1777,8 @@ def test_predicate_survives_union_root(union_doc: turbohtml.Node) -> None:
 
 # Namespace-prefixed name tests bound through the ``namespaces=`` keyword (issue #263).
 # A prefixed test like ``//svg:rect`` resolves its prefix against the supplied mapping, then
-# matches an element whose foreign-content namespace equals the bound URI and whose local name
-# equals the suffix. HTML elements stay in the null namespace, so unprefixed tests are unaffected.
+# matches an element whose namespace equals the bound URI and whose local name equals the suffix. HTML and DOM put
+# HTML elements in the XHTML namespace, and HTML's XPath rules let an unprefixed test match them as well.
 # The binding happens at evaluation time, so the cached compiled program runs under any mapping.
 
 
@@ -1793,6 +1794,10 @@ def test_predicate_survives_union_root(union_doc: turbohtml.Node) -> None:
         pytest.param("/html/body/svg:svg", {"svg": _SVG}, ["svg"], id="prefixed-step-in-path"),
         # a prefix bound to the empty URI selects the null (HTML) namespace
         pytest.param("//h:p", {"h": ""}, ["p"], id="null-namespace-prefix-matches-html"),
+        pytest.param("//h:p", {"h": _XHTML}, ["p"], id="xhtml-prefix-matches-html"),
+        pytest.param("//h:*", {"h": _XHTML}, ["html", "head", "body", "p"], id="xhtml-wildcard-skips-foreign"),
+        pytest.param("//*[self::h:p]", {"h": _XHTML}, ["p"], id="xhtml-prefix-in-predicate"),
+        pytest.param("/h:html/h:body/s:svg", {"h": _XHTML, "s": _SVG}, ["svg"], id="xhtml-steps-to-svg"),
         # a same-length-but-different bound prefix is skipped; a later exact entry still resolves
         pytest.param("//svg:circle", {"abc": _MATHML, "svg": _SVG}, ["circle"], id="same-length-prefix-distinguished"),
     ],
@@ -1807,6 +1812,10 @@ def test_prefixed_match(ns_doc: turbohtml.Node, expr: str, mapping: dict[str, st
         pytest.param("//svg:circle", {"svg": _MATHML}, id="wrong-uri-for-prefix"),
         pytest.param("//svg:p", {"svg": _SVG}, id="html-local-name-not-in-svg-ns"),
         pytest.param("//html:circle", {"html": ""}, id="svg-element-not-in-null-ns"),
+        pytest.param("//h:circle", {"h": _XHTML}, id="svg-element-not-in-xhtml"),
+        pytest.param("//h:mi", {"h": _XHTML}, id="mathml-element-not-in-xhtml"),
+        # a URI the same length as the XHTML one but differing in content is not it
+        pytest.param("//h:p", {"h": "http://www.w3.org/1999/XHTML"}, id="same-length-near-miss-xhtml"),
         pytest.param("//svg:nope", {"svg": _SVG}, id="no-such-local-name"),
         pytest.param("//c:circle", {"c": "urn:custom"}, id="custom-uri-matches-no-element"),
         # a URI the same length as the SVG one but differing in content is not the SVG namespace
@@ -2707,6 +2716,30 @@ def test_xml_name_test_follows_mutations_between_evaluations() -> None:
     root.append(moved)
     assert tags(document.xpath("//e1")) == ["e1"]
     assert document.xpath("//a:e1", namespaces={"a": "urn:a"}) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("<r><p/></r>", id="no-declarations"),
+        pytest.param('<r xmlns:q="urn:q"><p/></r>', id="with-declarations"),
+    ],
+)
+def test_xhtml_prefix_matches_no_element_of_an_xml_tree_in_no_namespace(source: str) -> None:
+    document = parse_xml(source)
+    assert document.xpath("//h:p", namespaces={"h": _XHTML}) == []
+    assert document.xpath("concat('[', namespace-uri(//p), ']')") == "[]"
+
+
+def test_html_element_moved_into_an_xml_tree_reports_no_namespace() -> None:
+    document = parse_xml("<r/>")
+    root = document.select_one("r")
+    assert root is not None
+    moved = parse("<p>x</p>").select_one("p")
+    assert moved is not None
+    root.append(moved)
+    assert document.xpath("concat('[', namespace-uri(//p), ']')") == "[]"
+    assert document.xpath("//h:p", namespaces={"h": _XHTML}) == []
 
 
 def test_prefix_bound_to_an_empty_uri_matches_nothing() -> None:

@@ -3238,13 +3238,13 @@ def test_transform_undeclared_prefix_step_under_a_name_raises_on_html_source(pat
         pytest.param(
             '<xsl:template match="/"><xsl:apply-templates select="//*"/></xsl:template>'
             '<xsl:template match="h:p">P</xsl:template><xsl:template match="*"/>',
-            "",
-            id="xhtml-matches-no-html-element",
+            "P",
+            id="xhtml-matches-html-element",
         ),
         pytest.param(
             '<xsl:template match="/"><xsl:value-of select="count(//h:p)"/></xsl:template>',
-            "0",
-            id="xhtml-selects-no-html-element",
+            "1",
+            id="xhtml-selects-html-element",
         ),
     ],
 )
@@ -3255,6 +3255,77 @@ def test_transform_stylesheet_prefixes_resolve_on_html_source(body: str, expecte
         '<div><svg><circle r="1"/><a xlink:href="#t"/></svg><math><mi>x</mi></math><p xlink:href="h">t</p></div>'
     )
     assert Transform(_sheet(body, declare=declare))(page) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param('<div id="d"><a>a</a><svg><a>s</a></svg><a>b</a></div>', id="plain"),
+        # an HTML parse keeps xmlns attributes as ordinary ones, which declare nothing
+        pytest.param('<div id="d" xmlns:q="urn:q"><a>a</a><svg><a>s</a></svg><a>b</a></div>', id="xmlns-attribute"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param(
+            '<xsl:template match="/"><xsl:apply-templates select="//*"/></xsl:template>'
+            '<xsl:template match="h:a">[<xsl:value-of select="."/>]</xsl:template><xsl:template match="*"/>',
+            "[a][b]",
+            id="match",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:apply-templates select="//*"/></xsl:template>'
+            '<xsl:template match="a">[<xsl:value-of select="."/>]</xsl:template><xsl:template match="*"/>',
+            "[a][s][b]",
+            id="unprefixed-match-unchanged",
+        ),
+        pytest.param(
+            '<xsl:key name="k" match="h:a" use="."/>'
+            "<xsl:template match=\"/\"><xsl:value-of select=\"count(key('k', 'b'))\"/></xsl:template>",
+            "1",
+            id="key",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:for-each select="//h:a">'
+            '<xsl:number level="any" count="h:a" from="h:div"/>,</xsl:for-each></xsl:template>',
+            "1,2,",
+            id="number-count-from",
+        ),
+        pytest.param(
+            '<xsl:template match="/"><xsl:value-of select="count(//h:*[namespace-uri() = $x])"/></xsl:template>'
+            '<xsl:variable name="x" select="\'http://www.w3.org/1999/xhtml\'"/>',
+            "6",
+            id="namespace-uri",
+        ),
+    ],
+)
+def test_transform_xhtml_prefix_selects_html_elements(source: str, body: str, expected: str) -> None:
+    # HTML and DOM put an HTML document's HTML elements in the XHTML namespace; the svg's a is SVG
+    sheet = _sheet(body, declare=f'xmlns:h="{_XHTML}"')
+    assert Transform(sheet)(turbohtml.parse(source)) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("<r><p/></r>", id="no-declarations"),
+        pytest.param('<r xmlns:q="urn:q"><p/></r>', id="with-declarations"),
+    ],
+)
+def test_transform_xhtml_prefix_matches_no_element_of_an_xml_source(source: str) -> None:
+    body = (
+        '<xsl:key name="k" match="h:p" use="1"/><xsl:template match="/"><xsl:apply-templates select="//*"/>'
+        '<xsl:value-of select="count(//h:p)"/><xsl:value-of select="count(key(\'k\', 1))"/></xsl:template>'
+        '<xsl:template match="h:p">P</xsl:template><xsl:template match="*"/>'
+    )
+    assert Transform(_sheet(body, declare=f'xmlns:h="{_XHTML}"'))(turbohtml.parse_xml(source)) == "00"
+
+
+def test_transform_copies_html_element_unchanged_beside_xhtml_queries() -> None:
+    body = '<xsl:template match="/"><xsl:copy-of select="//h:p"/></xsl:template>'
+    sheet = _sheet(body, method="xml", declare=f'xmlns:h="{_XHTML}"')
+    assert Transform(sheet)(turbohtml.parse('<p class="c">a</p>')) == '<p class="c">a</p>'
 
 
 def test_transform_mode_isolates_templates() -> None:

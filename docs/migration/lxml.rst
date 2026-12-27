@@ -278,6 +278,9 @@ so you iterate :attr:`~turbohtml.Node.children` instead of reading two string fi
         :meth:`~turbohtml.Node.xpath_iter` take the same bindings)
     - - ``el.xpath("//svg:rect", namespaces={"svg": SVG})``
       - :meth:`~turbohtml.Node.xpath` with the same ``namespaces={"svg": SVG}`` (the prefix binds at evaluation time)
+    - - ``lxml.html`` ``namespace-uri()`` returns ``""`` for every element
+      - ``namespace-uri()`` returns the XHTML URI for an HTML element and the SVG or MathML URI for foreign content; a
+        prefix bound to ``http://www.w3.org/1999/xhtml`` matches HTML elements, unprefixed tests match as in lxml
     - - ``el.cssselect("div a")``
       - :meth:`~turbohtml.Node.select`
     - - ``etree.FunctionNamespace(None)["f"] = fn``; ``el.xpath("f(//a)")``
