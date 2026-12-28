@@ -11890,9 +11890,7 @@ def test_fixed_value_equivalent_spellings(kind: str, fixed: str, value: str) -> 
 @pytest.mark.parametrize(
     ("kind", "fixed", "value"),
     [
-        pytest.param("int", "x", "7", id="bad-fixed-number"),
         pytest.param("int", "7", "x", id="bad-number"),
-        pytest.param("boolean", "x", "false", id="bad-fixed-boolean"),
         pytest.param("boolean", "1", "false", id="different"),
     ],
 )
@@ -12339,3 +12337,78 @@ def test_enumeration_value_of_its_base_compiles(enumeration: str) -> None:
 def test_enumeration_checked_against_every_kind_of_base(types: str, subject: str) -> None:
     with pytest.raises(ValueError, match=f"^{subject} gives enumeration the value '7x?', which its base type"):
         XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+_UP_TO_FIVE: Final[str] = _restricts("upto5", "xs:int", '<xs:maxInclusive value="5"/>')
+_VALUE_TYPES: Final[str] = (
+    '<xs:complexType name="sc"><xs:simpleContent><xs:extension base="xs:int"/></xs:simpleContent></xs:complexType>'
+    '<xs:complexType name="mx" mixed="true"><xs:sequence><xs:element name="c" minOccurs="0"/></xs:sequence>'
+    f"</xs:complexType>{_UP_TO_FIVE}"
+)
+
+
+@pytest.mark.parametrize(
+    ("declaration", "message"),
+    [
+        pytest.param('<xs:element name="r" type="xs:int" default="x"/>', "element 'r' has a default", id="element"),
+        pytest.param('<xs:element name="r" type="upto5" fixed="7"/>', "element 'r' has a fixed", id="element-facet"),
+        pytest.param('<xs:element name="r" type="sc" default="x"/>', "element 'r' has a default", id="simple-content"),
+        pytest.param(
+            '<xs:element name="r" type="xs:QName" default="q:a"/>', "element 'r' has a default", id="unbound-prefix"
+        ),
+        pytest.param(
+            '<xs:element name="w"><xs:complexType><xs:sequence><xs:element name="r" type="xs:date" default="soon"/>'
+            "</xs:sequence></xs:complexType></xs:element>",
+            "element 'r' has a default",
+            id="local-element",
+        ),
+        pytest.param(
+            '<xs:attribute name="a" type="xs:int" default="x"/>', "attribute 'a' has a default", id="attribute"
+        ),
+        pytest.param(
+            '<xs:attribute name="a" fixed="9"><xs:simpleType><xs:restriction base="xs:int">'
+            '<xs:maxInclusive value="5"/></xs:restriction></xs:simpleType></xs:attribute>',
+            "attribute 'a' has a fixed",
+            id="attribute-inline-type",
+        ),
+        pytest.param(
+            '<xs:attribute name="a" type="xs:int"/><xs:element name="r"><xs:complexType>'
+            '<xs:attribute ref="a" default="x"/></xs:complexType></xs:element>',
+            "attribute 'a' has a default",
+            id="attribute-ref",
+        ),
+        pytest.param(
+            '<xs:attributeGroup name="g"><xs:attribute name="a" type="xs:boolean" fixed="yes"/></xs:attributeGroup>',
+            "attribute 'a' has a fixed",
+            id="attribute-group",
+        ),
+    ],
+)
+def test_value_constraint_its_type_refuses_is_refused(declaration: str, message: str) -> None:
+    # Structures 3.3.6 e-props-correct.2 and 3.2.6 a-props-correct.2: a default or fixed value is valid for the type
+    with pytest.raises(ValueError, match=f"^{message} value its type does not allow$"):
+        XMLSchema(f'<xs:schema {_XS} xmlns:p="urn:p">{_VALUE_TYPES}{declaration}</xs:schema>')
+
+
+@pytest.mark.parametrize(
+    ("declaration", "document"),
+    [
+        pytest.param('<xs:element name="r" type="xs:int" default=" 1 "/>', "<r/>", id="collapsed"),
+        pytest.param('<xs:element name="r" type="sc" default="1"/>', "<r/>", id="simple-content"),
+        pytest.param('<xs:element name="r" type="mx" default="any text"/>', "<r/>", id="mixed"),
+        pytest.param('<xs:element name="r" default="any text"/>', "<r/>", id="any-type"),
+        pytest.param('<xs:element name="r" type="xs:QName" default="p:a"/>', "<r/>", id="prefix-bound-on-the-schema"),
+        pytest.param(
+            '<xs:element xmlns:q="urn:q" name="r" type="xs:QName" default="q:a"/>', "<r/>", id="prefix-bound-locally"
+        ),
+        pytest.param(
+            '<xs:element name="r"><xs:complexType><xs:attribute name="a" default="any text"/></xs:complexType>'
+            "</xs:element>",
+            "<r/>",
+            id="attribute-without-type",
+        ),
+    ],
+)
+def test_value_constraint_its_type_allows_compiles(declaration: str, document: str) -> None:
+    schema = f'<xs:schema {_XS} xmlns:p="urn:p">{_VALUE_TYPES}{declaration}</xs:schema>'
+    assert check(schema, document).valid

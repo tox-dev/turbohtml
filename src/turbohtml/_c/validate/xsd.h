@@ -2806,6 +2806,22 @@ static int xsd_index_attrs(valctx *ctx, th_node *instance, xattr_index *index) {
     return 0;
 }
 
+/* The simple type of an attribute declaration: the simpleType it names or holds, else the built-in in *base_id, which
+   is xs:string for a declaration without a type, as xs:anySimpleType reads. */
+static th_node *xsd_attr_type(th_schema *schema, th_node *decl, int *base_id) {
+    Py_ssize_t type_len = 0;
+    *base_id = DT_STRING;
+    if (xsd_attr(schema->tree, decl, "type", &type_len) == NULL) {
+        return xsd_child(schema, decl, XSD_SIMPLE_TYPE);
+    }
+    const qname written = schema_node_entry(schema, decl)->type;
+    if (xsd_names_builtin(schema, &written)) {
+        *base_id = xsd_builtin_id(written.local, written.local_len);
+        return NULL;
+    }
+    return xsd_xnode(schema, schema_node_qname(schema, decl))->simple_type;
+}
+
 static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *effective, const th_node_attr *present,
                                     const char *name_bytes) {
     th_schema *schema = ctx->schema;
@@ -2815,20 +2831,8 @@ static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *eff
         value = EMPTY_UCS4; /* GCOVR_EXCL_LINE */
     } /* GCOVR_EXCL_LINE: llvm miscredits the closing brace of the unexecuted guard */
     Py_ssize_t value_len = present->value_len;
-    Py_ssize_t type_len = 0;
-    const Py_UCS4 *type = xsd_attr(tree, effective, "type", &type_len);
     int base_id = DT_STRING;
-    th_node *named = NULL;
-    if (type != NULL) {
-        const qname written = schema_node_entry(schema, effective)->type;
-        if (xsd_names_builtin(schema, &written)) {
-            base_id = xsd_builtin_id(written.local, written.local_len);
-        } else {
-            named = xsd_xnode(schema, schema_node_qname(schema, effective))->simple_type;
-        }
-    } else {
-        named = xsd_child(schema, effective, XSD_SIMPLE_TYPE);
-    }
+    th_node *named = xsd_attr_type(schema, effective, &base_id);
     const int ws = xsd_check_simple(ctx, instance, base_id, named, value, value_len, 0);
     Py_ssize_t fixed_len = 0;
     const Py_UCS4 *fixed = xsd_attr(tree, effective, "fixed", &fixed_len);
@@ -8281,12 +8285,71 @@ static int xsd_check_enumerations(th_schema *schema, xsd_value_check *check) {
     return 0;
 }
 
+/* A declaration's default or fixed value that its type does not allow (Structures 3.3.6 e-props-correct.2 for an
+   element, 3.2.6 a-props-correct.2 for an attribute), and whether it is the fixed one. An attribute ref's value is
+   read against the declaration xsd_resolve_decls found for it. An element whose content is mixed or xs:anyType's takes
+   any string, and xsd_check_value_constraints already refused one whose content cannot hold a value. *status is -1 when
+   memory runs out. */
+static th_node *xsd_stray_value_constraint(xsd_value_check *check, th_schema *schema, int *fixed, int *status) {
+    for (Py_ssize_t index = 0; index < schema->sqname_count; index++) {
+        const xnode *own = &schema->xnodes[index];
+        if (own->kind != XSD_ELEMENT && own->kind != XSD_ATTRIBUTE) {
+            continue;
+        }
+        th_node *decl = schema->sqnames[index].node;
+        Py_ssize_t len = 0;
+        const Py_UCS4 *value = xsd_attr(schema->tree, decl, "fixed", &len);
+        *fixed = value != NULL;
+        if (value == NULL) {
+            value = xsd_attr(schema->tree, decl, "default", &len);
+        }
+        if (value == NULL) {
+            continue;
+        }
+        int builtin = DT_STRING;
+        th_node *simple = NULL;
+        if (own->kind == XSD_ATTRIBUTE) {
+            simple = xsd_attr_type(schema, own->want.decl, &builtin);
+        } else {
+            const xtype *def = &schema->types[own->type];
+            if (def->complex && (def->node == NULL || xsd_extends_any_type(schema, def->node))) {
+                continue;
+            }
+            simple = def->complex ? xsd_child(schema, def->node, XSD_SIMPLE_CONTENT) : def->node;
+            if (def->complex && simple == NULL) {
+                continue;
+            }
+            builtin = def->node == NULL ? own->type : DT_STRING;
+        }
+        const int valid = xsd_value_valid(check, schema, decl, builtin, simple, value, len);
+        if (valid <= 0) {
+            *status = valid;
+            return decl;
+        }
+    }
+    return NULL;
+}
+
 /* The values a schema writes, checked against their types once xsd_compile has run and regex_cache_schema has compiled
    the patterns those types may hold. */
 static int xsd_check_values(th_schema *schema) {
     xsd_value_check check = {.open = 0};
-    const int status = xsd_check_enumerations(schema, &check);
+    int status = xsd_check_enumerations(schema, &check);
+    int fixed = 0;
+    th_node *decl = status == 0 ? xsd_stray_value_constraint(&check, schema, &fixed, &status) : NULL;
     xsd_value_check_close(&check);
+    if (decl != NULL && status == 0) {
+        char name[256];
+        Py_ssize_t len = 0;
+        const Py_UCS4 *written = xsd_attr(schema->tree, decl, "name", &len);
+        if (written == NULL) {
+            written = xsd_attr(schema->tree, decl, "ref", &len);
+        }
+        PyErr_Format(PyExc_ValueError, "%s '%s' has a %s value its type does not allow",
+                     is_schema_el(schema, decl, XSD_NS, "element") ? "element" : "attribute",
+                     name_utf8(written, len, name, sizeof(name)), fixed ? "fixed" : "default");
+        status = -1;
+    }
     return status;
 }
 
