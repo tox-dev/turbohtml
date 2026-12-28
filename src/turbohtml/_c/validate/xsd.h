@@ -664,11 +664,11 @@ static th_node **xsd_wild_claims(th_schema *schema, size_t count) {
             return NULL;     /* GCOVR_EXCL_LINE */
         }
         schema->wild_claims = grown;
-        schema->element_claims = grown + capacity;
         schema->wild_claim_cap = capacity;
     }
-    memset(schema->wild_claims, 0, count * sizeof(th_node *));
-    memset(schema->element_claims, 0, count * sizeof(th_node *));
+    /* both kinds side by side, so one call clears them */
+    schema->element_claims = schema->wild_claims + count;
+    memset(schema->wild_claims, 0, 2 * count * sizeof(th_node *));
     return schema->wild_claims;
 }
 
@@ -1615,8 +1615,6 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
         /* p-props-correct 2.1 (XSD 1.0 section 3.9.6): only minOccurs="0" with maxOccurs="0" makes no particle; counts
            past INT_MAX saturate, so those compare and read as stated */
         char minimum[48], maximum[48];
-        snprintf(minimum, sizeof(minimum), "%d", own->minimum);
-        snprintf(maximum, sizeof(maximum), "%d", own->maximum);
         int past = own->maximum >= 0 && own->minimum > own->maximum;
         if (own->minimum == INT_MAX) {
             const strspan low = xsd_occurs_digits(schema->tree, node, "minOccurs", minimum, sizeof(minimum));
@@ -1630,6 +1628,13 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
             }
         }
         if (past) {
+            /* a saturated count already holds its stated digits */
+            if (own->minimum != INT_MAX) {
+                snprintf(minimum, sizeof(minimum), "%d", own->minimum);
+            }
+            if (own->minimum != INT_MAX || own->maximum != INT_MAX) {
+                snprintf(maximum, sizeof(maximum), "%d", own->maximum);
+            }
             char particle[512];
             xsd_name_particle(schema, node, kind, particle, sizeof(particle));
             PyErr_Format(PyExc_ValueError, "minOccurs %s is greater than maxOccurs %s on %s", minimum, maximum,
@@ -4281,16 +4286,20 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
     for (Py_ssize_t index = 0; index < nchildren; index++) {
         /* the particle that took the child names its declaration; a child no particle took falls back to its name */
         child_decls[index] = schema->element_claims[index];
-        if (child_decls[index] == NULL && by_name) {
-            child_decls[index] = xsd_named_decl(schema, &names[index], &decls, &indexed);
-        }
-        for (Py_ssize_t decl = 0; child_decls[index] == NULL && !by_name && decl < decls.count; decl++) {
-            if (qname_eq(&names[index], &decls.items[decl])) {
-                child_decls[index] = decls.items[decl].decl;
-            }
-        }
         if (child_decls[index] == NULL) {
-            child_decls[index] = xsd_substitute_decl(schema, &names[index], &decls, &sorted);
+            if (by_name) {
+                child_decls[index] = xsd_named_decl(schema, &names[index], &decls, &indexed);
+            } else {
+                for (Py_ssize_t decl = 0; decl < decls.count; decl++) {
+                    if (qname_eq(&names[index], &decls.items[decl])) {
+                        child_decls[index] = decls.items[decl].decl;
+                        break;
+                    }
+                }
+            }
+            if (child_decls[index] == NULL) {
+                child_decls[index] = xsd_substitute_decl(schema, &names[index], &decls, &sorted);
+            }
         }
         if (claims[index] != NULL && child_decls[index] == NULL) {
             child_decls[index] = xsd_wild_decl(ctx, children[index], claims[index]);
