@@ -2300,6 +2300,8 @@ static PyObject *view_strip_elements(PyObject *module, PyObject *args, PyObject 
 TH_NODE_API(static, PyObject *, view_serialize_node, (NodeObject * owner), (owner), (NodeObject * owner), owner, NULL) {
     th_serialize_opts options = {0};
     options.xml = 1;
+    /* the view names elements as lxml.html does, whose HTML elements are in no namespace */
+    options.xml_html_unnamespaced = 1;
     options.charset = "utf-8";
     options.charset_len = 5;
     PyObject *result = NULL;

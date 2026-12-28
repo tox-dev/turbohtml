@@ -78,4 +78,7 @@ controls other than tab, line feed and carriage return, surrogates, U+FFFE and U
 
 The adapter covers extraction operations; it does not implement lxml's complete API. Parsing repairs, namespace handling
 and invalid-name normalization can differ. ``tostring`` defaults to XML-style serialization and ASCII bytes; pass
-``encoding="unicode"`` for a string or ``method="text"`` for text content.
+``encoding="unicode"`` for a string or ``method="text"`` for text content. Its XML writes HTML elements with no
+namespace declaration, as ``lxml.etree.tostring`` writes an ``lxml.html`` element. No specification governs this view,
+and its contract is lxml's: ``tag`` is the bare name and ``nsmap`` is empty, which a declared XHTML namespace would
+contradict. :meth:`~turbohtml.Node.serialize` with ``Html(xml=True)`` writes the XHTML namespace the parser gave.

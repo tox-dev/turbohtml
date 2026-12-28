@@ -27,7 +27,7 @@ the return value: later steps receive that copy, while the original remains avai
 
 .. testoutput::
 
-    <p>Hello <b>world</b></p>
+    <p xmlns="http://www.w3.org/1999/xhtml">Hello <b>world</b></p>
     <p>Hello   <b>world</b></p><!--editor-->
 
 ``collapse_whitespace_node``, ``strip_comments_node``, and ``linkify_node`` mutate their input. To clean an existing

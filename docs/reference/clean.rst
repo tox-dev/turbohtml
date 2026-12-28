@@ -159,9 +159,9 @@ assign event handlers or script URLs at runtime.
 
 ``Policy.xml`` serializes the cleaned tree as well-formed XML/XHTML rather than HTML. The walk is unchanged, so the
 policy is exactly as safe; the difference is output syntax -- an empty element self-closes, values follow the XML
-escaping rules, a foreign root declares its namespace, and any comment, control character, or attribute name XML cannot
-hold is neutralized -- so the result reparses through :func:`turbohtml.parse_xml`. Use it to feed an XHTML dialect that
-rejects HTML's bare ``<br>``:
+escaping rules, each root declares its namespace (XHTML for an HTML element), and any comment, control character, or
+attribute name XML cannot hold is neutralized -- so the result reparses through :func:`turbohtml.parse_xml`. Use it to
+feed an XHTML dialect that rejects HTML's bare ``<br>``:
 
 .. testcode::
 
@@ -170,7 +170,7 @@ rejects HTML's bare ``<br>``:
 
 .. testoutput::
 
-    <p>one<br/>two</p>
+    <p xmlns="http://www.w3.org/1999/xhtml">one<br/>two</p>
 
 A :func:`turbohtml.parse_xml` tree keeps names in source case, while the HTML parser that reads the output lowercases
 them. The safety baseline, ``add_link_rel`` and the per-name policy maps (``set_attributes``, ``attribute_values``,
@@ -256,7 +256,7 @@ call with no stages returns its input. Functions, bound methods, and callable ob
 
 .. testoutput::
 
-    <b> one </b>
+    <b xmlns="http://www.w3.org/1999/xhtml"> one </b>
     <b>  one  </b><!--note-->
 
 ``sanitize_node`` returns a copy. ``linkify_node``, ``collapse_whitespace_node``, and ``strip_comments_node`` mutate and

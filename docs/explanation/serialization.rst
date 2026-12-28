@@ -83,11 +83,14 @@ like any other text and reparses to the same character. The third is escaping. X
 writes a literal U+00A0 (the output is Unicode), while the whitespace characters XML would otherwise normalize away
 inside an attribute (tab, newline, carriage return) become numeric references so the value round-trips.
 
-The fourth is namespaces. turbohtml parses HTML, so an inline ``<svg>`` or ``<math>`` lands in the SVG or MathML
-namespace inside an otherwise-HTML tree, with no namespace prefixes -- HTML has none. XML has no such implicit
-namespaces, so serializing that subtree well-formed means declaring them: the root of a foreign subtree gets the default
-``xmlns`` for its namespace, and an element whose tag name or attribute name carries the ``xlink:`` prefix gets that
-prefix declared on itself. Declaring the prefix on the element that uses it (rather than tracking which ancestor already
+The fourth is namespaces. turbohtml parses HTML, so every HTML element lands in the XHTML namespace and an inline
+``<svg>`` or ``<math>`` in the SVG or MathML namespace, with no namespace prefixes -- HTML has none. XML has no such
+implicit namespaces, so writing them so an XML reader gets the same names means declaring them, as the DOM Parsing XML
+serialization algorithm does: the root of the written subtree gets the default ``xmlns`` for its namespace, and so does
+each element whose namespace differs from its parent's, such as the root of a foreign subtree or an HTML element inside
+``foreignObject``. ``inner_xml`` writes the children as a fragment that stands alone, so each top-level child element
+declares its namespace. An element whose tag name or attribute name carries the ``xlink:`` prefix gets that prefix
+declared on itself. Declaring the prefix on the element that uses it (rather than tracking which ancestor already
 declared it) keeps any subtree well-formed on its own, at the cost of a redundant-but-legal redeclaration on a nested
 user. The result parses with any XML reader, which is the whole point: an HTML tree becomes input for an XSLT or XPath
 2.0 pipeline that would reject HTML's unclosed tags. A :class:`~turbohtml.Minify` layout is inherently HTML (its

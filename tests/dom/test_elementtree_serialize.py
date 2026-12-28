@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import codecs
-from typing import Final, cast
+from typing import TYPE_CHECKING, Final, cast
 
 import pytest
 
 from turbohtml import CData
 from turbohtml.etree import Element, ElementView, fragment_fromstring, fromstring, tostring
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 @pytest.mark.parametrize(
@@ -41,6 +44,24 @@ def test_element_tree_writes_shift_codes_as_references_under_a_renamed_iso_2022_
         assert tostring(tree, encoding="turbohtml_renamed_iso_etree", method="text") == b"&#14;&#15;&#27;"
     finally:
         codecs.unregister(search)
+
+
+@pytest.mark.parametrize(
+    ("tree", "expected"),
+    [
+        pytest.param(lambda: Element("p"), b"<p/>", id="detached"),
+        pytest.param(
+            lambda: fromstring("<svg><foreignObject><p>x</p></foreignObject></svg>"),
+            b'<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><p xmlns="">x</p></foreignObject></svg>',
+            id="below-foreign",
+        ),
+    ],
+)
+def test_element_tree_xml_writes_html_elements_in_no_namespace(
+    tree: Callable[[], ElementView], expected: bytes
+) -> None:
+    # the view's contract is lxml.html's, whose HTML elements have no namespace: its tag is the bare name
+    assert tostring(tree()) == expected
 
 
 def test_element_tree_rejects_non_string_encoding() -> None:

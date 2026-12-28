@@ -51,6 +51,8 @@ if TYPE_CHECKING:
     _CodecSearch = Callable[[str], codecs.CodecInfo | None]
 
 _PRETTY: Final[Html] = Html(layout=Indent())
+_XHTML: Final[str] = ' xmlns="http://www.w3.org/1999/xhtml"'
+_XHTML_CLARK: Final[str] = "{http://www.w3.org/1999/xhtml}"
 
 
 @pytest.mark.parametrize(
@@ -219,12 +221,14 @@ def test_indent_inline_inner_root_is_verbatim() -> None:
 
 def test_indent_xml_syntax_empties_blank_block() -> None:
     root: Final[Node] = parse_fragment("<div> </div>").children[0]
-    assert root.serialize(Html(xml=True, layout=Indent())) == "<div/>"
+    assert root.serialize(Html(xml=True, layout=Indent())) == '<div xmlns="http://www.w3.org/1999/xhtml"/>'
 
 
 def test_indent_xml_syntax_trims_run_text() -> None:
     root: Final[Node] = parse_fragment("<div> a&lt; <p>x</p></div>").children[0]
-    assert root.serialize(Html(xml=True, layout=Indent())) == "<div>\n  a&lt;\n  <p>x</p>\n</div>"
+    assert root.serialize(Html(xml=True, layout=Indent())) == (
+        '<div xmlns="http://www.w3.org/1999/xhtml">\n  a&lt;\n  <p>x</p>\n</div>'
+    )
 
 
 def test_indent_xml_tree() -> None:
@@ -372,7 +376,7 @@ def test_xml_serialization_keeps_doctype_external_ids(source: str, expected: str
 )
 def test_xml_serialization_omits_invalid_public_id(source: str, expected: str) -> None:
     serialized: Final[str] = parse(source).serialize(Html(xml=True))
-    assert parse_xml(serialized).serialize(Html(xml=True)) == f"{expected}<html><head/><body><r/></body></html>"
+    assert parse_xml(serialized).serialize(Html(xml=True)) == f"{expected}<html{_XHTML}><head/><body><r/></body></html>"
 
 
 @pytest.mark.parametrize("invalid", [pytest.param("\x01", id="control"), pytest.param("\uffff", id="noncharacter")])
@@ -1025,7 +1029,7 @@ def test_inner_minify_state() -> None:
 
 def test_inner_xml() -> None:
     root: Final[Node] = parse_fragment("<p>a<br>b</p>").children[0]
-    assert root.serialize(Html(xml=True), inner=True) == "a<br/>b"
+    assert root.serialize(Html(xml=True), inner=True) == 'a<br xmlns="http://www.w3.org/1999/xhtml"/>b'
 
 
 @pytest.mark.parametrize("layout", [pytest.param(None, id="none"), pytest.param(Indent(), id="indent")])
@@ -1153,8 +1157,8 @@ def test_inner_xml_indent() -> None:
     root: Final[Element] = Element("p", children=[Element("br")])
     options: Final[Html] = Html(xml=True, layout=Indent())
     assert (root.serialize(options, inner=True), "".join(root.serialize_iter(options, inner=True))) == (
-        "<br/>",
-        "<br/>",
+        f"<br{_XHTML}/>",
+        f"<br{_XHTML}/>",
     )
 
 
@@ -1193,12 +1197,19 @@ _XML: Final[Html] = Html(xml=True)
 @pytest.mark.parametrize(
     ("markup", "selector", "expected"),
     [
-        pytest.param("<div></div>", "div", "<div/>", id="empty-self-closes"),
-        pytest.param("<br>", "br", "<br/>", id="void-self-closes"),
-        pytest.param("<input name=q value=1>", "input", '<input name="q" value="1"/>', id="void-with-attrs"),
-        pytest.param("<p>x</p>", "p", "<p>x</p>", id="non-empty-keeps-end-tag"),
-        pytest.param("<p><b>y</b></p>", "p", "<p><b>y</b></p>", id="nested-children"),
-        pytest.param("<img src=a>", "img", '<img src="a"/>', id="void-img"),
+        pytest.param("<div></div>", "div", '<div xmlns="http://www.w3.org/1999/xhtml"/>', id="empty-self-closes"),
+        pytest.param("<br>", "br", '<br xmlns="http://www.w3.org/1999/xhtml"/>', id="void-self-closes"),
+        pytest.param(
+            "<input name=q value=1>",
+            "input",
+            '<input xmlns="http://www.w3.org/1999/xhtml" name="q" value="1"/>',
+            id="void-with-attrs",
+        ),
+        pytest.param("<p>x</p>", "p", '<p xmlns="http://www.w3.org/1999/xhtml">x</p>', id="non-empty-keeps-end-tag"),
+        pytest.param(
+            "<p><b>y</b></p>", "p", '<p xmlns="http://www.w3.org/1999/xhtml"><b>y</b></p>', id="nested-children"
+        ),
+        pytest.param("<img src=a>", "img", '<img xmlns="http://www.w3.org/1999/xhtml" src="a"/>', id="void-img"),
     ],
 )
 def test_empty_elements_self_close(markup: str, selector: str, expected: str) -> None:
@@ -1224,7 +1235,7 @@ def _fragment(markup: str, selector: str) -> Element:
     ],
 )
 def test_text_escaping(text: str, expected: str) -> None:
-    assert Element("p", children=[Text(text)]).serialize(_XML) == f"<p>{expected}</p>"
+    assert Element("p", children=[Text(text)]).serialize(_XML) == f"<p{_XHTML}>{expected}</p>"
 
 
 @pytest.mark.parametrize(
@@ -1241,7 +1252,7 @@ def test_text_escaping(text: str, expected: str) -> None:
     ],
 )
 def test_attribute_escaping(value: str, expected: str) -> None:
-    assert Element("p", {"title": value}).serialize(_XML) == f'<p title="{expected}"/>'
+    assert Element("p", {"title": value}).serialize(_XML) == f'<p{_XHTML} title="{expected}"/>'
 
 
 @pytest.mark.parametrize("tag", ["script", "style", "xmp", "iframe", "noembed", "noframes"])
@@ -1271,12 +1282,12 @@ def test_parsed_raw_text_carriage_return_is_line_feed(tag: str) -> None:
 
 def test_script_content_is_escaped_not_raw() -> None:
     node = _fragment("<script>if(a<b){}</script>", "script")
-    assert node.serialize(_XML) == "<script>if(a&lt;b){}</script>"
+    assert node.serialize(_XML) == '<script xmlns="http://www.w3.org/1999/xhtml">if(a&lt;b){}</script>'
 
 
 def test_style_content_is_escaped_not_raw() -> None:
     node = _fragment("<style>a>b{}</style>", "style")
-    assert node.serialize(_XML) == "<style>a&gt;b{}</style>"
+    assert node.serialize(_XML) == '<style xmlns="http://www.w3.org/1999/xhtml">a&gt;b{}</style>'
 
 
 def test_svg_root_declares_default_namespace() -> None:
@@ -1300,21 +1311,24 @@ def test_nested_foreign_element_does_not_redeclare_default() -> None:
         pytest.param(
             "<svg><foreignObject><div>x</div></foreignObject></svg>",
             "svg",
-            '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div xmlns="">x</div></foreignObject></svg>',
+            (
+                '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div xmlns="http://www.w3.org/1999/xhtml">x'
+                "</div></foreignObject></svg>"
+            ),
             id="svg-to-html",
         ),
         pytest.param(
             '<math><annotation-xml encoding="text/html"><div>x</div></annotation-xml></math>',
             "math",
-            '<math xmlns="http://www.w3.org/1998/Math/MathML"><annotation-xml encoding="text/html">'
-            '<div xmlns="">x</div></annotation-xml></math>',
+            '<math xmlns="http://www.w3.org/1998/Math/MathML"><annotation-xml encoding="text/html"><div '
+            'xmlns="http://www.w3.org/1999/xhtml">x</div></annotation-xml></math>',
             id="mathml-to-html",
         ),
         pytest.param(
             "<svg><foreignObject><p><svg><circle/></svg></p></foreignObject></svg>",
             "svg",
-            '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><p xmlns="">'
-            '<svg xmlns="http://www.w3.org/2000/svg"><circle/></svg></p></foreignObject></svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><p xmlns="http://www.w3.org/1999/xhtml"><svg '
+            'xmlns="http://www.w3.org/2000/svg"><circle/></svg></p></foreignObject></svg>',
             id="svg-to-html-to-svg",
         ),
     ],
@@ -1338,7 +1352,8 @@ def test_xlink_attribute_declares_prefix() -> None:
 
 def test_html_element_with_xlink_prefix_declares_prefix() -> None:
     assert parse("<xlink:m>").serialize(_XML) == (
-        '<html><head/><body><xlink:m xmlns:xlink="http://www.w3.org/1999/xlink"/></body></html>'
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head/><body><xlink:m '
+        'xmlns:xlink="http://www.w3.org/1999/xlink"/></body></html>'
     )
 
 
@@ -1359,49 +1374,64 @@ _XLINK_NS: Final[str] = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
 @pytest.mark.parametrize(
     ("markup", "expected"),
     [
-        pytest.param("<o:p>word</o:p>", "<body>word</body>", id="element"),
-        pytest.param("<div foo:bar='x'>", "<body><div/></body>", id="attribute"),
+        pytest.param("<o:p>word</o:p>", '<body xmlns="http://www.w3.org/1999/xhtml">word</body>', id="element"),
+        pytest.param("<div foo:bar='x'>", '<body xmlns="http://www.w3.org/1999/xhtml"><div/></body>', id="attribute"),
         pytest.param(
             "<p xmlns:q='urn:q' other:x='gone' q:keep='yes'>",
-            '<body><p xmlns:q="urn:q" q:keep="yes"/></body>',
+            '<body xmlns="http://www.w3.org/1999/xhtml"><p xmlns:q="urn:q" q:keep="yes"/></body>',
             id="longer-unbound-attribute-prefix",
         ),
-        pytest.param("<svg><foo:m>", f"<body><svg {_SVG_NS}/></body>", id="foreign-element"),
-        pytest.param("<svg foo:href='x'>", f"<body><svg {_SVG_NS}/></body>", id="foreign-attribute"),
-        pytest.param("<svg><xmlns:m>", f"<body><svg {_SVG_NS}/></body>", id="xmlns-prefixed-element"),
-        pytest.param("<o:p><q:r>a</q:r>b</o:p>", "<body>ab</body>", id="nested"),
-        pytest.param("<p xmlns:o=''><o:m o:a='1'>x", "<body><p>x</p></body>", id="empty-declaration"),
-        pytest.param("<o:p xmlns:o='urn:o'>x", '<body><o:p xmlns:o="urn:o">x</o:p></body>', id="declared-on-element"),
+        pytest.param("<svg><foo:m>", f"<body{_XHTML}><svg {_SVG_NS}/></body>", id="foreign-element"),
+        pytest.param("<svg foo:href='x'>", f"<body{_XHTML}><svg {_SVG_NS}/></body>", id="foreign-attribute"),
+        pytest.param("<svg><xmlns:m>", f"<body{_XHTML}><svg {_SVG_NS}/></body>", id="xmlns-prefixed-element"),
+        pytest.param("<o:p><q:r>a</q:r>b</o:p>", '<body xmlns="http://www.w3.org/1999/xhtml">ab</body>', id="nested"),
+        pytest.param(
+            "<p xmlns:o=''><o:m o:a='1'>x",
+            '<body xmlns="http://www.w3.org/1999/xhtml"><p>x</p></body>',
+            id="empty-declaration",
+        ),
+        pytest.param(
+            "<o:p xmlns:o='urn:o'>x",
+            '<body xmlns="http://www.w3.org/1999/xhtml"><o:p xmlns:o="urn:o">x</o:p></body>',
+            id="declared-on-element",
+        ),
         pytest.param(
             "<div xmlns:o='urn:o'><o:p o:a='1'>x",
-            '<body><div xmlns:o="urn:o"><o:p o:a="1">x</o:p></div></body>',
+            '<body xmlns="http://www.w3.org/1999/xhtml"><div xmlns:o="urn:o"><o:p o:a="1">x</o:p></div></body>',
             id="declared-on-ancestor",
         ),
         pytest.param(
             "<q:r xmlns:o='urn:o'><o:p>x",
-            '<body><o:p xmlns:o="urn:o">x</o:p></body>',
+            '<body xmlns="http://www.w3.org/1999/xhtml"><o:p xmlns:o="urn:o">x</o:p></body>',
             id="declared-on-left-out-ancestor",
         ),
         pytest.param(
             "<div xmlns:o='urn:o'><p xmlns:o=''><o:m>x",
-            '<body><div xmlns:o="urn:o"><p><o:m>x</o:m></p></div></body>',
+            '<body xmlns="http://www.w3.org/1999/xhtml"><div xmlns:o="urn:o"><p><o:m>x</o:m></p></div></body>',
             id="empty-declaration-under-declared",
         ),
         pytest.param(
             "<p xmlns:o='http://www.w3.org/2000/xmlns/'><o:m>x</o:m></p>"
             "<p xmlns:o='http://www.w3.org/2000/xmlnsx'><o:m>y",
-            '<body><p>x</p><p xmlns:o="http://www.w3.org/2000/xmlnsx"><o:m>y</o:m></p></body>',
+            (
+                '<body xmlns="http://www.w3.org/1999/xhtml"><p>x</p><p xmlns:o="http://www.w3.org/2000/xmlnsx"><o:m>y'
+                "</o:m></p></body>"
+            ),
             id="same-length-namespace-values",
         ),
-        pytest.param("<p xmlns:o:p='urn:p'>x", "<body><p>x</p></body>", id="colon-in-declared-prefix"),
+        pytest.param(
+            "<p xmlns:o:p='urn:p'>x",
+            '<body xmlns="http://www.w3.org/1999/xhtml"><p>x</p></body>',
+            id="colon-in-declared-prefix",
+        ),
         pytest.param(
             "<p xml:lang='en'><svg xlink:href='x'>",
-            f'<body><p xml:lang="en"><svg {_SVG_NS} {_XLINK_NS} xlink:href="x"/></p></body>',
+            f'<body{_XHTML}><p xml:lang="en"><svg {_SVG_NS} {_XLINK_NS} xlink:href="x"/></p></body>',
             id="xml-and-xlink",
         ),
         pytest.param(
             "<p xml:lang='en' foo:bar='x'><svg xlink:href='y' foo:baz='z'>",
-            f'<body><p xml:lang="en"><svg {_SVG_NS} {_XLINK_NS} xlink:href="y"/></p></body>',
+            f'<body{_XHTML}><p xml:lang="en"><svg {_SVG_NS} {_XLINK_NS} xlink:href="y"/></p></body>',
             id="xml-and-xlink-beside-unbound",
         ),
     ],
@@ -1414,16 +1444,20 @@ def test_xml_leaves_out_unbound_prefix(markup: str, expected: str) -> None:
 @pytest.mark.parametrize(
     ("markup", "names"),
     [
-        pytest.param("<o:p xmlns:o='urn:o'>x", ["body", "{urn:o}p"], id="declared-on-element"),
+        pytest.param("<o:p xmlns:o='urn:o'>x", [f"{_XHTML_CLARK}body", "{urn:o}p"], id="declared-on-element"),
         pytest.param(
-            "<div xmlns:o='urn:o'><o:p o:a='1'>x", ["body", "div", "{urn:o}p", "{urn:o}a"], id="declared-on-ancestor"
+            "<div xmlns:o='urn:o'><o:p o:a='1'>x",
+            [f"{_XHTML_CLARK}body", f"{_XHTML_CLARK}div", "{urn:o}p", "{urn:o}a"],
+            id="declared-on-ancestor",
         ),
-        pytest.param("<q:r xmlns:o='urn:o'><o:p>x", ["body", "{urn:o}p"], id="declared-on-left-out-ancestor"),
+        pytest.param(
+            "<q:r xmlns:o='urn:o'><o:p>x", [f"{_XHTML_CLARK}body", "{urn:o}p"], id="declared-on-left-out-ancestor"
+        ),
         pytest.param(
             "<p xml:lang='en'><svg xlink:href='x'>",
             [
-                "body",
-                "p",
+                f"{_XHTML_CLARK}body",
+                f"{_XHTML_CLARK}p",
                 "{http://www.w3.org/XML/1998/namespace}lang",
                 "{http://www.w3.org/2000/svg}svg",
                 "{http://www.w3.org/1999/xlink}href",
@@ -1442,13 +1476,17 @@ def test_xml_bound_prefix_reads_back_in_its_namespace(markup: str, names: list[s
     [
         pytest.param(
             lambda node: "".join(node.serialize_iter(_XML)),
-            '<body><div xmlns:o="urn:o"><o:p>x</o:p></div>y</body>',
+            '<body xmlns="http://www.w3.org/1999/xhtml"><div xmlns:o="urn:o"><o:p>x</o:p></div>y</body>',
             id="serialize-iter",
         ),
-        pytest.param(lambda node: node.inner_xml, '<div xmlns:o="urn:o"><o:p>x</o:p></div>y', id="inner-xml"),
+        pytest.param(
+            lambda node: node.inner_xml,
+            '<div xmlns="http://www.w3.org/1999/xhtml" xmlns:o="urn:o"><o:p>x</o:p></div>y',
+            id="inner-xml",
+        ),
         pytest.param(
             lambda node: node.serialize(Html(xml=True, layout=Indent())),
-            '<body>\n  <div xmlns:o="urn:o"><o:p>x</o:p></div>\n  y\n</body>',
+            '<body xmlns="http://www.w3.org/1999/xhtml">\n  <div xmlns:o="urn:o"><o:p>x</o:p></div>\n  y\n</body>',
             id="indented",
         ),
     ],
@@ -1460,7 +1498,7 @@ def test_xml_writers_leave_out_unbound_prefix(write: Callable[[Element], str], e
 
 def test_xml_subtree_leaves_out_prefix_bound_above_it() -> None:
     node = _fragment("<div xmlns:o='urn:o'><p><o:m o:a='1'>x", "p")
-    assert (node.serialize(_XML), node.inner_xml) == ("<p>x</p>", "x")
+    assert (node.serialize(_XML), node.inner_xml) == (f"<p{_XHTML}>x</p>", "x")
 
 
 @pytest.mark.parametrize(
@@ -1534,53 +1572,77 @@ def test_xml_tree_leaves_out_inserted_unbound_prefix() -> None:
     )
 
 
-def test_html_element_never_carries_namespace_decl() -> None:
-    assert "xmlns" not in _fragment("<p id=a>x</p>", "p").serialize(_XML)
+@pytest.mark.parametrize(
+    "write",
+    [
+        pytest.param(lambda template: template.children[0].serialize(_XML), id="contents"),
+        pytest.param(lambda template: template.children[0].inner_xml, id="contents-inner-xml"),
+        pytest.param(lambda template: template.inner_xml, id="template-inner-xml"),
+    ],
+)
+def test_template_children_written_without_its_tag_declare_their_namespace(write: Callable[[Element], str]) -> None:
+    assert write(_fragment("<template><p>x<b>y</b></p></template>", "template")) == f"<p{_XHTML}>x<b>y</b></p>"
+
+
+def test_html_element_declares_the_xhtml_namespace() -> None:
+    assert _fragment("<p id=a>x</p>", "p").serialize(_XML) == f'<p{_XHTML} id="a">x</p>'
 
 
 def test_sort_attributes_composes_with_xml() -> None:
     node = _fragment("<p z=1 a=2>x", "p")
-    assert node.serialize(Html(xml=True, sort_attributes=True)) == '<p a="2" z="1">x</p>'
+    assert node.serialize(Html(xml=True, sort_attributes=True)) == (
+        '<p xmlns="http://www.w3.org/1999/xhtml" a="2" z="1">x</p>'
+    )
 
 
 def test_formatter_is_ignored_under_xml() -> None:
     node = Element("p", children=[Text("a\xa0b")])
-    assert node.serialize(Html(xml=True, formatter=Formatter.NAMED_ENTITIES)) == "<p>a\xa0b</p>"
+    assert node.serialize(Html(xml=True, formatter=Formatter.NAMED_ENTITIES)) == (
+        '<p xmlns="http://www.w3.org/1999/xhtml">a\xa0b</p>'
+    )
 
 
 def test_meta_charset_is_ignored_under_xml() -> None:
     out = parse("<p>x").serialize(Html(xml=True, meta_charset=True))
     assert "meta" not in out
-    assert out == "<html><head/><body><p>x</p></body></html>"
+    assert out == '<html xmlns="http://www.w3.org/1999/xhtml"><head/><body><p>x</p></body></html>'
 
 
 def test_document_serialize_self_closes_empty_head() -> None:
-    assert parse("<p>x").serialize(_XML) == "<html><head/><body><p>x</p></body></html>"
+    assert parse("<p>x").serialize(_XML) == (
+        '<html xmlns="http://www.w3.org/1999/xhtml"><head/><body><p>x</p></body></html>'
+    )
 
 
 def test_comment_and_doctype_pass_through() -> None:
     out = parse("<!doctype html><!--note--><p>x").serialize(_XML)
-    assert out == "<!DOCTYPE html><!--note--><html><head/><body><p>x</p></body></html>"
+    assert out == (
+        '<!DOCTYPE html><!--note--><html xmlns="http://www.w3.org/1999/xhtml"><head/><body><p>x</p></body></html>'
+    )
 
 
 def test_indent_pretty_xml_self_closes_empties() -> None:
     node = _fragment("<div><p>hi</p><br></div>", "div")
-    assert node.serialize(Html(xml=True, layout=Indent(2))) == ("<div>\n  <p>hi</p>\n  <br/>\n</div>")
+    assert node.serialize(Html(xml=True, layout=Indent(2))) == (
+        '<div xmlns="http://www.w3.org/1999/xhtml">\n  <p>hi</p>\n  <br/>\n</div>'
+    )
 
 
 def test_indent_pretty_xml_escapes_text() -> None:
-    node = _fragment("<p>a&lt;b</p>", "p")
-    assert node.serialize(Html(xml=True, layout=Indent(2))) == "<p>a&lt;b</p>"
+    node = _fragment('<p xmlns="http://www.w3.org/1999/xhtml">a&lt;b</p>', "p")
+    assert node.serialize(Html(xml=True, layout=Indent(2))) == '<p xmlns="http://www.w3.org/1999/xhtml">a&lt;b</p>'
 
 
 def test_indent_pretty_xml_empty_root_self_closes() -> None:
-    assert _fragment("<div></div>", "div").serialize(Html(xml=True, layout=Indent(2))) == "<div/>"
+    assert _fragment("<div></div>", "div").serialize(Html(xml=True, layout=Indent(2))) == (
+        '<div xmlns="http://www.w3.org/1999/xhtml"/>'
+    )
 
 
 def test_xml_processing_instruction_closes_with_question_mark() -> None:
     node = Element("doc", children=[ProcessingInstruction("t", "d")])
-    assert node.serialize(_XML) == "<doc><?t d?></doc>"
-    assert node.serialize(Html(xml=True, layout=Indent(2))) == "<doc><?t d?></doc>"
+    assert node.serialize(_XML) == '<doc xmlns="http://www.w3.org/1999/xhtml"><?t d?></doc>'
+    assert node.serialize(Html(xml=True, layout=Indent(2))) == '<doc xmlns="http://www.w3.org/1999/xhtml"><?t d?></doc>'
 
 
 @pytest.mark.parametrize(
@@ -1589,7 +1651,7 @@ def test_xml_processing_instruction_closes_with_question_mark() -> None:
 )
 def test_xml_processing_instruction_drops_forbidden_characters(invalid: str) -> None:
     output: Final[str] = Element("doc", children=[ProcessingInstruction("t", f"a{invalid}b")]).serialize(_XML)
-    assert output == "<doc><?t ab?></doc>"
+    assert output == '<doc xmlns="http://www.w3.org/1999/xhtml"><?t ab?></doc>'
     ET.fromstring(output)  # ruff:ignore[suspicious-xml-element-tree-usage]  # the assertion checks our own XML output
 
 
@@ -1606,7 +1668,7 @@ def test_xml_processing_instruction_drops_forbidden_characters(invalid: str) -> 
 )
 def test_xml_processing_instruction_normalizes_leading_data_space(data: str, expected: str) -> None:
     output = Element("doc", children=[ProcessingInstruction("t", data)]).serialize(_XML)
-    assert output == f"<doc><?t {expected}?></doc>"
+    assert output == f"<doc{_XHTML}><?t {expected}?></doc>"
     assert parse_xml(output).serialize(_XML) == output
 
 
@@ -1623,7 +1685,9 @@ def test_xml_processing_instruction_normalizes_leading_data_space(data: str, exp
     ],
 )
 def test_xml_processing_instruction_omits_invalid_target(target: str) -> None:
-    assert Element("doc", children=[ProcessingInstruction(target, "d")]).serialize(_XML) == "<doc/>"
+    assert Element("doc", children=[ProcessingInstruction(target, "d")]).serialize(_XML) == (
+        '<doc xmlns="http://www.w3.org/1999/xhtml"/>'
+    )
 
 
 @pytest.mark.parametrize(
@@ -1636,7 +1700,9 @@ def test_xml_processing_instruction_omits_invalid_target(target: str) -> None:
     ],
 )
 def test_xml_processing_instruction_keeps_valid_target(target: str) -> None:
-    assert Element("doc", children=[ProcessingInstruction(target, "d")]).serialize(_XML) == f"<doc><?{target} d?></doc>"
+    assert Element("doc", children=[ProcessingInstruction(target, "d")]).serialize(_XML) == (
+        f"<doc{_XHTML}><?{target} d?></doc>"
+    )
 
 
 _XML_ONLY_NODES: Final[str] = "<r><![CDATA[a><b>c</b>]]><![CDATA[x < y]]><?pi a><i>p</i>--?><?ok x y?></r>"
@@ -1663,16 +1729,18 @@ def test_xml_only_nodes_stay_inert_in_html(render: Callable[[Node], str]) -> Non
 
 def test_serialize_iter_streams_xml() -> None:
     node = _fragment("<div><br><p>x</p></div>", "div")
-    assert "".join(node.serialize_iter(_XML)) == "<div><br/><p>x</p></div>"
+    assert "".join(node.serialize_iter(_XML)) == '<div xmlns="http://www.w3.org/1999/xhtml"><br/><p>x</p></div>'
 
 
 def test_serialize_iter_streams_indented_xml() -> None:
     node = _fragment("<div><br></div>", "div")
-    assert "".join(node.serialize_iter(Html(xml=True, layout=Indent(2)))) == "<div><br/></div>"
+    assert "".join(node.serialize_iter(Html(xml=True, layout=Indent(2)))) == (
+        '<div xmlns="http://www.w3.org/1999/xhtml"><br/></div>'
+    )
 
 
 def test_encode_emits_xml_bytes() -> None:
-    assert _fragment("<br>", "br").encode(options=_XML) == b"<br/>"
+    assert _fragment("<br>", "br").encode(options=_XML) == b'<br xmlns="http://www.w3.org/1999/xhtml"/>'
 
 
 def test_minify_layout_stays_html_under_xml() -> None:
@@ -1699,14 +1767,14 @@ def test_output_is_well_formed_xml(markup: str) -> None:
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
-        pytest.param("\u00d7", "<p>x</p>", id="invalid-two-byte-start"),
-        pytest.param("a\u00d7", "<p>x</p>", id="invalid-two-byte-continued"),
-        pytest.param("\u0301", "<p>x</p>", id="invalid-three-byte-start"),
-        pytest.param("\U000f0000", "<p>x</p>", id="invalid-four-byte-start"),
-        pytest.param("é", '<p é="v">x</p>', id="valid-two-byte-start"),
-        pytest.param("a\u0301", '<p a\u0301="v">x</p>', id="valid-three-byte-continued"),
-        pytest.param("・", '<p ・="v">x</p>', id="valid-three-byte-start"),
-        pytest.param("😀", '<p 😀="v">x</p>', id="valid-four-byte-start"),
+        pytest.param("\u00d7", '<p xmlns="http://www.w3.org/1999/xhtml">x</p>', id="invalid-two-byte-start"),
+        pytest.param("a\u00d7", '<p xmlns="http://www.w3.org/1999/xhtml">x</p>', id="invalid-two-byte-continued"),
+        pytest.param("\u0301", '<p xmlns="http://www.w3.org/1999/xhtml">x</p>', id="invalid-three-byte-start"),
+        pytest.param("\U000f0000", '<p xmlns="http://www.w3.org/1999/xhtml">x</p>', id="invalid-four-byte-start"),
+        pytest.param("é", '<p xmlns="http://www.w3.org/1999/xhtml" é="v">x</p>', id="valid-two-byte-start"),
+        pytest.param("a\u0301", '<p xmlns="http://www.w3.org/1999/xhtml" á="v">x</p>', id="valid-three-byte-continued"),
+        pytest.param("・", '<p xmlns="http://www.w3.org/1999/xhtml" ・="v">x</p>', id="valid-three-byte-start"),
+        pytest.param("😀", '<p xmlns="http://www.w3.org/1999/xhtml" 😀="v">x</p>', id="valid-four-byte-start"),
     ],
 )
 def test_xml_attribute_name_unicode(name: str, expected: str) -> None:
@@ -1716,10 +1784,10 @@ def test_xml_attribute_name_unicode(name: str, expected: str) -> None:
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
-        pytest.param(":a", '<p xmlns:a="urn:a"/>', id="leading-colon"),
-        pytest.param("a:", '<p xmlns:a="urn:a"/>', id="trailing-colon"),
-        pytest.param("a:b", '<p xmlns:a="urn:a" a:b="v"/>', id="single-colon"),
-        pytest.param("a:b:c", '<p xmlns:a="urn:a"/>', id="multiple-colons"),
+        pytest.param(":a", '<p xmlns="http://www.w3.org/1999/xhtml" xmlns:a="urn:a"/>', id="leading-colon"),
+        pytest.param("a:", '<p xmlns="http://www.w3.org/1999/xhtml" xmlns:a="urn:a"/>', id="trailing-colon"),
+        pytest.param("a:b", '<p xmlns="http://www.w3.org/1999/xhtml" xmlns:a="urn:a" a:b="v"/>', id="single-colon"),
+        pytest.param("a:b:c", '<p xmlns="http://www.w3.org/1999/xhtml" xmlns:a="urn:a"/>', id="multiple-colons"),
     ],
 )
 def test_xml_attribute_name_colons(name: str, expected: str) -> None:
@@ -1729,10 +1797,22 @@ def test_xml_attribute_name_colons(name: str, expected: str) -> None:
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
-        pytest.param("é:", '<p xmlns:a="urn:a" xmlns:é="urn:e"/>', id="trailing-colon"),
-        pytest.param("é:a", '<p xmlns:a="urn:a" xmlns:é="urn:e" é:a="v"/>', id="single-colon"),
-        pytest.param("é:a:b", '<p xmlns:a="urn:a" xmlns:é="urn:e"/>', id="multiple-colons"),
-        pytest.param("a:bé", '<p xmlns:a="urn:a" xmlns:é="urn:e" a:bé="v"/>', id="ascii-prefix"),
+        pytest.param(
+            "é:", '<p xmlns="http://www.w3.org/1999/xhtml" xmlns:a="urn:a" xmlns:é="urn:e"/>', id="trailing-colon"
+        ),
+        pytest.param(
+            "é:a",
+            '<p xmlns="http://www.w3.org/1999/xhtml" xmlns:a="urn:a" xmlns:é="urn:e" é:a="v"/>',
+            id="single-colon",
+        ),
+        pytest.param(
+            "é:a:b", '<p xmlns="http://www.w3.org/1999/xhtml" xmlns:a="urn:a" xmlns:é="urn:e"/>', id="multiple-colons"
+        ),
+        pytest.param(
+            "a:bé",
+            '<p xmlns="http://www.w3.org/1999/xhtml" xmlns:a="urn:a" xmlns:é="urn:e" a:bé="v"/>',
+            id="ascii-prefix",
+        ),
     ],
 )
 def test_xml_unicode_attribute_name_colons(name: str, expected: str) -> None:
@@ -1744,7 +1824,7 @@ def test_xml_unicode_attribute_name_colons(name: str, expected: str) -> None:
     [
         pytest.param(":a", "", id="leading-colon"),
         pytest.param("a:", "", id="trailing-colon"),
-        pytest.param("a:b", '<a:b xmlns:a="urn:a"/>', id="single-colon"),
+        pytest.param("a:b", '<a:b xmlns="http://www.w3.org/1999/xhtml" xmlns:a="urn:a"/>', id="single-colon"),
         pytest.param("a:b:c", "", id="multiple-colons"),
     ],
 )
@@ -1755,11 +1835,15 @@ def test_xml_element_name_colons(name: str, expected: str) -> None:
 @pytest.mark.parametrize(
     ("local", "expected"),
     [
-        pytest.param("1", "<p>kept</p>", id="digit"),
-        pytest.param("-a", "<p>kept</p>", id="hyphen"),
-        pytest.param(".a", "<p>kept</p>", id="period"),
-        pytest.param("\u0301a", "<p>kept</p>", id="combining-mark"),
-        pytest.param("é1\u0301", '<p xml:é1\u0301="v"><xml:é1\u0301>kept</xml:é1\u0301></p>', id="unicode-letter"),
+        pytest.param("1", '<p xmlns="http://www.w3.org/1999/xhtml">kept</p>', id="digit"),
+        pytest.param("-a", '<p xmlns="http://www.w3.org/1999/xhtml">kept</p>', id="hyphen"),
+        pytest.param(".a", '<p xmlns="http://www.w3.org/1999/xhtml">kept</p>', id="period"),
+        pytest.param("\u0301a", '<p xmlns="http://www.w3.org/1999/xhtml">kept</p>', id="combining-mark"),
+        pytest.param(
+            "é1\u0301",
+            '<p xmlns="http://www.w3.org/1999/xhtml" xml:é1́="v"><xml:é1́>kept</xml:é1́></p>',
+            id="unicode-letter",
+        ),
     ],
 )
 def test_xml_qualified_names_require_a_local_name_start(local: str, expected: str) -> None:
@@ -1771,11 +1855,11 @@ def test_xml_qualified_names_require_a_local_name_start(local: str, expected: st
 
 def test_xml_visible_child_after_invalid_wrapper() -> None:
     node = Element("p", children=[Element(":a", children=[ProcessingInstruction("1x", "")]), Element("b")])
-    assert node.serialize(_XML) == "<p><b/></p>"
+    assert node.serialize(_XML) == '<p xmlns="http://www.w3.org/1999/xhtml"><b/></p>'
 
 
 def test_round_trip_reparses_to_same_html() -> None:
-    node = _fragment("<div><br><p>x&amp;y</p></div>", "div")
+    node = _fragment('<div xmlns="http://www.w3.org/1999/xhtml"><br><p>x&amp;y</p></div>', "div")
     reparsed = parse(node.serialize(_XML)).select_one("div")
     assert reparsed is not None
     assert reparsed.serialize() == node.serialize()
@@ -1783,7 +1867,9 @@ def test_round_trip_reparses_to_same_html() -> None:
 
 def test_xml_serialize_makes_a_comment_well_formed() -> None:
     # XML forbids `--` inside a comment and holds no C0 control, so serialize(xml) spaces the one and drops the other
-    assert Element("doc", children=[Comment("a--b\x01")]).serialize(_XML) == "<doc><!--a- -b--></doc>"
+    assert Element("doc", children=[Comment("a--b\x01")]).serialize(_XML) == (
+        '<doc xmlns="http://www.w3.org/1999/xhtml"><!--a- -b--></doc>'
+    )
 
 
 @pytest.mark.parametrize(
@@ -1801,7 +1887,7 @@ def test_xml_serialize_makes_a_comment_well_formed() -> None:
 )
 def test_serialize_xml_cdata_drops_characters_xml_cannot_hold(text: str, content: str, decoded: str) -> None:
     out = Element("p", children=[CData(text)]).serialize(_XML)
-    assert out == f"<p><![CDATA[{content}]]></p>"
+    assert out == f"<p{_XHTML}><![CDATA[{content}]]></p>"
     assert ET.fromstring(out).text == decoded  # ruff:ignore[suspicious-xml-element-tree-usage]  # our own output, parsed to assert the dropped characters are the only change
 
 
@@ -1833,15 +1919,23 @@ def test_serialize_xml_output_reparses_as_xml(markup: str) -> None:
 
 def test_serialize_xml_drops_an_attribute_name_xml_cannot_hold() -> None:
     # a tag-soup attribute name the HTML parser keeps would break the XML start tag, so serialize(xml) omits it
-    assert Element("p", {'a"b': "1", "ok": "v"}, children=[Text("t")]).serialize(_XML) == '<p ok="v">t</p>'
+    assert Element("p", {'a"b': "1", "ok": "v"}, children=[Text("t")]).serialize(_XML) == (
+        '<p xmlns="http://www.w3.org/1999/xhtml" ok="v">t</p>'
+    )
 
 
 @pytest.mark.parametrize(
     ("options", "expected"),
     [
-        pytest.param(Html(xml=True), "<html><head/><body>x<p>y</p></body></html>", id="compact"),
         pytest.param(
-            Html(xml=True, layout=Indent()), "<html>\n  <head/>\n  <body>x<p>y</p></body>\n</html>", id="indent"
+            Html(xml=True),
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head/><body>x<p>y</p></body></html>',
+            id="compact",
+        ),
+        pytest.param(
+            Html(xml=True, layout=Indent()),
+            '<html xmlns="http://www.w3.org/1999/xhtml">\n  <head/>\n  <body>x<p>y</p></body>\n</html>',
+            id="indent",
         ),
     ],
 )
@@ -1874,7 +1968,7 @@ def test_serialize_iter_xml_drops_invalid_element_wrapper(options: Html) -> None
         pytest.param("\u00a0bad", "x", id="nonbreaking-space-first"),
         pytest.param("a\u00a0b", "x", id="nonbreaking-space-later"),
         pytest.param("\u0301bad", "x", id="combining-mark-first"),
-        pytest.param("é", "<é>x</é>", id="valid-non-ascii"),
+        pytest.param("é", '<é xmlns="http://www.w3.org/1999/xhtml">x</é>', id="valid-non-ascii"),
     ],
 )
 def test_serialize_xml_checks_unicode_element_names(name: str, expected: str) -> None:
@@ -1925,16 +2019,18 @@ def _inner_xml(node: Node) -> str:
     ],
 )
 def test_inner_xml_drops_characters_absent_from_xml(text: str, expected: str) -> None:
-    assert _inner_xml(Element("p", children=[Text(text)])) == f"<p>{expected}</p>"
+    assert _inner_xml(Element("p", children=[Text(text)])) == f"<p{_XHTML}>{expected}</p>"
 
 
 def test_inner_xml_drops_invalid_characters_in_attribute_values() -> None:
-    assert _inner_xml(Element("p", {"title": "a\x0cb&c"})) == '<p title="ab&amp;c"/>'
+    assert _inner_xml(Element("p", {"title": "a\x0cb&c"})) == (
+        '<p xmlns="http://www.w3.org/1999/xhtml" title="ab&amp;c"/>'
+    )
 
 
 def test_inner_xml_serializes_children_only() -> None:
     node = _fragment("<div><br><p>x&amp;y</p></div>", "div")
-    assert (node.inner_xml, node.inner_html) == ("<br/><p>x&amp;y</p>", "<br><p>x&amp;y</p>")
+    assert (node.inner_xml, node.inner_html) == (f"<br{_XHTML}/><p{_XHTML}>x&amp;y</p>", "<br><p>x&amp;y</p>")
 
 
 def test_inner_xml_does_not_duplicate_a_stored_xmlns() -> None:
@@ -1959,9 +2055,9 @@ def test_inner_xml_does_not_duplicate_a_stored_xmlns_prefix() -> None:
 @pytest.mark.parametrize(
     ("markup", "expected"),
     [
-        pytest.param("<b <script>x</b>", "<b>x</b>", id="invalid-first-char"),
-        pytest.param('<p a"b=1>x', "<p>x</p>", id="invalid-later-char"),
-        pytest.param("<p a:b:c=1>x", "<p>x</p>", id="multiple-colons"),
+        pytest.param("<b <script>x</b>", '<b xmlns="http://www.w3.org/1999/xhtml">x</b>', id="invalid-first-char"),
+        pytest.param('<p a"b=1>x', '<p xmlns="http://www.w3.org/1999/xhtml">x</p>', id="invalid-later-char"),
+        pytest.param("<p a:b:c=1>x", '<p xmlns="http://www.w3.org/1999/xhtml">x</p>', id="multiple-colons"),
     ],
 )
 def test_inner_xml_drops_attributes_with_invalid_names(markup: str, expected: str) -> None:
@@ -1973,25 +2069,49 @@ def test_inner_xml_drops_attributes_with_invalid_names(markup: str, expected: st
 @pytest.mark.parametrize(
     ("markup", "expected"),
     [
-        pytest.param("<p xmlns:p>", "<p/>", id="empty-prefix-uri"),
-        pytest.param('<p xmlns:xml="urn:x">', "<p/>", id="rebound-xml-prefix"),
-        pytest.param('<p xmlns:xmlns="urn:x">', "<p/>", id="xmlns-prefix"),
-        pytest.param('<p xmlns:p="http://www.w3.org/XML/1998/namespace">', "<p/>", id="reserved-xml-uri"),
-        pytest.param('<p xmlns:p="http://www.w3.org/2000/xmlns/">', "<p/>", id="reserved-xmlns-uri"),
-        pytest.param('<p xmlns="http://www.w3.org/XML/1998/namespace">', "<p/>", id="default-xml-uri"),
-        pytest.param('<p xmlns="http://www.w3.org/2000/xmlns/">', "<p/>", id="default-xmlns-uri"),
-        pytest.param('<p xmlns:1="urn:x">', "<p/>", id="invalid-prefix-name"),
-        pytest.param('<xml:1 xmlns:1="urn:x"><p>', "<p/>", id="invalid-prefix-on-unwrapped-element"),
-        pytest.param('<p xmlns:p="urn:x\x01">', "<p/>", id="invalid-prefix-uri-character"),
-        pytest.param('<p xmlns:p="urn:p">', '<p xmlns:p="urn:p"/>', id="valid-prefix-uri"),
+        pytest.param("<p xmlns:p>", '<p xmlns="http://www.w3.org/1999/xhtml"/>', id="empty-prefix-uri"),
+        pytest.param('<p xmlns:xml="urn:x">', '<p xmlns="http://www.w3.org/1999/xhtml"/>', id="rebound-xml-prefix"),
+        pytest.param('<p xmlns:xmlns="urn:x">', '<p xmlns="http://www.w3.org/1999/xhtml"/>', id="xmlns-prefix"),
+        pytest.param(
+            '<p xmlns:p="http://www.w3.org/XML/1998/namespace">',
+            '<p xmlns="http://www.w3.org/1999/xhtml"/>',
+            id="reserved-xml-uri",
+        ),
+        pytest.param(
+            '<p xmlns:p="http://www.w3.org/2000/xmlns/">',
+            '<p xmlns="http://www.w3.org/1999/xhtml"/>',
+            id="reserved-xmlns-uri",
+        ),
+        pytest.param(
+            '<p xmlns="http://www.w3.org/XML/1998/namespace">',
+            '<p xmlns="http://www.w3.org/1999/xhtml"/>',
+            id="default-xml-uri",
+        ),
+        pytest.param(
+            '<p xmlns="http://www.w3.org/2000/xmlns/">',
+            '<p xmlns="http://www.w3.org/1999/xhtml"/>',
+            id="default-xmlns-uri",
+        ),
+        pytest.param('<p xmlns:1="urn:x">', '<p xmlns="http://www.w3.org/1999/xhtml"/>', id="invalid-prefix-name"),
+        pytest.param(
+            '<xml:1 xmlns:1="urn:x"><p>',
+            '<p xmlns="http://www.w3.org/1999/xhtml"/>',
+            id="invalid-prefix-on-unwrapped-element",
+        ),
+        pytest.param(
+            '<p xmlns:p="urn:x\x01">', '<p xmlns="http://www.w3.org/1999/xhtml"/>', id="invalid-prefix-uri-character"
+        ),
+        pytest.param(
+            '<p xmlns:p="urn:p">', '<p xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"/>', id="valid-prefix-uri"
+        ),
         pytest.param(
             '<p xmlns:xml="http://www.w3.org/XML/1998/namespace">',
-            '<p xmlns:xml="http://www.w3.org/XML/1998/namespace"/>',
+            '<p xmlns="http://www.w3.org/1999/xhtml" xmlns:xml="http://www.w3.org/XML/1998/namespace"/>',
             id="valid-xml-prefix",
         ),
-        pytest.param('<p xmlns="">', "<p/>", id="empty-default-uri"),
-        pytest.param('<p xmlns="urn:x">', "<p/>", id="html-default-uri"),
-        pytest.param('<p xmlns:xlink="urn:x">', "<p/>", id="unused-xlink"),
+        pytest.param('<p xmlns="">', '<p xmlns="http://www.w3.org/1999/xhtml"/>', id="empty-default-uri"),
+        pytest.param('<p xmlns="urn:x">', '<p xmlns="http://www.w3.org/1999/xhtml"/>', id="html-default-uri"),
+        pytest.param('<p xmlns:xlink="urn:x">', '<p xmlns="http://www.w3.org/1999/xhtml"/>', id="unused-xlink"),
     ],
 )
 def test_inner_xml_namespace_declaration_bindings(markup: str, expected: str) -> None:
@@ -2029,10 +2149,14 @@ def test_xml_rebinds_empty_xlink_namespace_after_mutation() -> None:
 @pytest.mark.parametrize(
     ("attributes", "expected"),
     [
-        pytest.param({"ü": "1"}, '<p ü="1"/>', id="non-ascii-start"),
-        pytest.param({"data-ü": "1"}, '<p data-ü="1"/>', id="non-ascii-later"),
-        pytest.param({"data-x": "1"}, '<p data-x="1"/>', id="ascii-name-kept"),
-        pytest.param({"aria-hidden": "1"}, '<p aria-hidden="1"/>', id="eleven-char-name-not-a-declaration"),
+        pytest.param({"ü": "1"}, '<p xmlns="http://www.w3.org/1999/xhtml" ü="1"/>', id="non-ascii-start"),
+        pytest.param({"data-ü": "1"}, '<p xmlns="http://www.w3.org/1999/xhtml" data-ü="1"/>', id="non-ascii-later"),
+        pytest.param({"data-x": "1"}, '<p xmlns="http://www.w3.org/1999/xhtml" data-x="1"/>', id="ascii-name-kept"),
+        pytest.param(
+            {"aria-hidden": "1"},
+            '<p xmlns="http://www.w3.org/1999/xhtml" aria-hidden="1"/>',
+            id="eleven-char-name-not-a-declaration",
+        ),
     ],
 )
 def test_inner_xml_keeps_valid_attribute_names(attributes: dict[str, str], expected: str) -> None:
@@ -2578,7 +2702,9 @@ def test_sort_attributes_orders_prefix_names(attrs: dict[str, str], expected: st
     "ordered",
     [pytest.param(lambda names: names, id="sorted"), pytest.param(lambda names: list(reversed(names)), id="reversed")],
 )
-@pytest.mark.parametrize("xml", [pytest.param(False, id="html"), pytest.param(True, id="xml")])
+@pytest.mark.parametrize(
+    ("xml", "declared"), [pytest.param(False, "", id="html"), pytest.param(True, _XHTML, id="xml")]
+)
 @pytest.mark.parametrize(
     "render",
     [
@@ -2587,12 +2713,17 @@ def test_sort_attributes_orders_prefix_names(attrs: dict[str, str], expected: st
     ],
 )
 def test_sort_attributes_by_width(
-    count: int, ordered: Callable[[list[str]], list[str]], *, xml: bool, render: Callable[[Element, Html], str]
+    count: int,
+    ordered: Callable[[list[str]], list[str]],
+    *,
+    xml: bool,
+    declared: str,
+    render: Callable[[Element, Html], str],
 ) -> None:
     names: Final[list[str]] = sorted(f"a{index}" for index in range(count))
     element: Final[Element] = Element("x", dict.fromkeys(ordered(names), ""), children=[Text("x")])
     result: Final[str] = render(element, Html(xml=xml, sort_attributes=True))
-    assert result == f"""<x {" ".join(f'{name}=""' for name in names)}>x</x>"""
+    assert result == f"""<x{declared} {" ".join(f'{name}=""' for name in names)}>x</x>"""
 
 
 def test_sort_attributes_composes_with_indent() -> None:
@@ -3615,10 +3746,14 @@ class _ExtendedCanonical(_CommentedCanonical):
         pytest.param(_SortedHtml(), '<p a="2" z="1"><img alt="picture"><!--note--></p>', id="html-subclass"),
         pytest.param(PlainText(), "", id="text-default"),
         pytest.param(_ImageText(), "picture", id="text-subclass"),
-        pytest.param(Canonical(), b'<p a="2" z="1"><img alt="picture"></img></p>', id="canonical-default"),
+        pytest.param(
+            Canonical(),
+            b'<p xmlns="http://www.w3.org/1999/xhtml" a="2" z="1"><img alt="picture"></img></p>',
+            id="canonical-default",
+        ),
         pytest.param(
             _CommentedCanonical(),
-            b'<p a="2" z="1"><img alt="picture"></img><!--note--></p>',
+            b'<p xmlns="http://www.w3.org/1999/xhtml" a="2" z="1"><img alt="picture"></img><!--note--></p>',
             id="canonical-subclass",
         ),
     ],
@@ -3663,7 +3798,9 @@ def test_indent_preserves_xml_cdata(text: str) -> None:
 )
 def test_indent_keeps_cdata_inline_in_html_head(layout: Indent) -> None:
     head = Element("head", children=[CData("admin")])
-    assert head.serialize(Html(xml=True, layout=layout)) == "<head><![CDATA[admin]]></head>"
+    assert head.serialize(Html(xml=True, layout=layout)) == (
+        '<head xmlns="http://www.w3.org/1999/xhtml"><![CDATA[admin]]></head>'
+    )
 
 
 def test_serialize_iter_stops_after_text_edit() -> None:

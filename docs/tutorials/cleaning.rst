@@ -103,7 +103,7 @@ Both steps edit the existing tree. Read each paragraph's children as XML without
 
 .. testoutput::
 
-    Hello <b>world</b>!
+    Hello <b xmlns="http://www.w3.org/1999/xhtml">world</b>!
     Next item
 
 For HTML output with options, serialize a paragraph with ``inner=True`` to omit its ``<p>`` wrapper:

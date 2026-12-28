@@ -1342,6 +1342,7 @@ typedef struct engine {
     th_node_map src_namespaced; /* source node -> one plus what source_namespaced answers for it */
     /* Whether the run made a result element with an SVG or MathML marker; a copy of one sets th_tree_has_foreign */
     int foreign_out;
+    int xhtml_out;      /* whether a result element carries the xhtml marker, which the xml method declares */
     int deferred_names; /* whether a name copied from an HTML parse waits behind DEFERRED_MARK for the output method */
     xslt_text_name *xlink_text; /* set of xlink:local and xmlns:xlink names html output writes as copied text */
     size_t xlink_text_count;
@@ -3256,11 +3257,18 @@ static Py_UCS4 XLINK_URI[] = U"" XP_XLINK_NS_URI;
 static const Py_UCS4 XLINK_PREFIX[] = {'x', 'l', 'i', 'n', 'k'};
 #define XLINK_URI_LEN ((Py_ssize_t)(sizeof(XLINK_URI) / sizeof(XLINK_URI[0])) - 1)
 
-/* The kind source_namespaced gives an XHTML default namespace, past result_namespace's node kinds. */
-enum { SOURCE_XHTML = TH_NS_MATHML + 1 };
+/* The namespace kind past result_namespace's ns enums for XHTML: what source_namespaced gives an XHTML default
+   namespace, and what marked_namespace gives a result element with the xhtml marker. */
+enum { KIND_XHTML = TH_NS_MATHML + 1 };
+
+/* The namespace result element `node` is in by its markers: an SVG or MathML enum, KIND_XHTML for a copy of an HTML
+   element of an HTML parse, else TH_NS_HTML, where its xmlns attributes place it. */
+static int marked_namespace(const th_node *node) {
+    return node->xhtml ? KIND_XHTML : node->ns;
+}
 
 /* Whether the nearest default namespace declaration on source node `node` or an ancestor is non-empty: 0 when it is
-   not, else one plus the node kind of its URI per result_namespace, or SOURCE_XHTML for XHTML. A walk stops at a node
+   not, else one plus the node kind of its URI per result_namespace, or KIND_XHTML for XHTML. A walk stops at a node
    an earlier walk answered and records its answer for the nodes it passed, so a run answers each node once rather than
    rewalking a deep ancestor chain for every copy. An HTML parse declares nothing: its xmlns attribute is an ordinary
    one, and the parser alone gives an element its namespace. Returns -1 when the memo cannot grow. */
@@ -3282,7 +3290,7 @@ static int source_namespaced(engine *eng, const th_node *node) {
             if (decl->value_len > 0) {
                 namespaced = 1 + (written_as_xml(decl->value, decl->value_len)
                                       ? (int)result_namespace(decl->value, decl->value_len)
-                                      : SOURCE_XHTML);
+                                      : KIND_XHTML);
             }
             break;
         }
@@ -3615,7 +3623,7 @@ static int raise_namespace_node(engine *eng, const char *prefix, Py_ssize_t pref
 }
 
 static int default_in_scope(engine *eng, th_node *node, const th_node_attr **declared);
-static const char *foreign_namespace_uri(enum th_ns ns);
+static const char *kind_namespace_uri(int kind);
 
 /* Copies namespace node item onto out_parent as the declaration that binds it: xmlns for the default namespace,
    xmlns:prefix otherwise. As libxslt does, it declares nothing for the xml namespace, which every element has without
@@ -3674,12 +3682,16 @@ static int copy_namespace_item(engine *eng, th_node *out_parent, xp_item item) {
     const th_node_attr *held = own >= 0 ? &out_parent->attrs[own] : NULL;
     int rc = 0;
     int same = -1;
-    if (held == NULL && named && prefix_len > 0) {
+    if (prefix_len == 0 && out_parent->xhtml) {
+        /* a copy of an HTML element is in XHTML, whatever xmlns attribute the html method needs on it */
+        held = NULL;
+        same = ucs4_ascii_eq(value, value_len, XP_XHTML_NS_URI);
+    } else if (held == NULL && named && prefix_len > 0) {
         rc = output_prefix_binding(eng, out_parent, prefix, prefix_len, &held);
     } else if (held == NULL && named && out_parent->ns == TH_NS_HTML) {
         rc = default_in_scope(eng, out_parent, &held);
     } else if (held == NULL && named) {
-        same = ucs4_ascii_eq(value, value_len, foreign_namespace_uri((enum th_ns)out_parent->ns));
+        same = ucs4_ascii_eq(value, value_len, kind_namespace_uri(out_parent->ns));
     }
     PyMem_Free(wide);
     if (rc < 0) {                          /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -5111,7 +5123,7 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
         }
         /* An XML parse marks no element foreign, so its default namespace declaration decides. */
         int xml_namespaced =
-            namespaced && namespaced - 1 != SOURCE_XHTML && !name_is_prefixed(node->text, node->text_len);
+            namespaced && namespaced - 1 != KIND_XHTML && !name_is_prefixed(node->text, node->text_len);
         uint16_t atom = xml_namespaced ? TH_TAG_UNKNOWN : atom_for_name(node->text, node->text_len);
         th_node *element = th_tree_make_element(eng->out_tree, node->text, node->text_len, atom, 0);
         if (element == NULL) {                 /* GCOVR_EXCL_BR_LINE: alloc */
@@ -5119,6 +5131,9 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
         }
         element->ns = xml_namespaced ? (enum th_ns)(namespaced - 1) : node->ns;
         eng->foreign_out |= element->ns != TH_NS_HTML;
+        /* an HTML parse puts its HTML elements in XHTML; an XML parse's default declaration is copied instead */
+        element->xhtml = !th_tree_is_xml(eng->src_tree) && node->ns == TH_NS_HTML;
+        eng->xhtml_out |= element->xhtml;
         th_node_append_child(out_parent, element);
         if (method == METHOD_UNSETTLED && defer_element(eng, element) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return -1;                                                       /* GCOVR_EXCL_LINE */
@@ -10344,7 +10359,7 @@ static int rule_order(const void *left_ptr, const void *right_ptr) {
 
 /* ---- output serialization ------------------------------------------------- */
 
-static const char *foreign_namespace_uri(enum th_ns ns);
+static const char *kind_namespace_uri(int kind);
 
 /* Whether result element `element` has an expanded name cdata-section-elements lists, in the namespace the writer
    places it in: a prefixed name by its prefix's declaration, an unprefixed one with a foreign enum in that namespace,
@@ -10365,8 +10380,8 @@ static int cdata_section_named(engine *eng, th_node *element) {
     const char *ascii_uri = NULL;
     const th_node_attr *declared = NULL;
     int rc = 0;
-    if (prefix_len == 0 && element->ns != TH_NS_HTML) {
-        ascii_uri = foreign_namespace_uri((enum th_ns)element->ns);
+    if (prefix_len == 0 && marked_namespace(element) != TH_NS_HTML) {
+        ascii_uri = kind_namespace_uri(marked_namespace(element));
     } else if (prefix_len == 0) {
         rc = output_binding(eng, element, "xmlns", 5, &declared);
     } else if (ucs4_ascii_eq(element->text, prefix_len, XP_XML_NS_PREFIX)) {
@@ -10443,7 +10458,7 @@ static int default_method_html(engine *eng) {
             return 0;
         }
         if (child->type == TH_NODE_ELEMENT) {
-            return child->atom == TH_TAG_HTML && !has_default_namespace(eng, child);
+            return child->atom == TH_TAG_HTML && !child->xhtml && !has_default_namespace(eng, child);
         }
     }
     return -1;
@@ -10737,7 +10752,7 @@ static int rewrite_html_names(engine *eng, th_node *element, int method, int set
 /* Treats each name in copy, a deep copy from an HTML parse in the result, as copy_attribute and do_copy treat one
    copied alone, under `method`, read before the copy joined the result. An element whose name holds a colon below the
    copy's top one is unwrapped for XML output, as copy_of_node passes over the top one; the html method keeps such
-   names. */
+   names. Unless the method is html, which writes no namespace for them, each HTML element gets the xhtml marker. */
 static int place_html_names(engine *eng, th_node *copy, int method) {
     int attrs = rewritable_attrs(eng);
     if (method == OUT_HTML && !attrs) {
@@ -10748,6 +10763,10 @@ static int place_html_names(engine *eng, th_node *copy, int method) {
         if (node->type != TH_NODE_ELEMENT) {
             node = preorder_next(node, copy);
             continue;
+        }
+        if (method != OUT_HTML && node->ns == TH_NS_HTML) {
+            node->xhtml = 1;
+            eng->xhtml_out = 1;
         }
         if (colon_named(node)) {
             if (method == OUT_XML) {
@@ -11327,13 +11346,14 @@ static int prepare_html_leaves(engine *eng, th_node *root) {
     return 0;
 }
 
-static const char *foreign_namespace_uri(enum th_ns ns) {
-    return ns == TH_NS_SVG ? XP_SVG_NS_URI : XP_MATHML_NS_URI;
+/* The URI of namespace kind `kind`, one of the foreign ns enums or KIND_XHTML. */
+static const char *kind_namespace_uri(int kind) {
+    return kind == TH_NS_SVG ? XP_SVG_NS_URI : kind == TH_NS_MATHML ? XP_MATHML_NS_URI : XP_XHTML_NS_URI;
 }
 
-/* Declares the URI of foreign namespace ns as element's default namespace. */
-static int declare_foreign_default(engine *eng, th_node *element, enum th_ns ns) {
-    const char *uri = foreign_namespace_uri(ns);
+/* Declares the URI of namespace kind `kind` as element's default namespace. */
+static int declare_kind_default(engine *eng, th_node *element, int kind) {
+    const char *uri = kind_namespace_uri(kind);
     Py_UCS4 wide[sizeof(XP_MATHML_NS_URI)];
     Py_ssize_t length = (Py_ssize_t)strlen(uri);
     for (Py_ssize_t index = 0; index < length; index++) {
@@ -11346,14 +11366,14 @@ typedef struct {
     th_node *element;
     const Py_UCS4 *stored; /* the default namespace its own or the nearest ancestor's xmlns attribute gives */
     Py_ssize_t stored_len;
-    enum th_ns written; /* the foreign namespace the output binds as default there instead, TH_NS_HTML for stored */
+    int written; /* the namespace kind the output binds as default there instead, TH_NS_HTML for stored */
     enum { SETTLE_KEEP, SETTLE_RETARGET, SETTLE_DROP } retarget; /* what its own declaration becomes once done */
 } settle_frame;
 
-/* Whether the default namespace in scope in the output at frame is the foreign namespace ns. */
-static int settle_binds(const settle_frame *frame, enum th_ns ns) {
-    return frame->written == ns ||
-           (frame->written == TH_NS_HTML && ucs4_ascii_eq(frame->stored, frame->stored_len, foreign_namespace_uri(ns)));
+/* Whether the default namespace in scope in the output at frame is that of namespace kind `kind`. */
+static int settle_binds(const settle_frame *frame, int kind) {
+    return frame->written == kind ||
+           (frame->written == TH_NS_HTML && ucs4_ascii_eq(frame->stored, frame->stored_len, kind_namespace_uri(kind)));
 }
 
 /* Makes the xmlns attributes of a result place every element on their own, so the writer can ignore the ns enum.
@@ -11364,10 +11384,11 @@ static int settle_binds(const settle_frame *frame, enum th_ns ns) {
    is in scope, as HTML needs none. Below one, such as a literal result element's default or the xmlns="" a copy from
    an HTML parse carries for the HTML elements below it, it declares what the xml method does, as an XML reader of html
    output would otherwise take an element out of its namespace. A declaration the default in scope already makes is
-   dropped.
-   Returns whether the run may have put a foreign element in the result, or -1 on allocation failure. */
+   dropped. The xml method places a copy of an HTML element of an HTML parse, which has the xhtml marker, in XHTML as
+   it places a foreign element in its namespace; the html method writes it as the HTML element it is.
+   Returns whether the run may have put a foreign or marked element in the result, or -1 on allocation failure. */
 static int settle_default_namespaces(engine *eng, th_node *root, int html) {
-    if (!eng->foreign_out && !th_tree_has_foreign(eng->out_tree)) {
+    if (!eng->foreign_out && !th_tree_has_foreign(eng->out_tree) && (html || !eng->xhtml_out)) {
         return 0;
     }
     settle_frame *frames = NULL;
@@ -11388,16 +11409,21 @@ static int settle_default_namespaces(engine *eng, th_node *root, int html) {
             int rc = 0;
             /* a prefixed name places itself, and its children settle the default they need */
             int unprefixed = !name_is_prefixed(node->text, node->text_len);
-            if (unprefixed && node->ns == TH_NS_HTML && frame.written != TH_NS_HTML) {
+            int kind = html ? node->ns : marked_namespace(node);
+            if (unprefixed && kind == TH_NS_HTML && frame.written != TH_NS_HTML) {
                 rc = th_node_attr_set(eng->out_tree, node, "xmlns", 5, frame.stored, frame.stored_len, 1);
                 frame.written = TH_NS_HTML;
-            } else if (unprefixed && node->ns != TH_NS_HTML && !settle_binds(&frame, node->ns) &&
+            } else if (unprefixed && kind != TH_NS_HTML && !settle_binds(&frame, kind) &&
                        (!html || frame.stored != NULL)) {
-                frame.retarget = declared == NULL                 ? SETTLE_KEEP
-                                 : settle_binds(parent, node->ns) ? SETTLE_DROP
-                                                                  : SETTLE_RETARGET;
-                rc = declared != NULL ? 0 : declare_foreign_default(eng, node, node->ns);
-                frame.written = node->ns;
+                frame.retarget = declared == NULL             ? SETTLE_KEEP
+                                 : settle_binds(parent, kind) ? SETTLE_DROP
+                                                              : SETTLE_RETARGET;
+                rc = declared != NULL ? 0 : declare_kind_default(eng, node, kind);
+                frame.written = kind;
+            } else if (declared != NULL && parent->written == KIND_XHTML &&
+                       ucs4_ascii_eq(declared->value, declared->value_len, XP_XHTML_NS_URI)) {
+                /* a literal result element declaring XHTML inside a marked copy, which the construction did not see */
+                frame.retarget = SETTLE_DROP;
             }
             if (rc < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
                 goto oom; /* GCOVR_EXCL_LINE */
@@ -11433,7 +11459,7 @@ static int settle_default_namespaces(engine *eng, th_node *root, int html) {
                     (void)th_node_attr_del(eng->out_tree, done->element, "xmlns", 5);
                 } else if (done->retarget == SETTLE_RETARGET) {
                     /* GCOVR_EXCL_BR_START: setting the attribute fails only on allocation */
-                    if (declare_foreign_default(eng, done->element, done->written) < 0) {
+                    if (declare_kind_default(eng, done->element, done->written) < 0) {
                         goto oom; /* GCOVR_EXCL_LINE */
                     }
                     /* GCOVR_EXCL_BR_STOP */
@@ -11656,6 +11682,7 @@ static int engine_start_run(engine *eng, const engine *model, th_tree *src_tree,
     eng->default_bound = 0;
     eng->src_namespaced = (th_node_map){0};
     eng->foreign_out = 0;
+    eng->xhtml_out = 0;
     eng->deferred_names = 0;
     eng->xlink_text = NULL;
     eng->xlink_text_count = 0;

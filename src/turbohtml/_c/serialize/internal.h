@@ -1777,6 +1777,12 @@ static inline const th_xml_unwrap_frame *ser_xml_unwrapped(const th_xml_unwrap *
 void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_node *node, xml_ns_emitted emitted,
                                 th_xml_unwrap *unwrap, Py_ssize_t chain, th_xml_ns_spend *spend);
 
+/* Whether XML output writes the TH_NS_HTML elements of tree in XHTML: an HTML tree's are, unless the caller names them
+   as lxml.html does; an XML tree's enum is no namespace. */
+static inline int ser_xml_html_in_xhtml(const th_tree *tree, const th_serialize_opts *opts) {
+    return !tree->xml && !opts->xml_html_unnamespaced;
+}
+
 /* Copy onto node the namespace declarations of what its tag stands in for: the ancestors above the boundary when node
    is written right below it, after those of a left-out run between the two, or the left-out run node is a child of. */
 static inline void ser_xml_copied_ns_decls(sbuf *out, th_tree *tree, const th_node *node, xml_ns_emitted emitted,
@@ -1794,19 +1800,28 @@ static inline void ser_xml_copied_ns_decls(sbuf *out, th_tree *tree, const th_no
     }
 }
 
-/* Emit the default namespace on a foreign subtree root and a missing xlink binding.
-   XML trees keep inherited xlink declarations; HTML trees need the built-in URI. A
-   child of a left-out element is written against the nearest ancestor whose tag is. */
+/* Emit the default namespace where an element's namespace differs from its written parent's, and a missing xlink
+   binding. XML trees keep inherited xlink declarations; HTML trees need the built-in URI. A child of a left-out element
+   is written against the nearest ancestor whose tag is. An HTML tree puts its HTML elements in XHTML, so its first
+   elements written declare their namespace, as the DOM's XML serialization does; an XML tree's TH_NS_HTML enum is no
+   namespace, and so is an HTML tree's under xml_html_unnamespaced. */
 static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th_node *node,
                                               const th_serialize_opts *opts) {
     xml_ns_emitted emitted = {0};
     const th_xml_unwrap_frame *unwrapped = ser_xml_unwrapped(opts->xml_unwrap, node->parent);
     const th_node *parent = unwrapped == NULL ? node->parent : unwrapped->anchor;
-    /* the enum compare first: it is almost always false, and the flag is read only when it is true */
-    if ((parent == NULL ? node->ns != TH_NS_HTML : parent->ns != node->ns) && !opts->xml_declared_ns) {
-        sbuf_puts(out, node->ns == TH_NS_HTML  ? " xmlns=\"\""
-                       : node->ns == TH_NS_SVG ? " xmlns=\"http://www.w3.org/2000/svg\""
-                                               : " xmlns=\"http://www.w3.org/1998/Math/MathML\"");
+    /* the enum compare first: it is almost always false. A parent whose tag is not written passes no namespace on, so
+       an XHTML element below it declares its own; a template's contents hold the TH_NS_HTML enum and pass the
+       template's namespace on. */
+    if (((parent == NULL ? node->ns != TH_NS_HTML : parent->ns != node->ns) ||
+         ((parent == NULL || parent == out->xml_unwritten ||
+           (parent->type == TH_NODE_CONTENT && parent->parent == out->xml_unwritten)) &&
+          ser_xml_html_in_xhtml(tree, opts))) &&
+        !opts->xml_declared_ns) {
+        sbuf_puts(out, node->ns == TH_NS_SVG               ? " xmlns=\"http://www.w3.org/2000/svg\""
+                       : node->ns == TH_NS_MATHML          ? " xmlns=\"http://www.w3.org/1998/Math/MathML\""
+                       : ser_xml_html_in_xhtml(tree, opts) ? " xmlns=\"http://www.w3.org/1999/xhtml\""
+                                                           : " xmlns=\"\"");
         emitted.default_ns = 1;
     }
     /* HTML trees keep an xlink: tag name as a local name, so the tag needs the binding like an attribute does. */

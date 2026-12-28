@@ -63,16 +63,16 @@ DOM standards place them, and the SVG or MathML namespace for foreign content (`
 for any of them). A prefix bound to the XHTML namespace matches HTML elements but not SVG or MathML ones:
 ``xpath('//h:div', namespaces={'h': 'http://www.w3.org/1999/xhtml'})``. An unprefixed name test such as ``div`` keeps
 matching HTML elements, and also SVG and MathML elements of that local name, and a prefix bound to the empty URI matches
-HTML elements too. Attributes of HTML elements stay in no namespace, and serialized output does not change: XSLT ``xml``
-output still writes a copied HTML element without a namespace declaration. ``xml:lang`` still counts where it is in the
-XML namespace: on an SVG or MathML element it overrides ``lang``, and an XML tree reads only ``xml:lang``, as XPath 1.0
-specifies. On a :func:`~turbohtml.parse_xml` tree, ``local-name()`` drops the prefix and ``namespace-uri()`` returns the
-URI the declarations in scope bind, so ``//*[local-name() = 'a']`` finds ``<q:a>``. An SVG or MathML element moved there
-from an HTML parse keeps the namespace the parser gave it, whatever the declarations around it bind. An adjusted
-attribute on it such as ``xlink:href`` keeps its namespace only while no declaration in scope binds the prefix. Under an
-ancestor's ``xmlns:xlink="urn:o"``, name tests, ``namespace-uri()``, XSLT patterns and the XML serializer all put it in
-``urn:o``, because the tree records no difference between it and an attribute set under that binding. HTML elements
-below the moved element still read the declarations in scope.
+HTML elements too. Attributes of HTML elements stay in no namespace. XML output keeps these names: XSLT ``xml`` output,
+``Html(xml=True)`` and ``canonicalize()`` declare the XHTML namespace on the HTML elements they write. ``xml:lang``
+still counts where it is in the XML namespace: on an SVG or MathML element it overrides ``lang``, and an XML tree reads
+only ``xml:lang``, as XPath 1.0 specifies. On a :func:`~turbohtml.parse_xml` tree, ``local-name()`` drops the prefix and
+``namespace-uri()`` returns the URI the declarations in scope bind, so ``//*[local-name() = 'a']`` finds ``<q:a>``. An
+SVG or MathML element moved there from an HTML parse keeps the namespace the parser gave it, whatever the declarations
+around it bind. An adjusted attribute on it such as ``xlink:href`` keeps its namespace only while no declaration in
+scope binds the prefix. Under an ancestor's ``xmlns:xlink="urn:o"``, name tests, ``namespace-uri()``, XSLT patterns and
+the XML serializer all put it in ``urn:o``, because the tree records no difference between it and an attribute set under
+that binding. HTML elements below the moved element still read the declarations in scope.
 
 A :func:`~turbohtml.parse_xml` tree keeps each ``xmlns`` and ``xmlns:prefix`` declaration in
 :attr:`~turbohtml.Element.attrs` (see :doc:`/explanation/xml`), but the attribute axis leaves them out, as XPath 1.0
@@ -99,7 +99,10 @@ an HTML element, or any other ``xmlns:prefix`` spelling, is an ordinary attribut
 The namespace axis holds the namespaces in scope instead, as XPath 1.0 defines them: on a :func:`~turbohtml.parse_xml`
 tree, one node per prefix the element and its ancestors declare, the nearest declaration winning and ``xmlns=""``
 removing the default, plus the implicit ``xml`` namespace. ``name()`` of a namespace node is its prefix (empty for the
-default namespace) and its string value the URI. An HTML tree holds only ``xml``.
+default namespace) and its string value the URI. On an HTML tree each element has two: ``xml``, and a default namespace
+node for the namespace the parser put the element in (XHTML, SVG or MathML), since XPath 1.0 section 5.4 gives an
+element one for the default namespace in scope. An ``xmlns:prefix`` attribute on an HTML element declares nothing, so it
+adds none. ``lxml.html`` lists only ``xml``, so ``count(//namespace::*)`` there is half of what turbohtml counts.
 
 Every element below a root that declares many prefixes has a namespace node per prefix, so ``//*/namespace::*`` can
 select far more nodes than the document has. A step holds at most 4,194,304 namespace nodes (64 MiB on a 64-bit build),

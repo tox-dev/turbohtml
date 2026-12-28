@@ -90,7 +90,7 @@ every empty element self-closed:
 
 .. testoutput::
 
-    <p>one<br/>two</p>
+    <p xmlns="http://www.w3.org/1999/xhtml">one<br/>two</p>
 
 *******************
  Shrink the output
@@ -117,8 +117,9 @@ JavaScript is minified in the same pass, with local names renamed and constants 
 **********************
 
 To hand the tree to an XML toolchain instead of a browser, set ``xml=True`` on the :class:`~turbohtml.Html` config.
-Every empty element self-closes, foreign SVG and MathML subtrees carry their namespace declarations, and text and
-attribute values follow the XML escaping rules, so the output parses with any XML reader:
+Every empty element self-closes, the root declares the XHTML namespace of its HTML elements and foreign SVG and MathML
+subtrees declare theirs, and text and attribute values follow the XML escaping rules, so the output parses with any XML
+reader into the same names:
 
 .. testcode::
 
@@ -129,7 +130,7 @@ attribute values follow the XML escaping rules, so the output parses with any XM
 
 .. testoutput::
 
-    <p>a &amp; b<br/><svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg></p>
+    <p xmlns="http://www.w3.org/1999/xhtml">a &amp; b<br/><svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg></p>
 
 ******************************
  Canonicalize for a signature
@@ -150,8 +151,8 @@ two trees with the same content produce identical bytes:
 
 .. testoutput::
 
-    b'<p a="2" z="1">hi &amp; bye<br></br></p>'
-    b'<p a="2" z="1">hi &amp; bye<br></br></p>'
+    b'<p xmlns="http://www.w3.org/1999/xhtml" a="2" z="1">hi &amp; bye<br></br></p>'
+    b'<p xmlns="http://www.w3.org/1999/xhtml" a="2" z="1">hi &amp; bye<br></br></p>'
 
 Those renderers all normalize the markup. When instead you want to edit one thing and leave the rest of the source
 untouched, parse with ``source_locations=True`` and call :meth:`~turbohtml.Node.to_source`: it re-emits the verbatim
