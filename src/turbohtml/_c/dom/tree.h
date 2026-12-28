@@ -173,6 +173,9 @@ struct th_node {
     /* Element of an XSLT html-method result written as XML (section 16.2) under an unprefixed void name: HTML syntax
        ends it with "/>" when it has no children, where an end tag would read back as one more element. */
     uint8_t xml_empty : 1;
+    /* Element of an XSLT result copied from an HTML element of an HTML parse: it is in the XHTML namespace, which the
+       xml method declares for it, while its ns enum stays TH_NS_HTML for the html method. */
+    uint8_t xhtml : 1;
     /* The origin seq for shared attribute values or an attribute-less parser clone, so checks can identify copies of
        one authored element. th_node_values_seq reads it only for shared attribute values. */
     uint32_t values_seq;

@@ -129,8 +129,9 @@ Py_UCS4 *xp_text_string(struct th_tree *tree, struct th_node *node, Py_ssize_t *
 
 const th_node_attr *xp_item_attribute(struct th_tree *tree, xp_item item);
 
-/* The namespace nodes of an element: the implicit xml one, then on an XML tree with declarations each namespace in
-   scope, nearest declaration first. xp_namespace_count is -1 out of memory. xp_namespace_parts gives the prefix
+/* The namespace nodes of an element: the implicit xml one, then on an HTML tree the default namespace the parser gave
+   the element (XHTML, SVG or MathML), and on an XML tree with declarations each namespace in scope, nearest
+   declaration first. xp_namespace_count is -1 out of memory. xp_namespace_parts gives the prefix
    (empty for the default namespace) and URI of one, as UTF-8: 1 found, 0 when an edit since it was selected took it out
    of scope, -1 out of memory. */
 Py_ssize_t xp_namespace_count(struct th_tree *tree, struct th_node *element);

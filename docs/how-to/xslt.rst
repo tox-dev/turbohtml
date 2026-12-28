@@ -117,9 +117,10 @@ Unprefixed patterns match them as before. The ``elements`` of ``xsl:strip-space`
 NameTests matched the same way, by expanded name, so ``h:div`` names HTML ``div`` elements and, on a
 :func:`~turbohtml.parse_xml` source, ``b:p`` names ``<a:p>`` when both prefixes bind one URI, while an unprefixed ``p``
 names no element in a default namespace. A prefix the stylesheet does not declare raises :exc:`ValueError`, as it does
-in a pattern. Output is unchanged: ``xsl:copy`` and ``xsl:copy-of`` write a copied HTML element without a namespace
-declaration. An ``xsl:element`` given ``namespace="{namespace-uri()}"`` puts the new element in the XHTML namespace and
-declares it.
+in a pattern. ``xsl:copy`` and ``xsl:copy-of`` keep a copied element's expanded name, as XSLT 1.0 sections 7.5 and 11.3
+require, so ``xml`` output declares the XHTML namespace on a copied HTML element, and an XML reader of the output finds
+it there. The ``html`` method writes HTML elements in no namespace, as it did before. An ``xsl:element`` given
+``namespace="{namespace-uri()}"`` puts the new element in the XHTML namespace and declares it.
 
 An ``xsl:element`` puts the element in the namespace its ``namespace`` attribute gives and declares that namespace in
 the output; the prefix of its name is only a hint. Without a ``namespace`` attribute, the element takes the namespace

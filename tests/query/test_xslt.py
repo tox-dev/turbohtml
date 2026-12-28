@@ -3436,7 +3436,9 @@ def test_transform_strip_space_undeclared_prefix_raises(source: turbohtml.Node) 
 def test_transform_copies_html_element_unchanged_beside_xhtml_queries() -> None:
     body = '<xsl:template match="/"><xsl:copy-of select="//h:p"/></xsl:template>'
     sheet = _sheet(body, method="xml", declare=f'xmlns:h="{_XHTML}"')
-    assert Transform(sheet)(turbohtml.parse('<p class="c">a</p>')) == '<p class="c">a</p>'
+    assert Transform(sheet)(turbohtml.parse('<p class="c">a</p>')) == (
+        '<p class="c" xmlns="http://www.w3.org/1999/xhtml">a</p>'
+    )
 
 
 def test_transform_mode_isolates_templates() -> None:
@@ -11868,11 +11870,17 @@ def _fragment() -> Node:
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
-        pytest.param(lambda: Element("root", children=[Text("hello")]), "<root>hello</root>", id="element"),
+        pytest.param(
+            lambda: Element("root", children=[Text("hello")]),
+            '<root xmlns="http://www.w3.org/1999/xhtml">hello</root>',
+            id="element",
+        ),
         pytest.param(lambda: Text("hello"), "hello", id="text"),
         pytest.param(lambda: Comment("hello"), "<!--hello-->", id="comment"),
         pytest.param(
-            lambda: parse_fragment("<b>hello</b><i>world</i>"), "<div><b>hello</b><i>world</i></div>", id="fragment"
+            lambda: parse_fragment("<b>hello</b><i>world</i>"),
+            '<div xmlns="http://www.w3.org/1999/xhtml"><b>hello</b><i>world</i></div>',
+            id="fragment",
         ),
         pytest.param(lambda: parse_xml("<root>hello</root>"), "<root>hello</root>", id="document"),
         pytest.param(
@@ -11881,8 +11889,12 @@ def _fragment() -> Node:
             id="attached-child",
         ),
         pytest.param(DocumentFragment, "", id="empty-fragment"),
-        pytest.param(_fragment, "<b>hello</b>world", id="document-fragment"),
-        pytest.param(_constructed_child, "<root><child>hello</child></root>", id="constructed-child"),
+        pytest.param(_fragment, '<b xmlns="http://www.w3.org/1999/xhtml">hello</b>world', id="document-fragment"),
+        pytest.param(
+            _constructed_child,
+            '<root xmlns="http://www.w3.org/1999/xhtml"><child>hello</child></root>',
+            id="constructed-child",
+        ),
         pytest.param(_detached_element, "<child>hello</child>", id="detached-element"),
     ],
 )
@@ -12867,7 +12879,7 @@ def test_detached_fragment_keeps_wrapper_in_identity_transform() -> None:
         '<xsl:template match="@*|node()"><xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy></xsl:template>',
         method="xml",
     )
-    assert transform(sheet, fragment) == "<div><ul><li>a</li></ul></div>"
+    assert transform(sheet, fragment) == '<div xmlns="http://www.w3.org/1999/xhtml"><ul><li>a</li></ul></div>'
 
 
 def test_default_namespace_lookup_does_not_rescan_sheet(work_steps: WorkSteps) -> None:
@@ -13641,8 +13653,8 @@ def test_transform_xml_keeps_namespace_below_foreign_element(body: str, expected
     [
         pytest.param(
             """<out xmlns="urn:o"><xsl:copy-of select="//*[local-name()='svg']"/>t</out>""",
-            f'<out xmlns="urn:o"><svg xmlns="{_SVG_URI}">{"<g>" * 19}<g/>{"</g>" * 19}<foreignObject><p xmlns=""/>'
-            f'<math xmlns="{_MATHML_URI}"><mi/></math></foreignObject></svg>t</out>',
+            f'<out xmlns="urn:o"><svg xmlns="{_SVG_URI}">{"<g>" * 19}<g/>{"</g>" * 19}<foreignObject>'
+            f'<p xmlns="{_XHTML}"/><math xmlns="{_MATHML_URI}"><mi/></math></foreignObject></svg>t</out>',
             id="copy-of",
         ),
         pytest.param(
@@ -13797,25 +13809,35 @@ def test_transform_copied_xmlns_stays_an_html_attribute(method: str, body: str, 
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
-        pytest.param('<e><xsl:copy-of select="//x"/></e>', '<e><x k="1"><y>t</y></x></e>', id="deep-copy"),
+        pytest.param(
+            '<e><xsl:copy-of select="//x"/></e>',
+            '<e><x k="1" xmlns="http://www.w3.org/1999/xhtml"><y>t</y></x></e>',
+            id="deep-copy",
+        ),
         pytest.param(
             '<e><xsl:for-each select="//x"><xsl:copy><xsl:copy-of select="@*|node()"/></xsl:copy></xsl:for-each></e>',
-            '<e><x k="1"><y>t</y></x></e>',
+            '<e><x k="1" xmlns="http://www.w3.org/1999/xhtml"><y>t</y></x></e>',
             id="shallow-copy",
         ),
-        pytest.param('<e><xsl:copy-of select="//y"/></e>', "<e><y>t</y></e>", id="ancestor-attribute"),
+        pytest.param(
+            '<e><xsl:copy-of select="//y"/></e>',
+            '<e><y xmlns="http://www.w3.org/1999/xhtml">t</y></e>',
+            id="ancestor-attribute",
+        ),
         pytest.param(
             '<e xmlns="urn:d"><xsl:copy-of select="//y"/></e>',
-            '<e xmlns="urn:d"><y xmlns="">t</y></e>',
+            '<e xmlns="urn:d"><y xmlns="http://www.w3.org/1999/xhtml">t</y></e>',
             id="deep-copy-under-default",
         ),
         pytest.param(
             '<e xmlns="urn:d"><xsl:for-each select="//y"><xsl:copy/></xsl:for-each></e>',
-            '<e xmlns="urn:d"><y xmlns=""/></e>',
+            '<e xmlns="urn:d"><y xmlns="http://www.w3.org/1999/xhtml"/></e>',
             id="shallow-copy-under-default",
         ),
         pytest.param(
-            '<xsl:copy-of select="/"/>', '<html><head/><body><x k="1"><y>t</y></x></body></html>', id="document"
+            '<xsl:copy-of select="/"/>',
+            '<html xmlns="http://www.w3.org/1999/xhtml"><head/><body><x k="1"><y>t</y></x></body></html>',
+            id="document",
         ),
     ],
 )
@@ -13896,15 +13918,46 @@ def test_transform_html_method_copies_html_attributes_as_parsed(page: str, body:
 @pytest.mark.parametrize(
     ("method", "expected"),
     [
-        pytest.param("xml", f'<o><p/><g xmlns="{_SVG_URI}"/></o>', id="xml"),
+        pytest.param("xml", f'<o><p xmlns="{_XHTML}"/><g xmlns="{_SVG_URI}"/></o>', id="xml"),
         pytest.param("html", "<o><p></p><g></g></o>", id="html"),
     ],
 )
 def test_transform_copy_takes_no_namespace_from_html_ancestors(copy: str, method: str, expected: str) -> None:
-    # an HTML parse gives its elements the xml namespace node alone: an ancestor's xmlns:* attribute declares nothing
+    # an HTML parse gives its elements the xml namespace node and the default one of their own namespace: an
+    # ancestor's xmlns:* attribute declares nothing
     page = turbohtml.parse('<div xmlns:foo="urn:f"><p></p></div><svg xmlns:bar="urn:b" xmlns:xlink="urn:o"><g/></svg>')
     sheet = _sheet(f'<xsl:template match="/"><o>{copy}</o></xsl:template>', method=method)
     assert Transform(sheet)(page) == expected
+
+
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [pytest.param("xml", f'<p xmlns="{_XHTML}"/>', id="xml"), pytest.param("html", "<p></p>", id="html")],
+)
+def test_transform_copy_of_html_element_takes_its_default_namespace_node_once(method: str, expected: str) -> None:
+    # the copy already has the XHTML default namespace node the source element holds, so copying it changes nothing
+    body = '<xsl:for-each select="//p"><xsl:copy><xsl:copy-of select="namespace::*"/></xsl:copy></xsl:for-each>'
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method=method)
+    assert Transform(sheet)(turbohtml.parse("<p></p>")) == expected
+
+
+def test_transform_copy_of_html_element_refuses_a_foreign_default_namespace_node() -> None:
+    body = (
+        '<xsl:for-each select="//p"><xsl:copy><xsl:copy-of select="//*[local-name() = \'svg\']/namespace::*"/>'
+        "</xsl:copy></xsl:for-each>"
+    )
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="xml")
+    with pytest.raises(ValueError, match="default namespace node binds another namespace than the element has"):
+        Transform(sheet)(turbohtml.parse("<p></p><svg></svg>"))
+
+
+def test_transform_literal_inside_copy_of_html_element_keeps_only_a_default_it_changes() -> None:
+    # the copy declares XHTML only once the output method is known, so a literal declaring it again drops the repeat
+    body = (
+        f'<xsl:for-each select="//div"><xsl:copy><p xmlns="{_XHTML}">x</p><q xmlns="urn:q"/></xsl:copy></xsl:for-each>'
+    )
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="xml")
+    assert Transform(sheet)(turbohtml.parse("<div></div>")) == f'<div xmlns="{_XHTML}"><p>x</p><q xmlns="urn:q"/></div>'
 
 
 _XLINK_URI: Final[str] = "http://www.w3.org/1999/xlink"
@@ -13968,7 +14021,7 @@ _COPY_K: Final[str] = '<xsl:for-each select="//*[@k]"><xsl:copy><xsl:copy-of sel
         pytest.param(
             _PLAIN_XLINK,
             '<xlink:out xmlns:xlink="urn:2"><xsl:copy-of select="//body"/></xlink:out>',
-            f'<xlink:out xmlns:xlink="urn:2"><body><svg xmlns="{_SVG_URI}"><g xlink:href="#a" k="1"'
+            f'<xlink:out xmlns:xlink="urn:2"><body xmlns="{_XHTML}"><svg xmlns="{_SVG_URI}"><g xlink:href="#a" k="1"'
             f' xmlns:xlink="{_XLINK_URI}">t</g></svg><p>q</p></body></xlink:out>',
             id="deep-copy-under-other-binding",
         ),
@@ -14073,10 +14126,15 @@ _FOREIGN_XML: Final[str] = f'<svg xmlns="{_SVG_URI}"><circle r="1"/></svg><math 
         pytest.param(
             f"<template>{_FOREIGN_PAGE}</template>",
             "//template",
-            f"<r><template>{_FOREIGN_XML}</template></r>",
+            f'<r><template xmlns="{_XHTML}">{_FOREIGN_XML}</template></r>',
             id="template-content",
         ),
-        pytest.param(_FOREIGN_PAGE, "/", f"<r><html><head/><body>{_FOREIGN_XML}</body></html></r>", id="document"),
+        pytest.param(
+            _FOREIGN_PAGE,
+            "/",
+            f'<r><html xmlns="{_XHTML}"><head/><body>{_FOREIGN_XML}</body></html></r>',
+            id="document",
+        ),
     ],
 )
 def test_transform_copied_foreign_elements_keep_their_namespace(page: str, select: str, expected: str) -> None:
@@ -14094,13 +14152,13 @@ _COLON_PAGE: Final[str] = '<div xmlns:p="urn:evil" p:x="1" k="2"><p:bar j="3">b<
         pytest.param(
             "xml",
             '<r xmlns:p="urn:lit"><xsl:copy-of select="//div"/></r>',
-            '<r xmlns:p="urn:lit"><div k="2">b</div></r>',
+            '<r xmlns:p="urn:lit"><div k="2" xmlns="http://www.w3.org/1999/xhtml">b</div></r>',
             id="xml-deep",
         ),
         pytest.param(
             "xml",
             '<r xmlns:p="urn:lit"><xsl:apply-templates select="//div"/></r>',
-            '<r xmlns:p="urn:lit"><div k="2">b</div></r>',
+            '<r xmlns:p="urn:lit"><div k="2" xmlns="http://www.w3.org/1999/xhtml">b</div></r>',
             id="xml-identity",
         ),
         pytest.param(
@@ -14112,7 +14170,7 @@ _COLON_PAGE: Final[str] = '<div xmlns:p="urn:evil" p:x="1" k="2"><p:bar j="3">b<
         pytest.param(
             "",
             '<xsl:copy-of select="//div"/>',
-            '<?xml version="1.0"?>\n<div k="2">b</div>',
+            '<?xml version="1.0"?>\n<div k="2" xmlns="http://www.w3.org/1999/xhtml">b</div>',
             id="default-method-settles-xml",
         ),
         pytest.param(
@@ -14147,7 +14205,7 @@ def test_transform_copied_html_names_with_a_colon_bind_nothing(method: str, body
 def test_transform_copied_html_names_with_a_colon_nest() -> None:
     sheet = _sheet('<xsl:template match="/"><r><xsl:copy-of select="//body/*"/></r></xsl:template>', method="xml")
     page = turbohtml.parse("<a:b><c:d><i>t</i></c:d>u<e:f></e:f></a:b>")
-    assert Transform(sheet)(page) == "<r><i>t</i>u</r>"
+    assert Transform(sheet)(page) == '<r><i xmlns="http://www.w3.org/1999/xhtml">t</i>u</r>'
 
 
 def test_transform_copied_html_name_with_a_colon_keeps_its_text_run_once() -> None:
@@ -14155,7 +14213,7 @@ def test_transform_copied_html_name_with_a_colon_keeps_its_text_run_once() -> No
     sheet = _sheet('<xsl:template match="/"><r><xsl:copy-of select="//body/*"/></r></xsl:template>', method="xml")
     page = turbohtml.parse("<foo:bar>a<i>c</i></foo:bar>")
     page.select("body > *")[0].insert(1, Text("b"))
-    assert Transform(sheet)(page) == "<r>ab<i>c</i></r>"
+    assert Transform(sheet)(page) == '<r>ab<i xmlns="http://www.w3.org/1999/xhtml">c</i></r>'
 
 
 _NAMES_PAGE: Final[str] = '<div class="c" ab="1" xmlnsq="2" xmlns="u" xmlns:p="v" p:x="3">t</div>'
@@ -14165,7 +14223,11 @@ _NAMES_PAGE: Final[str] = '<div class="c" ab="1" xmlnsq="2" xmlns="u" xmlns:p="v
     ("method", "select", "page", "expected"),
     [
         pytest.param(
-            "xml", "//body/*", _NAMES_PAGE, '<r><div class="c" ab="1" xmlnsq="2">t</div></r>', id="xml-element"
+            "xml",
+            "//body/*",
+            _NAMES_PAGE,
+            '<r><div class="c" ab="1" xmlnsq="2" xmlns="http://www.w3.org/1999/xhtml">t</div></r>',
+            id="xml-element",
         ),
         pytest.param("xml", "//div/@*", _NAMES_PAGE, '<r class="c" ab="1" xmlnsq="2"/>', id="xml-attributes"),
         pytest.param("html", "//body/*", _NAMES_PAGE, f"<r>{_NAMES_PAGE}</r>", id="html-element"),
@@ -14296,12 +14358,12 @@ def test_transform_html_method_copied_text_leaves_result_names_alone(
         ),
         pytest.param(
             "<xsl:copy-of select=\"//*[local-name() = 'g']\"/>",
-            '<g k="1"{declared}>{circle}<foreignObject><p xmlns="">x</p></foreignObject></g>',
+            '<g k="1"{declared}>{circle}<foreignObject><p xmlns="{html}">x</p></foreignObject></g>',
             id="deep",
         ),
         pytest.param(
             '<xsl:copy-of select="$held"/>',
-            '<g k="1"{declared}>{circle}<foreignObject><p xmlns="">x</p></foreignObject></g>',
+            '<g k="1"{declared}>{circle}<foreignObject><p xmlns="{html}">x</p></foreignObject></g>',
             id="fragment",
         ),
     ],
@@ -14309,15 +14371,16 @@ def test_transform_html_method_copied_text_leaves_result_names_alone(
 def test_transform_copied_foreign_element_keeps_its_namespace(
     method: str, parent: str, declared: str, copy: str, copied: str
 ) -> None:
-    # an SVG element copied from an HTML parse under a default namespace carries xmlns="" for the HTML elements below
-    # it; both methods declare SVG on it where the default in scope is another namespace and the empty default on those
-    # elements, so an XML reader of html output places them as of xml output
+    # an SVG element copied from an HTML parse under a default namespace: both methods declare SVG on it where the
+    # default in scope is another namespace, and on the HTML elements below it the namespace each method writes them in,
+    # XHTML for xml output and none for html output, so an XML reader places each where its method put it
     page = turbohtml.parse('<svg><g k="1"><circle/><foreignObject><p>x</p></foreignObject></g></svg>')
     tag = parent.split(maxsplit=1)[0]
     held = '<xsl:variable name="held"><xsl:copy-of select="//*[local-name() = \'g\']"/></xsl:variable>'
     sheet = _sheet(f'{held}<xsl:template match="/"><{parent}>{copy}</{tag}></xsl:template>', method=method)
     circle = {"html": "<circle></circle>", "xml": "<circle/>"}[method]
-    assert Transform(sheet)(page) == f"<{parent}>{copied.format(declared=declared, circle=circle)}</{tag}>"
+    html = {"html": "", "xml": _XHTML}[method]
+    assert Transform(sheet)(page) == f"<{parent}>{copied.format(declared=declared, circle=circle, html=html)}</{tag}>"
 
 
 @pytest.mark.parametrize(
@@ -14348,19 +14411,23 @@ def test_transform_html_method_declares_no_namespace_on_copied_foreign_element_o
 
 
 @pytest.mark.parametrize(
-    ("method", "ends"),
-    [pytest.param("xml", ("/>", "/>"), id="xml"), pytest.param("html", ("></g>", "></mo>"), id="html")],
+    ("method", "html", "ends"),
+    [
+        pytest.param("xml", _XHTML, ("/>", "/>"), id="xml"),
+        pytest.param("html", "", ("></g>", "></mo>"), id="html"),
+    ],
 )
 def test_transform_declares_foreign_elements_nested_below_html_ones_under_a_default(
-    method: str, ends: tuple[str, str]
+    method: str, html: str, ends: tuple[str, str]
 ) -> None:
-    # below the xmlns="" of the first HTML element, an XML reader of either output reads the SVG and MathML elements of
-    # a deeper level in their namespaces only if each declares its own
+    # below the default the first HTML element declares, an XML reader of either output reads the SVG and MathML
+    # elements of a deeper level in their namespaces only if each declares its own
     page = turbohtml.parse("<svg><foreignObject><div><svg><g/></svg><math><mo/></math></div></foreignObject></svg>")
     body = '<r xmlns="urn:lit"><xsl:copy-of select="(//*[local-name() = \'svg\'])[1]"/></r>'
     sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method=method)
     assert Transform(sheet)(page) == (
-        f'<r xmlns="urn:lit"><svg xmlns="{_SVG_URI}"><foreignObject><div xmlns=""><svg xmlns="{_SVG_URI}"><g{ends[0]}'
+        f'<r xmlns="urn:lit"><svg xmlns="{_SVG_URI}"><foreignObject><div xmlns="{html}"><svg xmlns="{_SVG_URI}">'
+        f"<g{ends[0]}"
         f'</svg><math xmlns="{_MATHML_URI}"><mo{ends[1]}</math></div></foreignObject></svg></r>'
     )
 

@@ -2439,8 +2439,22 @@ def test_xml_namespace_node_dropped_mid_evaluation() -> None:
     assert result == [_XML_NS, ""]
 
 
-def test_html_namespace_axis_holds_only_xml() -> None:
-    assert parse('<p xmlns:a="urn:a">x</p>').xpath("//p/namespace::*") == [_XML_NS]
+def test_html_namespace_axis_holds_xml_and_the_element_namespace() -> None:
+    assert parse('<p xmlns:a="urn:a">x</p>').xpath("//p/namespace::*") == [_XML_NS, _XHTML]
+
+
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        pytest.param("<p>x</p>", _XHTML, id="html"),
+        pytest.param("<svg><g/></svg>", "http://www.w3.org/2000/svg", id="svg"),
+        pytest.param("<math><mi/></math>", "http://www.w3.org/1998/Math/MathML", id="mathml"),
+    ],
+)
+def test_html_namespace_axis_default_node_names_the_element_namespace(markup: str, expected: str) -> None:
+    body = one(parse(markup), "//body")
+    assert body.xpath("string(*/namespace::*[name() = ''])") == expected
+    assert body.xpath("count(//namespace::*)") == 2 * body.xpath("count(//*)")
 
 
 def test_namespace_nodes_a_step_holds_are_bounded() -> None:
@@ -5132,7 +5146,6 @@ _LXML_EXPRS: Final[tuple[str, ...]] = (
     "//p[count(//article)=2]",
     "boolean(//p)",
     "boolean(//zzz)",
-    "count(//namespace::*)",
     "name(//body/namespace::*)",
     "string(//body/namespace::*)",
     "//article[position()=1]/h2/text()",
@@ -5604,6 +5617,7 @@ def test_xpath_callback_mixed_attribute_namespace() -> None:
 
     assert source.xpath("@id | namespace::* | empty()", extensions={(None, "empty"): empty}) == [
         "http://www.w3.org/XML/1998/namespace",
+        _XHTML,
         "value",
     ]
 
