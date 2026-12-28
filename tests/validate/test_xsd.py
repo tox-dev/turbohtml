@@ -12449,3 +12449,67 @@ def test_value_constraint_on_an_id_is_refused(declaration: str, subject: str) ->
 def test_value_constraint_on_a_type_not_derived_from_id_compiles(declaration: str) -> None:
     types = '<xs:simpleType name="ids"><xs:list itemType="xs:ID"/></xs:simpleType>'
     assert XMLSchema(f"<xs:schema {_XS}>{types}{declaration}</xs:schema>")
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        pytest.param(
+            '<xs:sequence><xs:element ref="e" default="x"/></xs:sequence>',
+            "an element reference cannot have a default or a fixed value",
+            id="element-ref-default",
+        ),
+        pytest.param(
+            '<xs:sequence><xs:element ref="e" fixed="x"/></xs:sequence>',
+            "an element reference cannot have a default or a fixed value",
+            id="element-ref-fixed",
+        ),
+        pytest.param(
+            '<xs:attribute name="b" default="x" fixed="x"/>',
+            "an attribute cannot have both a default and a fixed value",
+            id="attribute-default-and-fixed",
+        ),
+        pytest.param(
+            '<xs:attribute ref="a" default="x" fixed="x"/>',
+            "an attribute cannot have both a default and a fixed value",
+            id="attribute-ref-default-and-fixed",
+        ),
+        pytest.param(
+            '<xs:attribute name="b" default="x" use="required"/>',
+            "an attribute with a default value must have use optional",
+            id="default-required",
+        ),
+        pytest.param(
+            '<xs:attribute ref="a" default="x" use=" prohibited "/>',
+            "an attribute with a default value must have use optional",
+            id="ref-default-prohibited",
+        ),
+    ],
+)
+def test_misplaced_value_constraint_is_refused(content: str, message: str) -> None:
+    # Structures 3.3.3 src-element.2.2, 3.2.3 src-attribute.1 and src-attribute.2
+    with pytest.raises(ValueError, match=f"^{message}$"):
+        XMLSchema(f"<xs:schema {_XS}>{_in_complex_type(content)}</xs:schema>")
+
+
+def _in_complex_type(content: str) -> str:
+    declarations = '<xs:attribute name="a" type="xs:string"/><xs:element name="e" type="xs:string"/>'
+    return f'{declarations}<xs:element name="r"><xs:complexType>{content}</xs:complexType></xs:element>'
+
+
+@pytest.mark.parametrize(
+    ("content", "document"),
+    [
+        pytest.param('<xs:attribute name="b" default="x" use=" optional "/>', "<r/>", id="default-optional"),
+        pytest.param('<xs:attribute name="b" fixed="x" use="required"/>', '<r b="x"/>', id="fixed-required"),
+        pytest.param('<xs:attribute ref="a" fixed="x"/>', '<r a="x"/>', id="attribute-ref-fixed"),
+        pytest.param(
+            '<xs:annotation><xs:appinfo><xs:element ref="e" default="x"/><xs:attribute name="b" default="x" fixed="y"'
+            ' use="required"/></xs:appinfo></xs:annotation>',
+            "<r/>",
+            id="annotation-content",
+        ),
+    ],
+)
+def test_placed_value_constraint_compiles(content: str, document: str) -> None:
+    assert check(f"<xs:schema {_XS}>{_in_complex_type(content)}</xs:schema>", document).valid

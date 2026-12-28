@@ -1671,6 +1671,7 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
 }
 
 static int xsd_require_form(th_schema *schema, th_node *node, const char *kind);
+static int xsd_require_value_constraint(th_schema *schema, th_node *node, int element);
 static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, const char *kind, int required);
 static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex);
 static int xsd_require_head(th_schema *schema, th_node *node);
@@ -1764,7 +1765,7 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
             return xsd_require_members(schema, node, "memberTypes", 0);
         }
     } else if (kind == XSD_ELEMENT) {
-        if (xsd_require_form(schema, node, "element") < 0 ||
+        if (xsd_require_form(schema, node, "element") < 0 || xsd_require_value_constraint(schema, node, 1) < 0 ||
             xsd_require_ref(schema, node, &schema->elements, "element", 0) < 0 ||
             xsd_require_type(schema, node, 1) < 0 || xsd_require_head(schema, node) < 0 ||
             xsd_require_boolean(schema, node, "abstract") < 0 || xsd_require_boolean(schema, node, "nillable") < 0) {
@@ -1775,7 +1776,7 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
             return -1;
         }
     } else if (kind == XSD_ATTRIBUTE) {
-        if (xsd_require_form(schema, node, "attribute") < 0 ||
+        if (xsd_require_form(schema, node, "attribute") < 0 || xsd_require_value_constraint(schema, node, 0) < 0 ||
             xsd_require_ref(schema, node, &schema->attributes, "attribute", 0) < 0 ||
             xsd_require_type(schema, node, 0) < 0) {
             return -1;
@@ -1828,6 +1829,39 @@ static int xsd_require_form(th_schema *schema, th_node *node, const char *kind) 
     char buffer[256];
     PyErr_Format(PyExc_ValueError, "form must be qualified or unqualified, not '%s'",
                  name_utf8(form, form_len, buffer, sizeof(buffer)));
+    return -1;
+}
+
+/* An element reference takes neither default nor fixed (XSD 1.0 §3.3.3 src-element.2.2), as the value belongs to the
+   declaration it names. An attribute takes default or fixed, not both (§3.2.3 src-attribute.1), and a default only
+   with an optional use (src-attribute.2): a required attribute never takes it, a prohibited one never appears. */
+static int xsd_require_value_constraint(th_schema *schema, th_node *node, int element) {
+    Py_ssize_t len = 0;
+    const int preset = xsd_attr(schema->tree, node, "default", &len) != NULL;
+    const int fixed = xsd_attr(schema->tree, node, "fixed", &len) != NULL;
+    if (!preset && !fixed) {
+        return 0;
+    }
+    const char *problem = NULL;
+    if (element) {
+        if (xsd_attr(schema->tree, node, "ref", &len) != NULL) {
+            problem = "an element reference cannot have a default or a fixed value";
+        }
+    } else if (preset && fixed) {
+        problem = "an attribute cannot have both a default and a fixed value";
+    } else if (preset) {
+        const Py_UCS4 *use = xsd_attr(schema->tree, node, "use", &len);
+        if (use != NULL) {
+            dt_trim_bound(&use, &len);
+            if (!u_eq_ascii(use, len, "optional")) {
+                problem = "an attribute with a default value must have use optional";
+            }
+        }
+    }
+    if (problem == NULL || xsd_in_annotation(schema, node)) {
+        return 0;
+    }
+    PyErr_SetString(PyExc_ValueError, problem);
     return -1;
 }
 
