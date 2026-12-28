@@ -1005,6 +1005,8 @@ typedef struct th_schema {
     th_node **element_claims;
     /* the resolved names of the children of the complex element a validate() call matches, by position */
     qname *child_names;
+    /* whether some element declaration has a fixed value, so mixed content without one skips the lookup */
+    int xsd_any_fixed;
     /* XSD name lookup list of one validate() call, refilled for each element, and the index over it that an element
        with many attributes builds */
     struct edecl *edecl_items;

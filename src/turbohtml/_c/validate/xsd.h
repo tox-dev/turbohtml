@@ -4064,6 +4064,7 @@ static int xsd_check_value_constraints(th_schema *schema) {
         }
         const int preset = xsd_attr(schema->tree, decl, "default", &len) != NULL;
         const int fixed = xsd_attr(schema->tree, decl, "fixed", &len) != NULL;
+        schema->xsd_any_fixed |= fixed;
         if (preset && fixed) {
             PyErr_SetString(PyExc_ValueError, "an element declaration cannot have both a default and a fixed value");
             return -1;
@@ -4301,6 +4302,9 @@ static void xsd_element_value(valctx *ctx, th_node *instance, th_node *decl, int
 /* An element of mixed content whose declaration fixes its value has no element children, and its text, unless it has
    none and takes the fixed value, is that value as written (§3.3.4 clause 5.2.2). */
 static void xsd_mixed_fixed(valctx *ctx, th_node *instance, th_node *decl) {
+    if (!ctx->schema->xsd_any_fixed) {
+        return;
+    }
     Py_ssize_t fixed_len = 0;
     const Py_UCS4 *fixed = xsd_attr(ctx->schema->tree, decl, "fixed", &fixed_len);
     if (fixed == NULL) {
