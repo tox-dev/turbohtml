@@ -8089,11 +8089,11 @@ static TH_NOINLINE PyObject *md_unify_line_endings(PyObject *text) {
     return unified;
 }
 
-/* Whether a reader may take the line from data[at] to end, past the quote and list item markers it opens with, for one
-   that opens or holds a code block, or that opens an HTML block of start conditions 2 to 5, which hides the lines
-   after it up to its end marker (CommonMark 4.4 to 4.6, 5.1, 5.2): an indented line, a run of three backticks or
-   tildes, `<!--`, `<?`, `<!` and a letter. It answers yes for some lines a reader takes as text, never the reverse. */
-static int md_line_hides(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end) {
+/* Where the text of the line from data[at] to end starts past the quote and list item markers it opens with, as a
+   reader reads them. *indent says whether that text is indented by four columns or more: 1 before any marker, 2 past
+   one, which opens a block of its own; 0 when it is not, or when the line holds no text. */
+static Py_ssize_t md_line_body(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end, int *indent) {
+    int marked = 0;
     for (;;) {
         Py_ssize_t width = 0;
         for (; at < end && (data[at] == ' ' || data[at] == '\t'); at++) {
@@ -8101,7 +8101,8 @@ static int md_line_hides(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end) {
             width += data[at] == '\t' ? 4 : 1;
         }
         if (at == end || width >= 4) {
-            return at < end;
+            *indent = at < end ? 1 + marked : 0;
+            return at;
         }
         Py_ssize_t marker = at;
         while (marker < end && marker - at < 9 && is_ascii_digit(data[marker])) {
@@ -8112,9 +8113,25 @@ static int md_line_hides(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end) {
         int bullet = data[at] == '-' || data[at] == '+' || data[at] == '*';
         marker = ordered || bullet ? marker + 1 : at + (data[at] == '>');
         if (marker == at || ((ordered || bullet) && marker < end && data[marker] != ' ' && data[marker] != '\t')) {
-            break;
+            *indent = 0;
+            return at;
         }
         at = marker;
+        marked = 1;
+    }
+}
+
+/* Whether a reader may take the line from data[at] to end, past the quote and list item markers it opens with, for one
+   that opens or holds a code block, or that opens an HTML block of start conditions 2 to 5, which hides the lines
+   after it up to its end marker (CommonMark 4.4 to 4.6, 5.1, 5.2): an indented line, a run of three backticks or
+   tildes, `<!--`, `<?`, `<!` and a letter. An indented line goes on with a paragraph before it rather than opening code
+   (CommonMark 4.4), so it counts only where code says no paragraph goes on, or past a container marker. It answers yes
+   for some lines a reader takes as text, never the reverse. */
+static int md_line_hides(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end, int code) {
+    int indent;
+    at = md_line_body(data, at, end, &indent);
+    if (indent) {
+        return code || indent == 2;
     }
     Py_ssize_t after = at;
     int html = md_html_block_start(data, at, end, 0, &after);
@@ -8123,14 +8140,63 @@ static int md_line_hides(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end) {
     return fence || (html >= 2 && html <= 5);
 }
 
-/* A converter's result for link text or a heading, which hold one line of inline content, with each line ending
-   written as a space. The lines of a code block or of an HTML block that hides them showed as written or not at all,
-   so from the first line that may open one (md_line_hides) on, every ASCII punctuation character outside a code span
-   of the joined line gets a backslash and shows as written: the text stays the converter's, and nothing that showed
-   as code turns into markup. opens says the first line starts where a block may. As a new reference, or NULL when an
-   allocation fails. */
-static TH_NOINLINE PyObject *md_join_lines(PyObject *text, int opens) {
+/* Whether an indented line after the line from data[at] to end, one that hides nothing (md_line_hides), goes on with a
+   paragraph: no when the line is blank, an ATX heading, a run of one of `-`, `*`, `_` and `=` that may be a thematic
+   break or a setext underline, which end any paragraph before them, or a line that may open an HTML block or hold a
+   table row, which are no paragraph. It answers no for some lines a reader goes on from, never the reverse. */
+static int md_line_continues(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t end) {
+    int indent;
+    at = md_line_body(data, at, end, &indent);
+    if (indent || at == end) {
+        return indent != 0;
+    }
+    if (data[at] == '<') {
+        return 0;
+    }
+    for (Py_ssize_t cell = at; cell < end; cell++) {
+        TH_WORK_STEP();
+        if (data[cell] == '|') {
+            return 0;
+        }
+    }
+    Py_ssize_t hashes = at;
+    while (hashes < end && data[hashes] == '#') {
+        hashes++;
+    }
+    if (hashes > at && hashes - at <= 6 && (hashes == end || data[hashes] == ' ' || data[hashes] == '\t')) {
+        return 0;
+    }
+    Py_UCS4 mark = data[at];
+    if (mark != '-' && mark != '*' && mark != '_' && mark != '=') {
+        return 1;
+    }
+    for (; at < end; at++) {
+        TH_WORK_STEP();
+        if (data[at] != mark && data[at] != ' ' && data[at] != '\t') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* A converter's result for link text or a heading, which hold one line of inline content, with each line ending of
+   the converter's own written as a space. A line ending in a copy of content, the text the converter was handed, is
+   the writer's, a hard break or a wrapped line of link text, and stays as the writer put it, so the copy still tells
+   which text was handed (md_result_origins). The lines of a code block or of an HTML block that hides them showed as
+   written or not at all, so from the first line that may open one (md_line_hides) on, every ASCII punctuation
+   character outside a code span of the joined line gets a backslash and shows as written: the text stays the
+   converter's, and nothing that showed as code turns into markup. content is NULL in a heading, whose line the
+   writer's text never ends. opens says the first line starts where a block may; otherwise it goes on the line before
+   it, an ATX heading's when atx says so and a paragraph's when not. As a new reference, or NULL when an allocation
+   fails. */
+static TH_NOINLINE PyObject *md_join_lines(PyObject *text, PyObject *content, int opens, int atx) {
     Py_ssize_t len = PyUnicode_GET_LENGTH(text);
+    Py_ssize_t handed = content != NULL ? PyUnicode_GET_LENGTH(content) : 0;
+    /* only a copy whose line endings would change needs finding; one past the text when there is none */
+    Py_ssize_t copy = handed > 0 && PyUnicode_FindChar(content, '\n', 0, handed, 1) >= 0
+                          ? PyUnicode_Find(text, content, 0, len, 1)
+                          : -1;
+    copy = copy < 0 ? len : copy;
     Py_UCS4 room[MD_STACK_TEXT];
     Py_UCS4 *data = md_ucs4(text, room);
     if (data == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
@@ -8138,16 +8204,23 @@ static TH_NOINLINE PyObject *md_join_lines(PyObject *text, int opens) {
     }
     Py_ssize_t hide = len;
     int lines = 0;
+    int paragraph = !opens && !atx; /* a paragraph goes on before the line */
     for (Py_ssize_t start = 0; start < len;) {
         Py_ssize_t end = start;
         while (end < len && data[end] != '\n') {
             TH_WORK_STEP();
             end++;
         }
-        if (hide == len && (start > 0 || opens) && md_line_hides(data, start, end)) {
-            hide = start;
+        if (hide == len && (start > 0 || opens)) {
+            hide = md_line_hides(data, start, end, !paragraph) ? start : len;
+            /* the first line of a result in an ATX heading ends the heading, which no indented line goes on from */
+            paragraph = (start > 0 || !atx) && md_line_continues(data, start, end);
         }
-        if (end < len) {
+        while (copy + handed <= end && copy < len) {
+            copy = PyUnicode_Find(text, content, copy + handed, len, 1);
+            copy = copy < 0 ? len : copy;
+        }
+        if (end < len && end < copy) {
             data[end] = ' ';
             lines = 1;
         }
@@ -10358,7 +10431,8 @@ static TH_NOINLINE void md_leave_converter(md_ctx *ctx, md_frame *frame) {
        its line, and for a block element, whose result elsewhere starts a line, even when it holds no line ending */
     int block_tag = node->ns == TH_NS_HTML && is_md_block(node->atom);
     if (md_on_line(ctx) && ((seen & MD_RESULT_NEWLINE) || block_tag)) {
-        PyObject *joined = md_join_lines(result, !ctx->line_has_content || block_tag);
+        PyObject *joined = md_join_lines(result, ctx->in_heading ? NULL : content, !ctx->line_has_content || block_tag,
+                                         ctx->in_heading == 1);
         Py_DECREF(result);
         result = joined;
         if (result == NULL) {   /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */

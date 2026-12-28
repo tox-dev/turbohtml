@@ -3482,7 +3482,10 @@ def test_converter_result_lines_in_a_cell_open_no_html_block(html: str, result: 
 
 
 _IMG: Final[str] = "<img src=x onerror=alert(1)>"
+_SPAN_IMG: Final[str] = "<code>&lt;img src=x onerror=alert(1)&gt;</code>"
+_CODED_SPAN_IMG: Final[str] = "<code>&#60;img&#32;src&#61;x&#32;onerror&#61;alert&#40;1&#41;&#62;</code>"
 _SETEXT: Final[Markdown.Headings] = Markdown.Headings(style="setext")
+_INDENTED_IMAGE: Final[str] = "![x\n    cy](/i)"
 
 
 @pytest.mark.parametrize(
@@ -3632,12 +3635,111 @@ _SETEXT: Final[Markdown.Headings] = Markdown.Headings(style="setext")
             "a b  c z",
             id="link-in-heading",
         ),
+        pytest.param(
+            f"<p><a href='/u'><b>x<br>y {_SPAN_IMG}</b></a></p>",
+            Markdown(converters={"b": lambda _element, text: f"`{text}"}),
+            f"[`x  \ny {_CODED_SPAN_IMG}](/u)",
+            "a",
+            f"`x\ny {_IMG}",
+            id="link-break-before-span",
+        ),
+        pytest.param(
+            f"<p><a href='/u'><b>x<br>y {_SPAN_IMG}</b></a></p>",
+            Markdown(converters={"b": lambda _element, text: f"{text}`"}),
+            f"[x  \ny {_CODED_SPAN_IMG}`](/u)",
+            "a",
+            f"x\ny {_IMG}`",
+            id="link-break-tick-after",
+        ),
+        pytest.param(
+            f"<p><a href='/u'><b>{_SPAN_IMG} x<br>y</b></a></p>",
+            Markdown(converters={"b": lambda _element, text: f"`{text}"}),
+            f"[`{_CODED_SPAN_IMG} x  \ny](/u)",
+            "a",
+            f"`{_IMG} x\ny",
+            id="link-break-after-span",
+        ),
+        pytest.param(
+            f"<p><a href='/u'><b>x<br>y <i>{_SPAN_IMG}</i></b></a></p>",
+            Markdown(converters={"b": lambda _element, text: f"`{text}", "i": lambda _element, text: text}),
+            f"[`x  \ny {_CODED_SPAN_IMG}](/u)",
+            "a",
+            f"`x\ny {_IMG}",
+            id="link-break-span-in-a-result",
+        ),
+        pytest.param(
+            "<p><a href='/u'><b>x<br>y</b></a></p>",
+            Markdown(converters={"b": lambda _element, text: f"q\n{text}\n{text}"}),
+            "[q x  \ny x  \ny](/u)",
+            "a",
+            "q x\ny x\ny",
+            id="link-break-twice",
+        ),
+        pytest.param(
+            "<p><a href='/u'><b>x<br>y</b></a></p>",
+            Markdown(converters={"b": lambda _element, text: text.upper()}),
+            "[X   Y](/u)",
+            "a",
+            "X   Y",
+            id="link-break-rewritten",
+        ),
+        pytest.param(
+            "<h1>a <img src=/i alt=x> z</h1>",
+            Markdown(converters={"img": lambda _element, _text: _INDENTED_IMAGE}, headings=_SETEXT),
+            "a ![x     cy](/i) z\n===================",
+            "h1 img",
+            "",
+            id="setext-indented-image",
+        ),
+        pytest.param(
+            "<p><a href='/u'>a <img src=/i alt=x> z</a></p>",
+            Markdown(converters={"img": lambda _element, _text: _INDENTED_IMAGE}),
+            "[a ![x     cy](/i) z](/u)",
+            "a img",
+            "",
+            id="link-indented-image",
+        ),
+        pytest.param(
+            "<p><a href='/u'>a <u>u</u> z</a></p>",
+            Markdown(converters={"u": lambda _element, _text: "b\n    c\n    d"}),
+            "[a b     c     d z](/u)",
+            "a",
+            "a b     c     d z",
+            id="link-indented-lines",
+        ),
+        *[
+            pytest.param(
+                "<p><a href='/u'>a <u>u</u> z</a></p>",
+                Markdown(converters={"u": lambda _element, _text, line=line: f"b\n{line}\n    {_IMG}"}),
+                f"[a b {line}     \\<img src\\=x onerror\\=alert\\(1\\)\\> z](/u)",
+                "a",
+                f"a b {line}     {_IMG} z",
+                id=f"link-indented-after-{name}",
+            )
+            for name, line in (
+                ("heading", "# c"),
+                ("heading-after-tab", "#\tc"),
+                ("rule", "***"),
+                ("rule-of-spaced-underscores", "_ _\t_"),
+                ("lt", "<3"),
+                ("table-row", "c | d"),
+            )
+        ],
+        pytest.param(
+            "<p><a href='/u'>a <u>u</u> z</a></p>",
+            Markdown(converters={"u": lambda _element, _text: f"b\n>     {_IMG}"}),
+            "[a b \\>     \\<img src\\=x onerror\\=alert\\(1\\)\\> z](/u)",
+            "a",
+            f"a b >     {_IMG} z",
+            id="link-indented-in-quote",
+        ),
     ],
 )
 def test_converter_result_lines_stay_in_a_heading_or_link_text(
     html: str, options: Markdown, expected: str, container: str, text: str
 ) -> None:
-    # link text and a heading hold one line, so a result's line endings become the spaces a block there turns into
+    # link text and a heading hold one line, so a converter's own line endings become the spaces a block there turns
+    # into, while the hard breaks in the text it was handed stay
     markdown = parse(html).to_markdown(options)
     assert markdown == expected
     rendered = parse(MarkdownIt("commonmark", {"html": True}).render(f"{markdown}\n\nafter"))
@@ -3663,6 +3765,9 @@ def test_converter_result_lines_stay_in_a_heading_or_link_text(
         pytest.param("u", "b\n``", "# a b ``", id="two-backticks"),
         pytest.param("u", "b\n``a", "# a b ``a", id="unclosed-backticks"),
         pytest.param("u", "b\n``a``", "# a b ``a``", id="code-span"),
+        pytest.param("u", "b\n#c\n    d", "# a b #c     d", id="indented-after-hash-text"),
+        pytest.param("u", "b\n####### c\n    d", "# a b ####### c     d", id="indented-after-seven-hashes"),
+        pytest.param("u", "b\n-c\n    d", "# a b -c     d", id="indented-after-dash-text"),
         pytest.param("u", f"b\n{'c' * 300}", f"# a b {'c' * 300}", id="long-lines"),
         pytest.param("div", "c" * 300, f"# a {'c' * 300}", id="long-block-line"),
     ],
@@ -9574,10 +9679,6 @@ def test_converter_text_that_may_break_a_code_span_gets_inline_html(
 def test_converter_text_that_cannot_break_a_code_span_keeps_it(wrap: str, expected: str) -> None:
     converters = {"u": lambda _element, text: wrap.format(text)}
     assert parse("<p><u><code>&lt;b&gt;</code></u></p>").to_markdown(Markdown(converters=converters)) == expected
-
-
-_SPAN_IMG: Final[str] = "<code>&lt;img src=x onerror=alert(1)&gt;</code>"
-_CODED_SPAN_IMG: Final[str] = "<code>&#60;img&#32;src&#61;x&#32;onerror&#61;alert&#40;1&#41;&#62;</code>"
 
 
 @pytest.mark.parametrize(

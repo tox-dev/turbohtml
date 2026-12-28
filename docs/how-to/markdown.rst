@@ -272,11 +272,14 @@ escaped. A code fence or HTML block that opens inside a quote or list item ends 
 it, at a lazy, blank or outdented line. Once the result has opened such a container, a line the writer cannot place for
 certain is read as text, so a ``<`` there is escaped even where a reader shows it as code. A result in link text, a
 heading or a table cell, which hold one line, has its line endings written as spaces, so ``"a\n# b"`` in an ``<h1>``
-gives ``# a # b`` rather than two headings. A code block or an HTML comment, processing instruction, declaration or
-CDATA section that a line of the result would open in link text or a heading shows its text as written or not at all, so
-from that line on each ASCII punctuation character outside a code span gets a backslash, and the text stays text. A NUL
-character in a result is read as the U+FFFD a reader replaces it with, so an attribute value that holds one still leaves
-the tag open.
+gives ``# a # b`` rather than two headings. A hard break from a ``<br>`` in link text stays one when the result holds
+``content`` unchanged; a converter that changes ``content`` turns that break into spaces too. A code block or an HTML
+comment, processing instruction, declaration or CDATA section that a line of the result would open in link text or a
+heading shows its text as written or not at all, so from that line on each ASCII punctuation character outside a code
+span gets a backslash, and the text stays text. An indented line right after a line of text continues it and opens no
+code block. The writer may still take a line for code that a reader continues, and then escapes it, which can turn a
+converter's image or link into text. A NUL character in a result is read as the U+FFFD a reader replaces it with, so an
+attribute value that holds one still leaves the tag open.
 
 Inline Markdown that a result leaves unfinished cannot take in the text after it in the same paragraph. After a result
 that contains ``](``, the writer escapes each ``)`` that would end that link in the rest of the paragraph, so ``"[a]("``
