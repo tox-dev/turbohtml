@@ -499,6 +499,8 @@ jobs:
           - {os: "ubuntu-24.04", cc: "clang", label: "clang · Linux x64"}
           - {os: "ubuntu-24.04-arm", cc: "gcc", label: "gcc · Linux arm64"}
           - {os: "macos-15", cc: "clang", label: "clang · macOS arm64"}
+          # the level-count fallback that platforms without thread stack bounds (illumos, the BSDs) compile
+          - {os: "ubuntu-24.04", cc: "gcc", cflags: "-DTH_NO_STACK_BOUNDS", label: "gcc · no stack bounds"}
     steps:
       - name: 📥 Check out code
         uses: actions/checkout@v7.0.1
@@ -516,6 +518,7 @@ jobs:
         env:
           UV_PYTHON_PREFERENCE: only-managed
           CC: ${{ matrix.cc }}
+          CFLAGS: ${{ matrix.cflags }}
   warnings-msvc:
     name: 🏗️ -Werror (${{ matrix.label }})
     runs-on: ${{ matrix.os }}

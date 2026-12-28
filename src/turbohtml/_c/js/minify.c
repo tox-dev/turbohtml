@@ -20,7 +20,11 @@ Py_UCS4 *th_js_minify(const Py_UCS4 *src, Py_ssize_t len, int fold, int mangle, 
     if (prog == NULL) {
         return NULL; /* errbuf carries the message; empty on allocation failure */
     }
+#ifdef TH_STACK_FLOOR
     prog->stack_floor = th_stack_floor();
+#else
+    prog->stack_floor = 0; /* no frame lies below 0: the level count jm_parse took bounds the passes */
+#endif
     if (fold) {
         jm_fold(prog);
     }
