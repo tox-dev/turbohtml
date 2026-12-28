@@ -12628,6 +12628,46 @@ def test_long_simple_type_chain_compiles_in_linear_steps(work_steps: WorkSteps) 
     ]
 
 
+def test_chain_restating_its_enumeration_compiles_in_linear_steps(work_steps: WorkSteps) -> None:
+    # a value its base already lists, written the same, is checked down to that base only
+    def text(count: int) -> str:
+        facets = '<xs:enumeration value="5"/><xs:enumeration value="7"/><xs:pattern value="[0-9]+"/>'
+        links = "".join(
+            _restricts(f"t{index}", f"t{index - 1}" if index else "xs:int", facets) for index in range(count)
+        )
+        return f'<xs:schema {_XS}>{links}<xs:element name="r" type="t{count - 1}"/></xs:schema>'
+
+    work_steps.assert_linear(lambda count: partial(XMLSchema, text(count)), (250, 1000))
+    schema = XMLSchema(text(1000))
+    assert [schema.is_valid(parse_xml(f"<r>{value}</r>")) for value in ("5", "7", "05", "6")] == [
+        True,
+        True,
+        True,
+        False,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("level", "pattern", "value"),
+    [
+        pytest.param(0, "[0-9]", "05", id="written-otherwise-meets-the-pattern-below"),
+        pytest.param(1, "[0-6]", "7", id="own-pattern-of-the-listing-base"),
+        pytest.param(2, "[0-6]", "7", id="pattern-between"),
+    ],
+)
+def test_restated_enumeration_value_meets_the_patterns_above_its_listing(level: int, pattern: str, value: str) -> None:
+    # t1 lists 5 and 7, d restates `value` over t2, and `pattern` sits on t{level}
+    facets = ["", '<xs:enumeration value="5"/><xs:enumeration value="7"/>', ""]
+    facets[level] += f'<xs:pattern value="{pattern}"/>'
+    links = (
+        _restricts("t0", "xs:int", facets[0]) + _restricts("t1", "t0", facets[1]) + _restricts("t2", "t1", facets[2])
+    )
+    listed = _restricts("d", "t2", f'<xs:enumeration value="{value}"/>')
+    schema = f'<xs:schema {_XS}>{links}{listed}<xs:element name="r" type="d"/></xs:schema>'
+    with pytest.raises(ValueError, match=rf"^simple type 'd' gives enumeration the value '{value}', which its base"):
+        XMLSchema(schema)
+
+
 @pytest.mark.parametrize(
     ("base", "enumeration", "value", "valid"),
     [

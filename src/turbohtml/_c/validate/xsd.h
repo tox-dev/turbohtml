@@ -8293,23 +8293,30 @@ static int xsd_value_primitive(const th_schema *schema, int builtin, th_node *si
     return id;
 }
 
-/* Whether `value`, written on the schema element `at`, is a value of a simple type: the simpleType or simpleContent
-   `simple` of the schema, or else the built-in `builtin`. A QName or NOTATION value's prefix must be bound where the
-   value is written (Datatypes 3.2.18). A check that runs out of pattern steps cannot tell, and counts as valid; -1 when
-   memory runs out. */
-static int xsd_value_valid(xsd_value_check *check, th_schema *schema, th_node *at, int builtin, th_node *simple,
-                           const Py_UCS4 *value, Py_ssize_t len, strspan *key) {
-    th_schema *session = &check->session;
+static th_schema *xsd_value_session(xsd_value_check *check, th_schema *schema) {
     if (!check->open) {
-        schema_session(session, schema);
-        check->ctx = (valctx){NULL, schema->tree, session, {NULL, 0, 0}, 0, 0, 0, 0};
+        schema_session(&check->session, schema);
+        check->ctx = (valctx){NULL, schema->tree, &check->session, {NULL, 0, 0}, 0, 0, 0, 0, NULL, NULL};
         check->open = 1;
     }
+    return &check->session;
+}
+
+/* Whether `value`, written on the schema element `at`, is a value of a simple type: the simpleType or simpleContent
+   `simple` of the schema, or else the built-in `builtin`. A QName or NOTATION value's prefix must be bound where the
+   value is written (Datatypes 3.2.18). `passed`, when given, holds the tails of the type's levels the value is known to
+   pass, which are not checked again. A check that runs out of pattern steps cannot tell, and counts as valid; -1 when
+   memory runs out. */
+static int xsd_value_valid(xsd_value_check *check, th_schema *schema, th_node *at, int builtin, th_node *simple,
+                           const Py_UCS4 *value, Py_ssize_t len, strspan *key, const facet_levels *passed) {
+    th_schema *session = xsd_value_session(check, schema);
     if (session->regex_scratch != NULL) {
         session->regex_scratch->budget = RX_BUDGET_BASE;
     }
     check->ctx.error_count = 0;
     check->ctx.want_key = key != NULL;
+    check->ctx.passed_enums = passed != NULL ? passed->enums : NULL;
+    check->ctx.passed_patterns = passed != NULL ? passed->patterns : NULL;
     session->key_len = 0;
     xsd_check_simple(&check->ctx, at, builtin, simple, value, len, 0);
     if (key != NULL) {
@@ -8357,20 +8364,32 @@ static int xsd_key_order(const void *left, const void *right) {
    base, else the built-in its base attribute names. Once every value is one, the derivation keeps their keys, which
    validation compares a value's key with: equal values match however they are written. A value whose check ran out of
    pattern steps or stack has no key, and the derivation then compares values as written. *status is -1 when memory
-   runs out. */
+   runs out.
+
+   A value that its base's nearest enumerating derivation lists as well, written the same once whitespace is processed,
+   is checked down to that derivation only: the levels below it saw that very text when its own values were checked.
+   A chain that restates an enumeration at each step is checked in linear steps, not in the square of its length. */
 static th_node *xsd_stray_enumeration(xsd_value_check *check, th_schema *schema, const xfacet_entry *entry,
                                       int *status) {
-    th_node *simple = entry->inner != NULL ? entry->inner->node : entry->base != NULL ? entry->base->node : NULL;
+    const xfacet_entry *base = entry->inner != NULL ? entry->inner : entry->base;
+    th_node *simple = base != NULL ? base->node : NULL;
     /* xsd_gather_facets reads the facets of an extension as well */
     th_node *derivation = first_schema_child(schema, entry->node, XSD_NS, "restriction");
     if (derivation == NULL) {
         derivation = first_schema_child(schema, entry->node, XSD_NS, "extension");
     }
-    strspan *keys = arena_alloc(&schema->mem, (size_t)entry->own->enum_count * sizeof(strspan));
-    if (keys == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        *status = -1;   /* GCOVR_EXCL_LINE */
-        return NULL;    /* GCOVR_EXCL_LINE */
+    strspan *keys = arena_alloc(&schema->mem, (size_t)entry->own->enum_count * 2 * sizeof(strspan));
+    facet_checked *checked = arena_alloc(&schema->mem, sizeof(facet_checked));
+    if (keys == NULL || checked == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        *status = -1;                      /* GCOVR_EXCL_LINE */
+        return NULL;                       /* GCOVR_EXCL_LINE */
     }
+    strspan *texts = keys + entry->own->enum_count;
+    const int atomic = base == NULL || base->root == NULL;
+    const facetset *nearest = atomic && base != NULL && base->levels.enums != NULL ? base->levels.enums->set : NULL;
+    const facet_checked *known = nearest != NULL ? nearest->checked : NULL;
+    /* the whitespace rule the base checks a value with, as xsd_check_simple applies it */
+    const int ws = base != NULL ? base->facets.ws : dt_default_ws(entry->base_id);
     Py_ssize_t keyed = 0;
     for (th_node *facet = derivation->first_child; facet != NULL; facet = facet->next_sibling) {
         Py_ssize_t len = 0;
@@ -8379,8 +8398,15 @@ static th_node *xsd_stray_enumeration(xsd_value_check *check, th_schema *schema,
         if (value == NULL) {
             continue;
         }
+        strspan text = {NULL, 0, NULL};
+        if (known != NULL) {
+            text.ptr = dt_normalize_ws(xsd_value_session(check, schema), ws, value, len, &text.len);
+        }
+        const int listed = known != NULL && bsearch(&text, known->texts, (size_t)nearest->enum_count, sizeof(strspan),
+                                                    xsd_key_order) != NULL;
         strspan key;
-        const int valid = xsd_value_valid(check, schema, facet, entry->base_id, simple, value, len, &key);
+        const int valid = xsd_value_valid(check, schema, facet, entry->base_id, simple, value, len, &key,
+                                          listed ? &known->below : NULL);
         if (valid <= 0) {
             *status = valid;
             return facet;
@@ -8390,17 +8416,27 @@ static th_node *xsd_stray_enumeration(xsd_value_check *check, th_schema *schema,
             continue;
         }
         Py_UCS4 *copy = arena_alloc(&schema->mem, (size_t)key.len * sizeof(Py_UCS4) + 1);
+        if (atomic) {
+            text.ptr = dt_normalize_ws_arena(&schema->mem, ws, value, len, &text.len);
+        }
         if (copy == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             *status = -1;   /* GCOVR_EXCL_LINE */
             return NULL;    /* GCOVR_EXCL_LINE */
         }
         memcpy(copy, key.ptr, (size_t)key.len * sizeof(Py_UCS4));
+        texts[keyed] = text;
         keys[keyed++] = (strspan){copy, key.len, NULL};
     }
     if (keyed == entry->own->enum_count) {
         /* sorted, a base's keys answer each value of a restriction that restates them in log steps */
         qsort(keys, (size_t)keyed, sizeof(strspan), xsd_key_order);
         entry->own->keys = keys;
+        if (atomic) {
+            qsort(texts, (size_t)keyed, sizeof(strspan), xsd_key_order);
+            static const facet_levels none = {NULL, NULL, 0, 0};
+            *checked = (facet_checked){texts, base != NULL ? base->levels : none};
+            entry->own->checked = checked;
+        }
     }
     return NULL;
 }
@@ -8572,7 +8608,7 @@ static th_node *xsd_stray_value_constraint(xsd_value_check *check, th_schema *sc
             *reason = 2;
             return decl;
         }
-        const int valid = xsd_value_valid(check, schema, decl, builtin, simple, value, len, NULL);
+        const int valid = xsd_value_valid(check, schema, decl, builtin, simple, value, len, NULL, NULL);
         if (valid < 0) {  /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             *status = -1; /* GCOVR_EXCL_LINE */
             return NULL;  /* GCOVR_EXCL_LINE */

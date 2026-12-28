@@ -1333,6 +1333,7 @@ typedef struct facetset {
     strspan *enums;
     Py_ssize_t enum_count, enum_cap;
     const strspan *keys; /* the enumerations' value keys in dt_key_cmp order, once the schema has checked them */
+    const struct facet_checked *checked; /* what the enumerations passed, once the schema has checked them */
     strspan *patterns;
     Py_ssize_t pattern_count, pattern_cap;
     unsigned fixed; /* the FACET_FIX_ bits of the facets whose fixed attribute is true */
@@ -1900,6 +1901,13 @@ typedef struct {
     Py_ssize_t enum_count, pattern_count;
 } facet_levels;
 
+/* A derivation's enumeration values, each checked against the type it derives from and passed: the values as that
+   check normalized their whitespace, in dt_key_cmp order, and the levels of that type. */
+typedef struct facet_checked {
+    const strspan *texts;
+    facet_levels below;
+} facet_checked;
+
 /* The patterns of one restriction step are alternatives, as if they were branches of one regular expression (XSD Part 2
    4.3.4.3), so the value matches the step when any of them does. Each step must still match on its own. */
 static int pattern_step_matches(th_schema *schema, const strspan *patterns, Py_ssize_t count, const Py_UCS4 *value,
@@ -1955,8 +1963,9 @@ static int facet_enumerates(const facetset *set, const Py_UCS4 *value, Py_ssize_
 }
 
 /* Apply every facet to the whitespace-normalized value, reporting each violation on `node`: the scalar facets of
-   `facets`, then the enumerations and patterns of `levels`. `units` is what the length facets measure: the characters
-   of an atomic value, the items of a list. `key` is the value's key, or NULL when it has none. Returns 1 when all pass.
+   `facets`, then the enumerations and patterns of `levels` up to the tails ctx says it passed. `units` is what the
+   length facets measure: the characters of an atomic value, the items of a list. `key` is the value's key, or NULL when
+   it has none. Returns 1 when all pass.
  */
 static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const facet_levels *levels,
                        const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units, const strspan *key) {
@@ -2027,7 +2036,8 @@ static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const
     if (levels->enum_count > 0) {
         /* each derivation's enumeration is its value space (Datatypes 4.3.5), so a value is one of every level's */
         int matched = 1;
-        for (const facet_level *level = levels->enums; level != NULL && matched; level = level->next) {
+        for (const facet_level *level = levels->enums; level != NULL && level != ctx->passed_enums && matched;
+             level = level->next) {
             TH_WORK_STEP();
             matched = facet_enumerates(level->set, value, len, key);
         }
@@ -2036,7 +2046,8 @@ static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const
             ok = 0;
         }
     }
-    for (const facet_level *level = levels->patterns; level != NULL; level = level->next) {
+    for (const facet_level *level = levels->patterns; level != NULL && level != ctx->passed_patterns;
+         level = level->next) {
         TH_WORK_STEP();
         const facetset *set = level->set;
         if (!pattern_step_matches(ctx->schema, set->patterns, set->pattern_count, value, len)) {
