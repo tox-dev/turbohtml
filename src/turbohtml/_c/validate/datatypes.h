@@ -1607,7 +1607,13 @@ static int facet_bound_cmp(int id, const facetset *left, int left_slot, const fa
                                       left->max_exclusive};
         const double right_bounds[] = {right->min_inclusive, right->max_inclusive, right->min_exclusive,
                                        right->max_exclusive};
-        return dt_cmp(left_bounds[left_slot], right_bounds[right_slot]);
+        /* a float or double bound is the double itself, so equal doubles are one value however large, INF included;
+           dt_cmp's cutoff is for the seconds of dates. A NaN stays unordered. */
+        const double from = left_bounds[left_slot], to = right_bounds[right_slot];
+        if (from == to) {
+            return 0;
+        }
+        return from < to ? -1 : (from > to ? 1 : 2);
     }
     const facet_range *from = &left->ranges[left_slot], *to = &right->ranges[right_slot];
     if (!dt_is_ordered(id) || !from->valid || !to->valid) {
