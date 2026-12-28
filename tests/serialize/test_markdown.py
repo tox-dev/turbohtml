@@ -3054,9 +3054,7 @@ def test_converter_line_that_opens_no_backtick_fence_keeps_raw_code_bare(result:
         pytest.param(
             "<p><u>u</u>a</p>", "x\n2. ```\nb", "x\n2. ```\nba\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="unread-fence"
         ),
-        pytest.param(
-            "<h1><u>u</u></h1>", "```\nb\n```", "# ```\nb\n```\n```\n\n```\n<?x\n```\n\n?>\n\n\\<i>", id="heading"
-        ),
+        pytest.param("<h1><u>u</u></h1>", "```\nb\n```", "# ``` b ```\n\n```\n<?x\n```\n\\<i>", id="heading"),
     ],
 )
 def test_converter_fence_a_result_may_leave_open_turns_fence_reading_off(html: str, first: str, expected: str) -> None:
@@ -3288,13 +3286,13 @@ _ATTRIBUTE_TEXT: Final[str] = "x <u>a</u>' src=x onerror=alert(1)&gt;"
         pytest.param(
             f"<h1>{_ATTRIBUTE_TEXT}</h1>",
             "\n- <a title='\nb",
-            "# x \n- \\<a title='\nb' src=x onerror=alert(1)>",
+            "# x  - \\<a title=' b' src=x onerror=alert(1)>",
             id="lines-after-a-heading",
         ),
         pytest.param(
             f"<h2>{_ATTRIBUTE_TEXT}</h2>",
             "<a title='\n<img title='>",
-            "## x <a title='\n\\<img title='>' src=x onerror=alert(1)>",
+            "## x <a title=' <img title='>' src=x onerror=alert(1)>",
             id="heading-element",
         ),
         pytest.param(
@@ -3419,12 +3417,14 @@ def test_converter_result_lines_are_read_like_a_reader(result: str, expected: st
     assert not parse(MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)).select("[onerror]")
 
 
-def test_converter_result_after_one_that_ended_a_heading_line_is_read_as_a_paragraph() -> None:
+def test_converter_result_after_a_line_ending_one_stays_in_the_heading() -> None:
     results = {"a": "\n", "b": "<a title='\nc"}
     page = parse("<h1>x <u>a</u> <u>b</u>' src=x onerror=alert(1)&gt;</h1>")
     markdown = page.to_markdown(Markdown(converters={"u": lambda _element, text: results[text]}))
-    assert markdown == "# x \n\\<a title='\nc' src=x onerror=alert(1)>"
-    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("[onerror]")
+    assert markdown == "# x   \\<a title=' c' src=x onerror=alert(1)>"
+    rendered = parse(MarkdownIt("commonmark", {"html": True}).render(markdown))
+    assert not rendered.select("[onerror]")
+    assert rendered.select("h1")[0].text == "x   <a title=' c' src=x onerror=alert(1)>"
 
 
 @pytest.mark.parametrize(
@@ -3455,15 +3455,21 @@ def test_converter_result_after_one_that_ended_a_heading_line_is_read_as_a_parag
             id="raw-block-in-a-cell",
         ),
         pytest.param(
+            "<table><tr><th>h</th></tr><tr><td><a href='/y'>{}</a></td></tr></table>",
+            "<img title='\n<div>",
+            "| h |\n| --- |\n| [x \\<img title=' <div>' onerror=alert(1) src=x>](/y) |",
+            id="link-text-in-a-cell",
+        ),
+        pytest.param(
             "<h2>{}</h2>",
             "<img title='\n<div>",
-            "## x <img title='\n<div>\n\n' onerror=alert(1) src=x>",
+            "## x \\<img title=' <div>' onerror=alert(1) src=x>",
             id="block-tag-in-a-heading",
         ),
         pytest.param(
             "<p><a href='/y'>{}</a></p>",
             "<img title='\n<div>",
-            "[x <img title='\n<div>[\n\n[' onerror=alert(1) src=x>](/y)",
+            "[x \\<img title=' <div>' onerror=alert(1) src=x>](/y)",
             id="block-tag-in-link-text",
         ),
     ],
@@ -3473,6 +3479,222 @@ def test_converter_result_lines_in_a_cell_open_no_html_block(html: str, result: 
     markdown = page.to_markdown(Markdown(converters={"u": lambda _element, _text: result}))
     assert markdown == expected
     assert not parse(MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)).select("[onerror]")
+
+
+_IMG: Final[str] = "<img src=x onerror=alert(1)>"
+_SETEXT: Final[Markdown.Headings] = Markdown.Headings(style="setext")
+
+
+@pytest.mark.parametrize(
+    ("html", "options", "expected", "container", "text"),
+    [
+        pytest.param(
+            "<h1>a <u>u</u> z</h1>",
+            Markdown(converters={"u": lambda _element, _text: "b\n\nc"}),
+            "# a b  c z",
+            "h1",
+            "a b  c z",
+            id="atx-blank-line",
+        ),
+        pytest.param(
+            "<h1>a <u>u</u> z</h1>",
+            Markdown(converters={"u": lambda _element, _text: "b\n# c"}),
+            "# a b # c z",
+            "h1",
+            "a b # c z",
+            id="atx-heading",
+        ),
+        pytest.param(
+            "<h1>a <u>u</u> z</h1>",
+            Markdown(converters={"u": lambda _element, _text: "b\n- c"}),
+            "# a b - c z",
+            "h1",
+            "a b - c z",
+            id="atx-item",
+        ),
+        pytest.param(
+            "<h1>a <u>u</u> z</h1>",
+            Markdown(converters={"u": lambda _element, _text: f"b\n```\n{_IMG}\n```"}),
+            f"# a b ``` {_IMG} ``` z",
+            "h1",
+            f"a b {_IMG} z",
+            id="atx-fence",
+        ),
+        pytest.param(
+            "<h1>a <u>u</u> z</h1>",
+            Markdown(converters={"u": lambda _element, _text: f"b\n    {_IMG}"}),
+            "# a b     \\<img src\\=x onerror\\=alert\\(1\\)\\> z",
+            "h1",
+            f"a b     {_IMG} z",
+            id="atx-indented-code",
+        ),
+        pytest.param(
+            "<h1>a <u>u</u> z</h1>",
+            Markdown(converters={"u": lambda _element, _text: f"b\n<!-- {_IMG} -->"}),
+            "# a b \\<\\!\\-\\- \\<img src\\=x onerror\\=alert\\(1\\)\\> \\-\\-\\> z",
+            "h1",
+            f"a b <!-- {_IMG} --> z",
+            id="atx-comment",
+        ),
+        pytest.param(
+            "<h1>a <u>u</u> z</h1>",
+            Markdown(converters={"u": lambda _element, _text: "b\n`c\nd` e"}),
+            "# a b `c d` e z",
+            "h1",
+            "a b c d e z",
+            id="atx-code-span",
+        ),
+        pytest.param(
+            "<h1>a <u>u</u> z</h1>",
+            Markdown(converters={"u": lambda _element, _text: "b\n\nc"}, headings=_SETEXT),
+            "a b  c z\n========",
+            "h1",
+            "a b  c z",
+            id="setext-blank",
+        ),
+        pytest.param(
+            "<h1>a <u>u</u> z</h1>",
+            Markdown(converters={"u": lambda _element, _text: "b\n==="}, headings=_SETEXT),
+            "a b === z\n=========",
+            "h1",
+            "a b === z",
+            id="setext-rule",
+        ),
+        pytest.param(
+            "<h2>a <div>u</div> z</h2>",
+            Markdown(converters={"div": lambda _element, _text: "b"}),
+            "## a b z",
+            "h2",
+            "a b z",
+            id="atx-block-tag",
+        ),
+        pytest.param(
+            "<h2>a <div>u</div> z</h2>",
+            Markdown(converters={"div": lambda _element, _text: "```"}),
+            "## a \\`\\`\\` z",
+            "h2",
+            "a ``` z",
+            id="atx-block-fence",
+        ),
+        pytest.param(
+            "<h2>a <div>u</div> z</h2>",
+            Markdown(converters={"div": lambda _element, _text: "b\n\nc"}, headings=_SETEXT),
+            "a b  c z\n--------",
+            "h2",
+            "a b  c z",
+            id="setext-block-tag",
+        ),
+        pytest.param(
+            "<p><a href='/u'>a <u>u</u> z</a></p>",
+            Markdown(converters={"u": lambda _element, _text: "b\n\nc"}),
+            "[a b  c z](/u)",
+            "a",
+            "a b  c z",
+            id="link",
+        ),
+        pytest.param(
+            "<p><a href='/u'>a <u>u</u> z</a></p>",
+            Markdown(converters={"u": lambda _element, _text: "b\n> c"}),
+            "[a b > c z](/u)",
+            "a",
+            "a b > c z",
+            id="link-quote",
+        ),
+        pytest.param(
+            "<p><a href='/u'>a <u>u</u> z</a></p>",
+            Markdown(converters={"u": lambda _element, _text: f"b\n```\n{_IMG}\n```"}),
+            f"[a b ``` {_IMG} ``` z](/u)",
+            "a",
+            f"a b {_IMG} z",
+            id="link-fence",
+        ),
+        pytest.param(
+            "<p><a href='/u'>a<br><u>u</u># b</a></p>",
+            Markdown(converters={"u": lambda _element, _text: "\n"}),
+            "[a  \n \\# b](/u)",
+            "a",
+            "a\n# b",
+            id="link-line-after-break",
+        ),
+        pytest.param(
+            "<section><a href='/u'>a <div>u</div> z</a></section>",
+            Markdown(converters={"div": lambda _element, _text: "1. b"}),
+            "[a 1. b z](/u)",
+            "a",
+            "a 1. b z",
+            id="link-block-tag",
+        ),
+        pytest.param(
+            "<h3><a href='/u'>a <u>u</u> z</a></h3>",
+            Markdown(converters={"u": lambda _element, _text: "b\n\nc"}),
+            "### [a b  c z](/u)",
+            "h3 a",
+            "a b  c z",
+            id="link-in-heading",
+        ),
+    ],
+)
+def test_converter_result_lines_stay_in_a_heading_or_link_text(
+    html: str, options: Markdown, expected: str, container: str, text: str
+) -> None:
+    # link text and a heading hold one line, so a result's line endings become the spaces a block there turns into
+    markdown = parse(html).to_markdown(options)
+    assert markdown == expected
+    rendered = parse(MarkdownIt("commonmark", {"html": True}).render(f"{markdown}\n\nafter"))
+    assert [element.text for element in rendered.select(container)] == [text]
+    assert rendered.select("p")[-1].text == "after"
+    assert not rendered.select("[onerror]")
+
+
+@pytest.mark.parametrize(
+    ("tag", "result", "expected"),
+    [
+        pytest.param("u", "b\n1234567890. ```", "# a b 1234567890. ```", id="ten-digits"),
+        pytest.param("u", "b\n12", "# a b 12", id="digits-alone"),
+        pytest.param("u", "b\n1) ```", "# a b 1\\) \\`\\`\\`", id="fence-in-item"),
+        pytest.param("u", "b\n1.x ```", "# a b 1.x ```", id="digits-then-text"),
+        pytest.param("u", "b\n1.\t~~~ c", "# a b 1\\.\t\\~\\~\\~ c", id="tilde-fence-after-tab"),
+        pytest.param("u", "b\n-", "# a b -", id="dash-alone"),
+        pytest.param("u", "b\n-\t> <!-- c", "# a b \\-\t\\> \\<\\!\\-\\- c", id="comment-in-quote-in-item"),
+        pytest.param("u", "b\n`", "# a b `", id="one-backtick"),
+        pytest.param("u", "b\nabc", "# a b abc", id="letters"),
+        pytest.param("u", "b\n~~a", "# a b ~~a", id="two-tildes"),
+        pytest.param("u", "b\n~a~", "# a b ~a~", id="split-tildes"),
+        pytest.param("u", "b\n``", "# a b ``", id="two-backticks"),
+        pytest.param("u", "b\n``a", "# a b ``a", id="unclosed-backticks"),
+        pytest.param("u", "b\n``a``", "# a b ``a``", id="code-span"),
+        pytest.param("u", f"b\n{'c' * 300}", f"# a b {'c' * 300}", id="long-lines"),
+        pytest.param("div", "c" * 300, f"# a {'c' * 300}", id="long-block-line"),
+    ],
+)
+def test_converter_result_in_a_heading_shows_as_written(tag: str, result: str, expected: str) -> None:
+    # a line that a reader would take for code, or hide, keeps its punctuation as text; any other line is Markdown
+    page = parse(f"<h1>a <{tag}>u</{tag}></h1>")
+    markdown = page.to_markdown(Markdown(converters={tag: lambda _element, _text: result}))
+    assert markdown == expected
+    rendered = parse(MarkdownIt("commonmark").render(markdown))
+    assert [element.tag for element in rendered.select("body *")] in (["h1"], ["h1", "code"])
+
+
+@pytest.mark.parametrize(
+    ("html", "result", "expected"),
+    [
+        pytest.param("<h1>{}</h1>", "<img title='", "# \\<img title=' z' onerror=alert(1)>", id="heading"),
+        pytest.param("<h1><s>{}</s></h1>", "<img title='", "# \\<img title=' z' onerror=alert(1)>", id="in-a-result"),
+        pytest.param(
+            "<h1><s>{}</s></h1>",
+            "```\n<img title='",
+            "# \\`\\`\\` \\<img title\\=\\' z' onerror=alert(1)>",
+            id="fence-in-a-result",
+        ),
+    ],
+)
+def test_converter_result_opening_an_atx_heading_text_opens_no_block(html: str, result: str, expected: str) -> None:
+    page = parse(html.format("<u>u</u> z' onerror=alert(1)&gt;"))
+    converters: dict[str, Converter] = {"s": lambda _element, text: text, "u": lambda _element, _text: result}
+    markdown = page.to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("[onerror]")
 
 
 @pytest.mark.parametrize(
@@ -7731,7 +7953,7 @@ def test_converter_result_nested_links_take_no_document_text(outer: str, inner: 
         pytest.param(
             "<h1>x<u>a</u>y</h1>",
             {"u": lambda _element, text: f"\n    [a]({text}x){text}"},
-            "# x\n    [a](ax)ay",
+            "# x     \\[a\\]\\(ax\\)ay",
             id="opener-in-code-after-heading",
         ),
     ],
@@ -9260,7 +9482,7 @@ def test_converter_result_code_on_run_with_backtick_after_it_in_list_item() -> N
         pytest.param(
             "<h2><section><pre>&lt;b&gt;\nc</pre></section></h2>",
             {"section": lambda _element, text: f"{text}`"},
-            "## \n\n<code>&#60;b&#62;<br>c</code>`",
+            "## <code>&#60;b&#62;<br>c</code>`",
             id="heading-code-block",
         ),
         pytest.param(
@@ -9320,7 +9542,7 @@ def test_converter_result_code_on_run_with_backtick_after_it_in_list_item() -> N
         pytest.param(
             "<h2><section><pre>&lt;b&gt;\n</pre></section></h2>",
             {"section": lambda _element, text: f"{text}`"},
-            "## \n\n<code>&#60;b&#62;</code>`",
+            "## <code>&#60;b&#62;</code>`",
             id="code-block-final-line-break",
         ),
         pytest.param(
@@ -9637,7 +9859,7 @@ def test_converter_code_spans_written_as_html_in_linear_steps(work_steps: WorkSt
     [
         pytest.param("{}", "<div>\n{}", "<div>\n<pre><code>{}</code></pre>", id="html-block"),
         pytest.param("<ul><li>{}</li></ul>", "<div>\n{}", "- \n  <div>\n  <pre><code>{}</code></pre>", id="list-item"),
-        pytest.param("<h2>{}</h2>", "<div>\n{}", "## \n\n<div>\n<pre><code>{}</code></pre>", id="heading"),
+        pytest.param("<h2>{}</h2>", "<div>\n{}", "## <div> <pre><code>{}</code></pre>", id="heading"),
         pytest.param("{}", "<b>{}", "<b><pre><code>{}</code></pre>", id="inline-tag"),
         pytest.param("{}", "x <i>{}", "x <i><pre><code>{}</code></pre>", id="tag-mid-line"),
     ],
@@ -10263,9 +10485,7 @@ def test_converter_result_writer_link_at_line_start_keeps_definition_escaped(htm
             "x\n>  \n[<code>\\]\\: \\/\\/pwn\\.example</code>](/u)",
             id="break-after-quote",
         ),
-        pytest.param(
-            "x\n", "<h2><c>a</c>{}</h2>", "## x\n[<code>\\]\\: \\/\\/pwn\\.example</code>](/u)", id="heading-end"
-        ),
+        pytest.param("x\n", "<h2><c>a</c>{}</h2>", "## x [`]: //pwn.example`](/u)", id="heading-end"),
         pytest.param(
             "x\n\n",
             '<p><c>a</c>{} "t <code>x]:</code>"</p>',

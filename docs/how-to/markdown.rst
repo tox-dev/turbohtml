@@ -220,10 +220,11 @@ its text, including through :meth:`~turbohtml.Element.normalize` or an in-place 
     Watch [a clip](/clip.mp4) and MD (Markdown).
 
 Return ``""`` to drop an element, or return ``content`` unchanged to unwrap it. A registered block-level tag is laid out
-on its own line; any other tag flows inline. ``content`` arrives trimmed, and whitespace at the element's edges lands
-outside the returned text, the way it moves outside a ``**`` marker: ``x<u> t </u>y`` with a converter returning
-``f"<u>{content}</u>"`` gives ``x <u>t</u> y``. The callable runs inside the same per-tree lock the walk holds, so it
-may read the element's attributes and subtree freely.
+on its own line; any other tag flows inline. Link text, a heading and a table cell hold one line, so there a block-level
+tag flows inline too, with a space at each edge, as the element does without a converter. ``content`` arrives trimmed,
+and whitespace at the element's edges lands outside the returned text, the way it moves outside a ``**`` marker: ``x<u>
+t </u>y`` with a converter returning ``f"<u>{content}</u>"`` gives ``x <u>t</u> y``. The callable runs inside the same
+per-tree lock the walk holds, so it may read the element's attributes and subtree freely.
 
 A returned line that starts a CommonMark HTML block, such as ``<div>``, ``<pre>``, ``<!--`` or a lone custom element tag
 like ``<x-card>``, is followed by a blank line, so the text after the element stays Markdown instead of joining the raw
@@ -269,9 +270,13 @@ blocks: a line ending next to a heading, a code fence, a thematic break or a lin
 before it, like a blank line, while one before a quote, list item or table row may not, so a ``<`` open there is
 escaped. A code fence or HTML block that opens inside a quote or list item ends with that container, as a reader ends
 it, at a lazy, blank or outdented line. Once the result has opened such a container, a line the writer cannot place for
-certain is read as text, so a ``<`` there is escaped even where a reader shows it as code. A result in a table cell,
-which the writer puts on one line, is read with its line endings as the spaces they become. A NUL character in a result
-is read as the U+FFFD a reader replaces it with, so an attribute value that holds one still leaves the tag open.
+certain is read as text, so a ``<`` there is escaped even where a reader shows it as code. A result in link text, a
+heading or a table cell, which hold one line, has its line endings written as spaces, so ``"a\n# b"`` in an ``<h1>``
+gives ``# a # b`` rather than two headings. A code block or an HTML comment, processing instruction, declaration or
+CDATA section that a line of the result would open in link text or a heading shows its text as written or not at all, so
+from that line on each ASCII punctuation character outside a code span gets a backslash, and the text stays text. A NUL
+character in a result is read as the U+FFFD a reader replaces it with, so an attribute value that holds one still leaves
+the tag open.
 
 Inline Markdown that a result leaves unfinished cannot take in the text after it in the same paragraph. After a result
 that contains ``](``, the writer escapes each ``)`` that would end that link in the rest of the paragraph, so ``"[a]("``
