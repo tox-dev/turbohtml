@@ -208,6 +208,8 @@ struct th_tree {
     int has_cdata;         /* a CDATA section was made in or copied into the tree (node_new); never cleared */
     int has_prefixed_attr; /* an attribute name with a prefix but xml, xlink or xmlns was ever interned: the XML writers
                               leave such a name out where nothing binds its prefix */
+    int has_reserved_attr; /* an attribute name with the xml or xlink prefix was ever interned: in an HTML tree the
+                              XML writers leave out the ones the parser keeps in no namespace */
     int can_span;          /* input is borrowed and outlives the tree: text nodes may be
                                zero-copy spans into it instead of materialized copies */
     int track_positions;   /* record each element's source line/col in trailing node slots */
