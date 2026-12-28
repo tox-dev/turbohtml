@@ -416,6 +416,8 @@ static int lex_timezone(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t len) {
     return fixed_digits(value, at + 4, 2, 0, 59) >= 0;
 }
 
+/* hh:mm:ss with an optional fraction. Hour 24 is the end of the day, allowed only as 24:00:00 with a zero fraction
+   (Datatypes 3.2.7.1); it reads as 00:00:00 of the next day. */
 static int lex_time_of_day(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t len, Py_ssize_t *end) {
     if (len - at < 8) {
         return 0;
@@ -423,10 +425,10 @@ static int lex_time_of_day(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t len, 
     if (value[at + 2] != ':' || value[at + 5] != ':') {
         return 0;
     }
-    if (fixed_digits(value, at, 2, 0, 23) < 0 || fixed_digits(value, at + 3, 2, 0, 59) < 0) {
-        return 0;
-    }
-    if (fixed_digits(value, at + 6, 2, 0, 59) < 0) {
+    const int hour = fixed_digits(value, at, 2, 0, 24);
+    const int minute = fixed_digits(value, at + 3, 2, 0, 59);
+    const int second = fixed_digits(value, at + 6, 2, 0, 59);
+    if (hour < 0 || minute < 0 || second < 0 || (hour == 24 && minute + second > 0)) {
         return 0;
     }
     Py_ssize_t index = at + 8;
@@ -434,6 +436,9 @@ static int lex_time_of_day(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t len, 
         index++;
         Py_ssize_t frac = 0;
         while (index < len && is_digit(value[index])) {
+            if (hour == 24 && value[index] != '0') {
+                return 0;
+            }
             index++;
             frac++;
         }
@@ -1115,7 +1120,9 @@ static dt_moment dt_moment_of(int id, const Py_UCS4 *value, Py_ssize_t len) {
         at += id == DT_DATE ? 6 : 7; /* a dateTime goes on past its T */
     }
     if (id != DT_DATE) {
-        moment.seconds += fixed_digits(value, at, 2, 0, 23) * 3600 + fixed_digits(value, at + 3, 2, 0, 59) * 60 +
+        /* 24:00:00 is the next day's midnight on a dateTime, and midnight itself on a time, which has no day */
+        const int hour = fixed_digits(value, at, 2, 0, 24);
+        moment.seconds += (id == DT_TIME ? hour % 24 : hour) * 3600 + fixed_digits(value, at + 3, 2, 0, 59) * 60 +
                           fixed_digits(value, at + 6, 2, 0, 59);
         at += 8;
         if (at < len && value[at] == '.') {

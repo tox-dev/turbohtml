@@ -12196,3 +12196,35 @@ def test_facet_that_does_not_apply_is_refused(base: str, facet: str, name: str) 
 def test_facet_that_applies_compiles(base: str, facet: str, value: str) -> None:
     types = _LIST_OF_INT + _INT_OR_DATE + _restricts("d", base, facet)
     assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', f"<r>{value}</r>").valid
+
+
+@pytest.mark.parametrize(
+    ("base", "facets", "value", "valid"),
+    [
+        pytest.param("xs:dateTime", "", "2000-01-01T24:00:00Z", True, id="date-time-end-of-day"),
+        pytest.param("xs:dateTime", "", "2000-01-01T24:00:00.000", True, id="date-time-zero-fraction"),
+        pytest.param("xs:dateTime", "", "2000-01-01T24:00:01", False, id="date-time-past-end-of-day"),
+        pytest.param("xs:dateTime", "", "2000-01-01T24:00:00.5", False, id="date-time-fraction-past-end"),
+        pytest.param("xs:dateTime", "", "2000-01-01T24:01:00", False, id="date-time-minute-past-end"),
+        pytest.param("xs:dateTime", "", "2000-01-01T25:00:00", False, id="date-time-hour-25"),
+        pytest.param("xs:time", "", "24:00:00", True, id="time-end-of-day"),
+        pytest.param(
+            "xs:dateTime",
+            '<xs:maxExclusive value="2000-01-02T00:00:00Z"/>',
+            "2000-01-01T24:00:00Z",
+            False,
+            id="date-time-is-next-midnight",
+        ),
+        pytest.param(
+            "xs:dateTime",
+            '<xs:maxInclusive value="2000-01-01T24:00:00Z"/>',
+            "2000-01-01T23:59:59Z",
+            True,
+            id="date-time-bound",
+        ),
+        pytest.param("xs:time", '<xs:maxInclusive value="00:00:00"/>', "24:00:00", True, id="time-is-midnight"),
+    ],
+)
+def test_hour_24_ends_the_day(base: str, facets: str, value: str, *, valid: bool) -> None:
+    # Datatypes 1.0 3.2.7.1: 24:00:00 is allowed and is 00:00:00 of the next day
+    assert check(restricted(facets, base), f"<v>{value}</v>").valid is valid
