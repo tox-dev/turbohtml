@@ -1297,9 +1297,15 @@ static void xsd_all_missing(valctx *ctx, xsd_frame *frame) {
 
 /* ---- simple types ---- */
 
-/* How many named bases a simple type's facets are gathered through, counted from that type. It also ends a circular
-   chain; past it the base reads as a plain string. */
-#define XSD_MAX_BASE_DEPTH 40
+/* Validation follows group, attributeGroup and type refs by C recursion (xsd_collect_edecls, xsd_match_once,
+   xsd_effective_model, xsd_collect_attrs). Well above any real schema (xmlschema already fails below 200 hops) and far
+   below the smallest supported thread stack. */
+#define TH_XSD_MAX_REF_DEPTH TH_DEPTH_LIMIT(100)
+
+/* How many bases and inline types a simple type's facets are gathered through, counted from that type: the named bases
+   xsd_check_base_hops allows and inline types as deep as the schema tree nests, so every chain it lets through is
+   folded to its end. It also ends a circular chain, which xsd_number_types refuses. */
+#define XSD_MAX_BASE_DEPTH (TH_XSD_MAX_REF_DEPTH + TH_VALIDATE_MAX_DEPTH)
 
 static int xsd_builtin_id(const Py_UCS4 *local, Py_ssize_t local_len) {
     const int builtin = dt_lookup(local, local_len);
@@ -1323,6 +1329,8 @@ typedef struct xfacet_entry {
     Py_ssize_t member_count, member_cap;
     const struct xfacet_entry *root; /* the list or union the chain of restrictions ends in; NULL for an atomic type */
     unsigned char root_state;        /* 0 unsettled, 1 on the walk that settles it, 2 settled */
+    unsigned char hop_state;         /* the same for `hops` */
+    int hops;                        /* the named bases below it, its inline types' included */
     facetset *own; /* the derivation's own facets; NULL for a list or union, which reads as its base */
     /* the named type the base attribute resolves to, and the inline simpleType a derivation without a base, or a
        simpleContent restriction beside its base, narrows; xsd_link_facets resolves both to entries */
@@ -2470,21 +2478,52 @@ static int xsd_settle_roots(th_schema *schema) {
     return 0;
 }
 
+static const char *xsd_facet_subject(th_schema *schema, th_node *node, char *buffer, size_t size);
+
+/* A simple type's facets are folded through its whole chain of bases, so the chain is held to the TH_XSD_MAX_REF_DEPTH
+   hops the group, attributeGroup and complex type chains are. Each entry counts the named bases below it, through its
+   inline types too, and is counted once. A base still on the walk closes a cycle, which xsd_number_types refuses; the
+   walk counts it as ending there. */
+static int xsd_check_base_hops(th_schema *schema) {
+    xfacet_entry **stack = arena_alloc(&schema->mem, schema->facet_count * sizeof(*stack));
+    if (stack == NULL) {  /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+        return -1;        /* GCOVR_EXCL_LINE */
+    }
+    for (size_t index = 0; index < schema->facet_count; index++) {
+        size_t depth = 0;
+        if (schema->facet_entries[index].hop_state == 0) {
+            stack[depth++] = &schema->facet_entries[index];
+            stack[0]->hop_state = 1;
+        }
+        while (depth > 0) {
+            xfacet_entry *top = stack[depth - 1];
+            xfacet_entry *next = top->base != NULL && top->base->hop_state == 0 ? top->base : top->inner;
+            if (next != NULL && next->hop_state == 0) {
+                next->hop_state = 1;
+                stack[depth++] = next;
+                continue;
+            }
+            const int below = top->base != NULL && top->base->hop_state == 2 ? top->base->hops + 1 : 0;
+            const int inner = top->inner != NULL && top->inner->hop_state == 2 ? top->inner->hops : 0;
+            top->hops = below > inner ? below : inner;
+            top->hop_state = 2;
+            depth--;
+            if (top->hops > TH_XSD_MAX_REF_DEPTH) {
+                char subject[256];
+                PyErr_Format(PyExc_ValueError,
+                             "%s derives through more than %d base types; flatten the schema or shorten the chain",
+                             xsd_facet_subject(schema, top->node, subject, sizeof(subject)), TH_XSD_MAX_REF_DEPTH);
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+
 /* Runs once the entries are sorted and stay put. Each type folds its own chain because the depth cutoff counts from
    it, but a hop costs the fixed-size scalar facets and one pointer, not a copy of the base's facets. */
 static int xsd_link_facets(th_schema *schema) {
-    for (size_t index = 0; index < schema->facet_count; index++) {
-        xfacet_entry *entry = &schema->facet_entries[index];
-        if (entry->base_node != NULL) {
-            entry->base = xsd_facet_entry(schema, entry->base_node);
-        }
-        if (entry->inner_node != NULL) {
-            entry->inner = xsd_facet_entry(schema, entry->inner_node);
-        }
-    }
-    if (xsd_settle_roots(schema) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        return -1;                      /* GCOVR_EXCL_LINE */
-    }
     xfacet_fold fold = {{NULL, 0, 0}, {NULL, 0, 0}};
     for (size_t index = 0; index < schema->facet_count; index++) {
         xfacet_entry *entry = &schema->facet_entries[index];
@@ -3196,11 +3235,6 @@ static void xsd_validate_attrs(valctx *ctx, th_node *instance, th_node *scope, e
 }
 
 /* ---- type derivation and substitution groups ---- */
-
-/* Validation follows these refs by C recursion (xsd_collect_edecls, xsd_match_once, xsd_effective_model,
-   xsd_collect_attrs). Well above any real schema (xmlschema already fails below 200 hops) and far below the smallest
-   supported thread stack. */
-#define TH_XSD_MAX_REF_DEPTH TH_DEPTH_LIMIT(100)
 
 /* The derivation methods block and final attributes name, as bits. */
 enum {
@@ -7314,6 +7348,22 @@ static int xsd_compile(th_schema *schema) {
     }
     if (schema->facet_count > 1) {
         qsort(schema->facet_entries, schema->facet_count, sizeof(xfacet_entry), xsd_facet_order);
+    }
+    for (size_t index = 0; index < schema->facet_count; index++) {
+        xfacet_entry *entry = &schema->facet_entries[index];
+        if (entry->base_node != NULL) {
+            entry->base = xsd_facet_entry(schema, entry->base_node);
+        }
+        if (entry->inner_node != NULL) {
+            entry->inner = xsd_facet_entry(schema, entry->inner_node);
+        }
+    }
+    if (xsd_check_base_hops(schema) < 0) {
+        return 0;
+    }
+    if (xsd_settle_roots(schema) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        PyErr_NoMemory();               /* GCOVR_EXCL_LINE */
+        return 0;                       /* GCOVR_EXCL_LINE */
     }
     if (xsd_link_facets(schema) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         PyErr_NoMemory();              /* GCOVR_EXCL_LINE */

@@ -7645,7 +7645,7 @@ def test_compiled_facet_type_lookup(facet_schema: Callable[[str], XMLSchema], co
 
 @pytest.mark.parametrize(
     "count",
-    [pytest.param(40, id="before-cutoff"), pytest.param(41, id="last-builtin"), pytest.param(42, id="after-cutoff")],
+    [pytest.param(40, id="forty"), pytest.param(42, id="past-the-old-cutoff"), pytest.param(101, id="at-the-limit")],
 )
 @pytest.mark.parametrize(
     ("declaration", "markup"),
@@ -7659,7 +7659,7 @@ def test_compiled_facet_type_lookup(facet_schema: Callable[[str], XMLSchema], co
         ),
     ],
 )
-def test_compiled_facet_inheritance_cutoff(
+def test_compiled_facet_inheritance_reaches_the_built_in(
     facet_schema: Callable[[str], XMLSchema], count: int, declaration: str, markup: str
 ) -> None:
     bases: Final[list[str]] = [f"type{index + 1}" for index in range(count - 1)] + ["xs:int"]
@@ -7668,7 +7668,7 @@ def test_compiled_facet_inheritance_cutoff(
         for index, base in enumerate(bases)
     )
     schema: Final[XMLSchema] = facet_schema(types + declaration)
-    assert schema.validate(parse_xml(markup)).valid is (count == 42)
+    assert not schema.validate(parse_xml(markup)).valid
 
 
 def _validate_sequentially(
@@ -7971,12 +7971,14 @@ def test_types_derived_from_one_base_compile_in_linear_steps(work_steps: WorkSte
 
 
 def test_long_derivation_chain_validates_in_linear_steps(work_steps: WorkSteps) -> None:
+    # the longest chain the base-type limit allows, against a growing document
+    schema = XMLSchema(
+        f"<xs:schema {_XS}>{_enumerated_chain(101)}"
+        '<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="value" type="t100" '
+        'maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element></xs:schema>'
+    )
+
     def build(count: int) -> Callable[[], ValidationResult]:
-        schema = XMLSchema(
-            f"<xs:schema {_XS}>{_enumerated_chain(count)}"
-            f'<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="value" type="t{count - 1}" '
-            'maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element></xs:schema>'
-        )
         values = "".join(f"<value>v{index % 2}</value>" for index in range(count))
         return partial(schema.validate, parse_xml(f"<r>{values}</r>"))
 
@@ -8288,8 +8290,8 @@ def test_builtin_list_types(declarations: str, type_name: str, value: str, *, ex
 @pytest.mark.parametrize(
     "count",
     [
-        pytest.param(60, id="beyond-the-base-depth-cutoff"),
-        pytest.param(150, id="long-chain"),
+        pytest.param(60, id="beyond-the-old-depth-cutoff"),
+        pytest.param(100, id="at-the-base-type-limit"),
     ],
 )
 def test_restriction_chain_of_a_list_checks_items(facet_schema: Callable[[str], XMLSchema], count: int) -> None:
@@ -12580,3 +12582,25 @@ def test_schema_checks_skip_annotation_content(content: str, holder: str) -> Non
     annotation = f"<xs:annotation><xs:{holder}>{content}</xs:{holder}></xs:annotation>"
     schema = f'<xs:schema {_XS}>{_UP_TO_FIVE}{annotation}<xs:element name="r" type="upto5"/></xs:schema>'
     assert check(schema, "<r>5</r>").valid
+
+
+@pytest.mark.parametrize("depth", [41, 60, 100])
+def test_long_simple_type_chain_folds_to_its_built_in(depth: int) -> None:
+    schema = XMLSchema(_int_chain(depth, '<xs:maxInclusive value="5"/>'))
+    assert [schema.is_valid(parse_xml(f"<r>{value}</r>")) for value in ("5", "6", "abc")] == [True, False, False]
+    with pytest.raises(ValueError, match=r"^simple type 'd' states length, which does not apply to its base type$"):
+        XMLSchema(_int_chain(depth, '<xs:length value="1"/>'))
+
+
+def _int_chain(depth: int, facet: str) -> str:
+    # t0 restricts xs:int, each t{n} restricts t{n - 1} without facets, and d restricts the last one with `facet`
+    links = "".join(_restricts(f"t{index}", f"t{index - 1}" if index else "xs:int", "") for index in range(depth))
+    return (
+        f'<xs:schema {_XS}>{links}{_restricts("d", f"t{depth - 1}", facet)}<xs:element name="r" type="d"/></xs:schema>'
+    )
+
+
+def test_simple_type_chain_past_the_limit_is_refused() -> None:
+    message = r"^simple type 'd' derives through more than 100 base types; flatten the schema or shorten the chain$"
+    with pytest.raises(ValueError, match=message):
+        XMLSchema(_int_chain(101, ""))
