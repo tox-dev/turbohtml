@@ -1200,6 +1200,13 @@ static inline int ser_xml_ns_uri_equals(const Py_UCS4 *value, Py_ssize_t len, co
     return 1;
 }
 
+/* How the XML output binds the prefixes of a tree: the xmlns:P attributes of an XML tree declare them, while an HTML
+   tree's are ordinary attributes in no namespace, which declare nothing (DOM Parsing records only attributes in the
+   XMLNS namespace), so there only xml and xlink are bound. */
+static inline int ser_xml_prefixes_mode(const th_tree *tree) {
+    return tree->xml && tree->has_prefix_decl ? TH_XML_PREFIXES_WALK : TH_XML_PREFIXES_NONE;
+}
+
 /* HTML assigns the default namespace and XLink from the tree. Only XML trees can override either in markup. */
 static inline int ser_xml_tree_binding(const char *name, Py_ssize_t name_len) {
     return name_len == 5 || (name_len == 11 && memcmp(name + 6, "xlink", 5) == 0);
@@ -1981,7 +1988,8 @@ static inline Py_ssize_t ser_clone_attrs_cost(th_tree *tree, const th_node *node
 int ser_option_refused(const sbuf *out, th_tree *tree, th_node *target);
 
 /* Whether the XML output leaves an attribute out: a name XML cannot hold, a namespace binding that would not reparse,
-   or a name whose prefix nothing binds. */
+   an HTML tree's xmlns or xmlns:P attribute (in no namespace, it would read back as a declaration it is not; Minify
+   keeps the markup it was given), or a name whose prefix nothing binds. */
 static inline int ser_xml_attr_left_out(sbuf *out, th_tree *tree, const char *name, Py_ssize_t name_len,
                                         const th_node_attr *attr, const th_serialize_opts *opts,
                                         xml_ns_emitted emitted) {
@@ -1998,7 +2006,8 @@ static inline int ser_xml_attr_left_out(sbuf *out, th_tree *tree, const char *na
         return 1;
     }
     if (ser_xml_ns_name(name, name_len)) {
-        return (opts->xml_xlink == NULL && ser_xml_tree_binding(name, name_len)) ||
+        return (!tree->xml && opts->xml_prefixes != TH_XML_PREFIXES_KEEP) ||
+               (opts->xml_xlink == NULL && ser_xml_tree_binding(name, name_len)) ||
                !ser_xml_ns_binding_valid(name, name_len, attr->value, attr->value_len);
     }
     return tree->has_prefixed_attr && ser_xml_attr_unbound(out, tree, opts, name, name_len);

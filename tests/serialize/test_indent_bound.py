@@ -299,30 +299,43 @@ def test_moved_clone_keeps_its_value_once_its_source_is_removed() -> None:
 
 
 def test_prefix_declared_clone_keeps_its_value_once_its_source_is_removed() -> None:
-    document = parse(f"<p xmlns:y=urn:y><a href={_WIDE_TARGET}>1<p>2")
-    source = document.select_one("a")
+    root = _moved_body(f"<p xmlns:y=urn:y><a href={_WIDE_TARGET}>1<p>2")
+    source = root.select_one("a")
     assert source is not None
     source.decompose()
-    assert document.canonicalize().decode().count(_WIDE_TARGET) == 1
+    assert root.canonicalize().decode().count(_WIDE_TARGET) == 1
 
 
-def test_html_clone_namespace_declarations_share_the_attribute_budget() -> None:
-    document = parse(f"<p><a xmlns:y=urn:{_WIDE_TARGET} href=/u>one<p>two<p>three")
-    assert document.canonicalize() == parse_xml(document.serialize(Html(xml=True))).canonicalize()
+def _moved_body(markup: str) -> Element:
+    # an HTML parse's xmlns:P attributes declare nothing, but an XML tree the elements move into reads them as
+    # declarations
+    body = parse(markup).select_one("body")
+    holder = parse_xml("<w/>").root
+    assert body is not None
+    assert holder is not None
+    for child in list(body.children):
+        holder.append(child)
+    return holder
+
+
+def test_moved_clone_namespace_declarations_share_the_attribute_budget() -> None:
+    root = _moved_body(f"<p><a xmlns:y=urn:{_WIDE_TARGET} href=/u>one<p>two<p>three")
+    assert root.canonicalize() == parse_xml(root.serialize(Html(xml=True))).canonicalize()
 
 
 @pytest.mark.parametrize(
     "options", [pytest.param(Canonical(), id="inclusive"), pytest.param(Canonical(exclusive=True), id="exclusive")]
 )
 def test_refused_clone_leaves_its_descendants_without_its_namespace(options: Canonical) -> None:
-    document = parse(f"<p><a xmlns:y=urn:y xlink:href=u title={_WIDE_TARGET}>one<p>two<p>three<y:e><b y:a=v>x</b>")
-    canonical = document.canonicalize(options)
-    assert canonical.endswith(b">three<b>x</b></a></p></body></html>")
-    assert canonical == parse_xml(document.serialize(Html(xml=True))).canonicalize(options)
+    root = _moved_body(f"<p><a xmlns:y=urn:y xlink:href=u title={_WIDE_TARGET}>one<p>two<p>three<y:e><b y:a=v>x</b>")
+    canonical = root.canonicalize(options)
+    assert canonical.endswith(b">three<b>x</b></a></p></w>")
+    assert canonical == parse_xml(root.serialize(Html(xml=True))).canonicalize(options)
 
 
 def test_prefix_declared_clone_past_the_budget_writes_none_of_its_start_tag() -> None:
-    text = parse(f"<p xmlns:y=urn:y><a y:b=1 title=t href={_WIDE_TARGET}>one<p>two<p>three").canonicalize().decode()
+    markup = f"<p xmlns:y=urn:y><a y:b=1 title=t href={_WIDE_TARGET}>one<p>two<p>three"
+    text = _moved_body(markup).canonicalize().decode()
     assert text.count(_WIDE_TARGET) == 2
     assert text.count("title") == 2
     assert "three" in text
@@ -335,8 +348,9 @@ def test_xml_clone_leaves_out_an_attribute_name_xml_cannot_hold() -> None:
 
 
 def test_xml_clone_keeps_only_the_namespace_bindings_xml_can_read() -> None:
-    assert parse('<p><a xmlns:y="" href=/u>one<p>two').serialize(Html(xml=True)).count("xmlns:y") == 0
-    bound = parse("<p><a xmlns:y=urn:y href=/u>one<p>two").serialize(Html(xml=True))
+    assert parse("<p><a xmlns:y=urn:y href=/u>one<p>two").serialize(Html(xml=True)).count("xmlns:y") == 0
+    assert _moved_body('<p><a xmlns:y="" href=/u>one<p>two').serialize(Html(xml=True)).count("xmlns:y") == 0
+    bound = _moved_body("<p><a xmlns:y=urn:y href=/u>one<p>two").serialize(Html(xml=True))
     assert bound.count('xmlns:y="urn:y"') == 2
 
 
