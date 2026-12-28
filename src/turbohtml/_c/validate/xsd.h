@@ -3967,6 +3967,145 @@ static int xsd_is_mixed(const th_schema *schema, th_node *ctype) {
     return 0;
 }
 
+/* Whether a particle can match no children (XSD 1.0 §3.9.6, Particle Emptiable): it may occur zero times, or its term
+   can be empty: a sequence or xs:all whose particles all can, a choice with one that can, a group ref whose model group
+   can. An explicit stack walks the model, as nesting may be deep; group references form no cycle once xsd_check_chains
+   passed, and `memo` (1 emptiable, 2 not, by xnode) keeps a group shared by many references to one walk. */
+static int xsd_emptiable(th_schema *schema, unsigned char *memo, th_node **stack, size_t *at, th_node *particle) {
+    if (particle == NULL) {
+        return 1;
+    }
+    Py_ssize_t depth = 0;
+    stack[depth] = particle;
+    at[depth++] = 0;
+    while (depth > 0) {
+        th_node *node = stack[depth - 1];
+        const xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
+        unsigned char *verdict = &memo[own - schema->xnodes];
+        if (*verdict == 0 && (own->minimum == 0 || own->maximum == 0)) {
+            *verdict = 1;
+        } else if (*verdict == 0 && (own->kind == XSD_ELEMENT || own->kind == XSD_ANY)) {
+            *verdict = 2;
+        }
+        if (*verdict != 0) {
+            depth--;
+            continue;
+        }
+        if (own->kind == XSD_GROUP) {
+            th_node *model = xsd_group_model(schema, node);
+            const unsigned char found =
+                model == NULL ? 1 : memo[xsd_xnode(schema, schema_node_qname(schema, model)) - schema->xnodes];
+            if (found == 0) {
+                stack[depth] = model;
+                at[depth++] = 0;
+            } else {
+                *verdict = found;
+            }
+            continue;
+        }
+        const xchild_entry *members = xsd_child_entry(schema, node);
+        size_t *index = &at[depth - 1];
+        while (*index < members->particle_count &&
+               memo[xsd_xnode(schema, schema_node_qname(schema, members->particles[*index].node)) - schema->xnodes] !=
+                   0) {
+            (*index)++;
+        }
+        if (*index < members->particle_count) {
+            stack[depth] = members->particles[*index].node;
+            at[depth++] = 0;
+            continue;
+        }
+        int some = 0, every = 1;
+        for (size_t child = 0; child < members->particle_count; child++) {
+            const int empty =
+                memo[xsd_xnode(schema, schema_node_qname(schema, members->particles[child].node)) - schema->xnodes] ==
+                1;
+            some |= empty;
+            every &= empty;
+        }
+        *verdict = (own->kind == XSD_CHOICE ? some : every) ? 1 : 2;
+    }
+    return memo[xsd_xnode(schema, schema_node_qname(schema, particle)) - schema->xnodes] == 1;
+}
+
+/* Whether a complexType's content can be empty: the particle it states, and for an extension its base's content. */
+static int xsd_type_emptiable(th_schema *schema, unsigned char *memo, th_node **stack, size_t *at, th_node *ctype) {
+    for (;;) {
+        th_node *complex_content = xsd_child(schema, ctype, XSD_COMPLEX_CONTENT);
+        if (complex_content == NULL) {
+            return xsd_emptiable(schema, memo, stack, at, xsd_content_model(schema, ctype));
+        }
+        th_node *extension = xsd_child(schema, complex_content, XSD_EXTENSION);
+        th_node *derivation = extension != NULL ? extension : xsd_child(schema, complex_content, XSD_RESTRICTION);
+        if (!xsd_emptiable(schema, memo, stack, at, xsd_content_model(schema, derivation))) {
+            return 0;
+        }
+        th_node *base = extension != NULL ? xsd_xnode(schema, schema_node_qname(schema, extension))->reference : NULL;
+        if (base == NULL) {
+            return 1;
+        }
+        ctype = base;
+    }
+}
+
+/* An element declaration has a default or a fixed value, not both (XSD 1.0 §3.3.3 src-element.1), and with one needs a
+   type whose content can hold it (§3.3.6 e-props-correct.2, cos-valid-default.2): simple, simple content, or mixed
+   content that can be empty. Whether the value is valid for that type is not checked here. */
+static int xsd_check_value_constraints(th_schema *schema) {
+    unsigned char *memo = NULL;
+    th_node **stack = NULL;
+    size_t *at = NULL;
+    for (Py_ssize_t index = 0; index < schema->sqname_count; index++) {
+        const xnode *own = &schema->xnodes[index];
+        th_node *decl = schema->sqnames[index].node;
+        Py_ssize_t len = 0;
+        if (own->kind != XSD_ELEMENT) {
+            continue;
+        }
+        const int preset = xsd_attr(schema->tree, decl, "default", &len) != NULL;
+        const int fixed = xsd_attr(schema->tree, decl, "fixed", &len) != NULL;
+        if (preset && fixed) {
+            PyErr_SetString(PyExc_ValueError, "an element declaration cannot have both a default and a fixed value");
+            return -1;
+        }
+        const xtype *def = &schema->types[own->type];
+        if (!(preset || fixed) || !def->complex || def->node == NULL ||
+            xsd_child(schema, def->node, XSD_SIMPLE_CONTENT) != NULL || xsd_extends_any_type(schema, def->node)) {
+            continue;
+        }
+        const char *problem = NULL;
+        if (!xsd_is_mixed(schema, def->node)) {
+            problem = "its type's content is neither simple nor mixed";
+        } else {
+            if (memo == NULL) {
+                const size_t count = (size_t)schema->sqname_count + 1;
+                memo = arena_alloc(&schema->mem, count);
+                stack = arena_alloc(&schema->mem, count * sizeof(th_node *));
+                at = arena_alloc(&schema->mem, count * sizeof(size_t));
+                /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+                if (memo == NULL || stack == NULL || at == NULL) {
+                    /* GCOVR_EXCL_BR_STOP */
+                    PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
+                    return -1;        /* GCOVR_EXCL_LINE */
+                }
+                memset(memo, 0, count);
+            }
+            if (!xsd_type_emptiable(schema, memo, stack, at, def->node)) {
+                problem = "its type's mixed content cannot be empty";
+            }
+        }
+        if (problem != NULL) {
+            char name[256];
+            Py_ssize_t name_len = 0;
+            const Py_UCS4 *local = xsd_attr(schema->tree, decl, "name", &name_len);
+            PyErr_Format(PyExc_ValueError, "element '%s' has a default or fixed value, but %s",
+                         name_utf8(local, name_len, name, sizeof(name)), problem);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 /* Matches the children against every particle of the content in order, each starting where the one before it
    stopped; whether all of them match. */
 static int xsd_match_models(th_schema *schema, th_tree *inst, th_node **models, Py_ssize_t nmodels, th_node **children,
@@ -7135,7 +7274,7 @@ static int xsd_compile(th_schema *schema) {
     if (xsd_build_types(schema) < 0) {
         return 0;
     }
-    if (xsd_check_consistent(schema) < 0) {
+    if (xsd_check_consistent(schema) < 0 || xsd_check_value_constraints(schema) < 0) {
         return 0;
     }
     if (xsd_check_unique_particles(schema) < 0) {

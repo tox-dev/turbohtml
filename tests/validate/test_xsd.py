@@ -11986,3 +11986,70 @@ def test_fixed_value_of_mixed_content(declaration: str, document: str, messages:
     # Structures 3.3.4 clause 5.2.2: mixed content under a fixed value holds no element and, unless empty, that value
     result = check(f"<xs:schema {_XS}>{declaration}</xs:schema>", document)
     assert [error.message for error in result.errors] == messages
+
+
+@pytest.mark.parametrize(
+    ("declarations", "message"),
+    [
+        pytest.param(
+            '<xs:element name="r" type="xs:short" default="1" fixed="1"/>',
+            "an element declaration cannot have both a default and a fixed value",
+            id="default-and-fixed",
+        ),
+        pytest.param(
+            '<xs:element name="r" default="a"><xs:complexType><xs:sequence><xs:element name="c" minOccurs="0"/>'
+            "</xs:sequence></xs:complexType></xs:element>",
+            "element 'r' has a default or fixed value, but its type's content is neither simple nor mixed",
+            id="element-only",
+        ),
+        pytest.param(
+            '<xs:element name="r" fixed="a"><xs:complexType/></xs:element>',
+            "element 'r' has a default or fixed value, but its type's content is neither simple nor mixed",
+            id="empty",
+        ),
+        pytest.param(
+            '<xs:element name="r" default="a"><xs:complexType mixed="true"><xs:sequence><xs:element name="c"/>'
+            "</xs:sequence></xs:complexType></xs:element>",
+            "element 'r' has a default or fixed value, but its type's mixed content cannot be empty",
+            id="mixed-required-child",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="c"/></xs:sequence></xs:group>'
+            '<xs:element name="r" default="a"><xs:complexType mixed="true"><xs:choice><xs:group ref="g"/>'
+            '<xs:group ref="g"/></xs:choice></xs:complexType></xs:element>',
+            "element 'r' has a default or fixed value, but its type's mixed content cannot be empty",
+            id="mixed-group-required-child",
+        ),
+        pytest.param(
+            '<xs:complexType name="b" mixed="true"><xs:all><xs:element name="c"/></xs:all></xs:complexType>'
+            '<xs:element name="r" default="a"><xs:complexType mixed="true"><xs:complexContent mixed="true">'
+            '<xs:extension base="b"/></xs:complexContent></xs:complexType></xs:element>',
+            "element 'r' has a default or fixed value, but its type's mixed content cannot be empty",
+            id="mixed-base-required-child",
+        ),
+    ],
+)
+def test_value_constraint_needs_content_to_hold_it(declarations: str, message: str) -> None:
+    # Structures 3.3.3 src-element.1 and 3.3.6 e-props-correct.2 with cos-valid-default.2
+    with pytest.raises(ValueError, match=re.escape(message)):
+        XMLSchema(f"<xs:schema {_XS}>{declarations}</xs:schema>")
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param('<xs:sequence><xs:element name="c" minOccurs="0"/></xs:sequence>', id="optional-child"),
+        pytest.param('<xs:choice><xs:element name="c"/><xs:sequence/></xs:choice>', id="choice-with-empty-branch"),
+        pytest.param('<xs:choice><xs:element name="c"/><xs:group ref="g"/></xs:choice>', id="emptiable-group"),
+        pytest.param('<xs:sequence minOccurs="0"><xs:element name="c"/></xs:sequence>', id="optional-sequence"),
+        pytest.param('<xs:all><xs:element name="c" minOccurs="0"/></xs:all>', id="all"),
+        pytest.param("", id="no-particle"),
+    ],
+)
+def test_value_constraint_on_emptiable_mixed_content(content: str) -> None:
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:group name="g"><xs:sequence><xs:element name="d" minOccurs="0"/></xs:sequence>'
+        f'</xs:group><xs:element name="r" default="a"><xs:complexType mixed="true">{content}</xs:complexType>'
+        "</xs:element></xs:schema>"
+    )
+    assert schema.validate(parse_xml("<r/>")).valid
