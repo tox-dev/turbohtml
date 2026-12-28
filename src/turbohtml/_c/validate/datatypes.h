@@ -1319,7 +1319,36 @@ typedef struct facetset {
     Py_ssize_t enum_count, enum_cap;
     strspan *patterns;
     Py_ssize_t pattern_count, pattern_cap;
+    unsigned fixed; /* the FACET_FIX_ bits of the facets whose fixed attribute is true */
 } facetset;
+
+/* One bit per facet that takes a fixed attribute, in the order facet_fix_bit names them. */
+enum {
+    FACET_FIX_LENGTH = 1 << 0,
+    FACET_FIX_MIN_LENGTH = 1 << 1,
+    FACET_FIX_MAX_LENGTH = 1 << 2,
+    FACET_FIX_WHITE_SPACE = 1 << 3,
+    FACET_FIX_MIN_INCLUSIVE = 1 << 4,
+    FACET_FIX_MAX_INCLUSIVE = 1 << 5,
+    FACET_FIX_MIN_EXCLUSIVE = 1 << 6,
+    FACET_FIX_MAX_EXCLUSIVE = 1 << 7,
+    FACET_FIX_TOTAL_DIGITS = 1 << 8,
+    FACET_FIX_FRACTION_DIGITS = 1 << 9,
+};
+
+static const char *const FACET_FIX_NAMES[] = {"length",       "minLength",     "maxLength",    "whiteSpace",
+                                              "minInclusive", "maxInclusive",  "minExclusive", "maxExclusive",
+                                              "totalDigits",  "fractionDigits"};
+
+/* The FACET_FIX_ bit of a facet's local name, 0 for one without a fixed attribute. */
+static unsigned facet_fix_bit(const Py_UCS4 *name, Py_ssize_t len) {
+    for (size_t index = 0; index < sizeof(FACET_FIX_NAMES) / sizeof(FACET_FIX_NAMES[0]); index++) {
+        if (u_eq_ascii(name, len, FACET_FIX_NAMES[index])) {
+            return 1U << index;
+        }
+    }
+    return 0;
+}
 
 static void facetset_init(facetset *facets, int base_id) {
     memset(facets, 0, sizeof(*facets));
@@ -1483,9 +1512,25 @@ static int facet_add(th_schema *schema, facetset *facets, const Py_UCS4 *name, P
     return 0;
 }
 
-/* Fold the scalar facets and whiteSpace rule `own` states into `facets`, replacing what an earlier derivation stated.
-   `own->ws` is -1 when it states no whiteSpace. */
+/* The FACET_FIX_ bits of the scalar facets and whiteSpace rule a derivation states; `own->ws` is -1 when it states no
+   whiteSpace. */
+static unsigned facet_stated(const facetset *own) {
+    const int stated[] = {
+        own->has_length,        own->has_min_length,     own->has_max_length,    own->ws >= 0,
+        own->has_min_inclusive, own->has_max_inclusive,  own->has_min_exclusive, own->has_max_exclusive,
+        own->has_total_digits,  own->has_fraction_digits};
+    unsigned bits = 0;
+    for (size_t index = 0; index < sizeof(stated) / sizeof(stated[0]); index++) {
+        bits |= stated[index] ? 1U << index : 0;
+    }
+    return bits;
+}
+
+/* Fold the scalar facets and whiteSpace rule `own` states into `facets`, replacing what an earlier derivation stated,
+   fixed attributes included. `own->ws` is -1 when it states no whiteSpace. */
 static int facet_inherit(arena *mem, facetset *facets, const facetset *own) {
+    const unsigned stated = facet_stated(own);
+    facets->fixed = (facets->fixed & ~stated) | (own->fixed & stated);
     if (own->ranges != NULL && facets->ranges == NULL) {
         facets->ranges = arena_alloc(mem, RANGE_COUNT * sizeof(facet_range));
         if (facets->ranges == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
@@ -1551,6 +1596,36 @@ static int facet_inherit(arena *mem, facetset *facets, const facetset *own) {
         facets->limits->fraction_digits = own->limits->fraction_digits;
     }
     return 0;
+}
+
+/* How the bound in `left_slot` of `left` stands to the bound in `right_slot` of `right`, both read for the built-in
+   type `id`: -1 below, 0 equal, 1 above, and 2 when the type's order does not place them, or either is no value of it.
+ */
+static int facet_bound_cmp(int id, const facetset *left, int left_slot, const facetset *right, int right_slot) {
+    if (dt_is_float(id)) {
+        const double left_bounds[] = {left->min_inclusive, left->max_inclusive, left->min_exclusive,
+                                      left->max_exclusive};
+        const double right_bounds[] = {right->min_inclusive, right->max_inclusive, right->min_exclusive,
+                                       right->max_exclusive};
+        /* a float or double bound is the double itself, so equal doubles are one value however large, INF included;
+           dt_cmp's cutoff is for the seconds of dates. A NaN stays unordered. */
+        const double from = left_bounds[left_slot], to = right_bounds[right_slot];
+        if (from == to) {
+            return 0;
+        }
+        return from < to ? -1 : (from > to ? 1 : 2);
+    }
+    const facet_range *from = &left->ranges[left_slot], *to = &right->ranges[right_slot];
+    if (!dt_is_ordered(id) || !from->valid || !to->valid) {
+        return 2;
+    }
+    if (dt_is_decimal_family(id)) {
+        return dt_decimal_compare(&from->digits, &to->digits);
+    }
+    const Py_UCS4 *text = from->text.ptr;
+    Py_ssize_t len = from->text.len;
+    dt_trim_bound(&text, &len);
+    return dt_order(id, text, len, to);
 }
 
 /* Whether a value of a dt_is_ordered type keeps one range facet: `side` is 1 for a lower bound and -1 for an upper
