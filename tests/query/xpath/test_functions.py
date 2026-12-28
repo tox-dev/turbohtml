@@ -451,11 +451,13 @@ def test_non_nodeset_raises_type_error(doc: turbohtml.Node, expr: str, message: 
 
 
 def test_namespace_axis(doc: turbohtml.Node) -> None:
-    # every element exposes the implicit xml namespace node; it marshals to its URI
+    # every element exposes the implicit xml namespace node and a default one for its own namespace; each marshals to
+    # its URI
     uri = "http://www.w3.org/XML/1998/namespace"
-    assert doc.xpath("//p/namespace::*") == [uri, uri, uri]  # three <p> elements
+    xhtml = "http://www.w3.org/1999/xhtml"
+    assert doc.xpath("//p/namespace::*") == [uri, xhtml] * 3  # three <p> elements
     assert doc.xpath("//p/namespace::xml") == [uri, uri, uri]
-    assert doc.xpath("//p/namespace::node()") == [uri, uri, uri]
+    assert doc.xpath("//p/namespace::node()") == [uri, xhtml] * 3
     assert doc.xpath("//p/namespace::other") == []  # wrong length
     assert doc.xpath("//p/namespace::aml") == []  # wrong first character
     assert doc.xpath("//p/namespace::xyz") == []  # wrong second character
@@ -463,8 +465,8 @@ def test_namespace_axis(doc: turbohtml.Node) -> None:
     assert doc.xpath("//p/namespace::text()") == []
     assert doc.xpath("name(//p/namespace::*)") == "xml"
     assert doc.xpath("//p/namespace::*/a") == []  # a namespace node has no axes
-    # an attribute and the namespace node of the same element sort node-then-namespace
-    assert doc.xpath("count(//p/@class | //p/namespace::*)") == pytest.approx(4.0)
+    # an attribute and the namespace nodes of the same element sort node-then-namespace
+    assert doc.xpath("count(//p/@class | //p/namespace::*)") == pytest.approx(7.0)
 
 
 @pytest.mark.parametrize(

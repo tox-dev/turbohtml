@@ -78,9 +78,11 @@ run the rest as a query over the source document:
 *****************
 
 The stylesheet's ``xsl:output method`` picks the serialization: ``xml`` (the default, with a leading declaration unless
-``omit-xml-declaration="yes"``), ``html`` (void elements stay open), or ``text`` (character data only). A malformed
-stylesheet, a bad expression, or a reference to an undeclared key or template raises :exc:`ValueError`; an
-``xsl:message`` with ``terminate="yes"`` raises :exc:`RuntimeError`.
+``omit-xml-declaration="yes"``), ``html`` (void elements stay open), or ``text`` (character data only). Without a
+``method``, XSLT 1.0 section 16 picks ``html`` only when the document element is ``html`` in no namespace. An ``html``
+element copied from an HTML parse is in the XHTML namespace, so that result is written as XML; declare ``<xsl:output
+method="html"/>`` to write it as HTML. A malformed stylesheet, a bad expression, or a reference to an undeclared key or
+template raises :exc:`ValueError`; an ``xsl:message`` with ``terminate="yes"`` raises :exc:`RuntimeError`.
 
 Template calls, nested instructions, ``use-attribute-sets`` chains, ``xsl:key`` declarations whose ``use`` expressions
 call ``key()`` on further keys, and the built-in template rules' descent into a deeply nested source document share a
@@ -117,9 +119,10 @@ Unprefixed patterns match them as before. The ``elements`` of ``xsl:strip-space`
 NameTests matched the same way, by expanded name, so ``h:div`` names HTML ``div`` elements and, on a
 :func:`~turbohtml.parse_xml` source, ``b:p`` names ``<a:p>`` when both prefixes bind one URI, while an unprefixed ``p``
 names no element in a default namespace. A prefix the stylesheet does not declare raises :exc:`ValueError`, as it does
-in a pattern. Output is unchanged: ``xsl:copy`` and ``xsl:copy-of`` write a copied HTML element without a namespace
-declaration. An ``xsl:element`` given ``namespace="{namespace-uri()}"`` puts the new element in the XHTML namespace and
-declares it.
+in a pattern. ``xsl:copy`` and ``xsl:copy-of`` keep a copied element's expanded name, as XSLT 1.0 sections 7.5 and 11.3
+require, so ``xml`` output declares the XHTML namespace on a copied HTML element, and an XML reader of the output finds
+it there. The ``html`` method writes HTML elements in no namespace, as it did before. An ``xsl:element`` given
+``namespace="{namespace-uri()}"`` puts the new element in the XHTML namespace and declares it.
 
 An ``xsl:element`` puts the element in the namespace its ``namespace`` attribute gives and declares that namespace in
 the output; the prefix of its name is only a hint. Without a ``namespace`` attribute, the element takes the namespace
@@ -153,12 +156,17 @@ element copy its namespace nodes along with it:
 Copy namespace nodes before any attribute or child of the element. XSLT 1.0 erratum E25 makes these cases errors, and
 each raises :exc:`ValueError`: a namespace node added after attributes or children, one whose prefix the element already
 binds to another URI, and a default namespace node on an element in no namespace, such as ``f`` above when the source
-declares a default namespace.
+declares a default namespace. Every element of an HTML source has a default namespace node, so on an HTML source
+``<item><xsl:copy-of select="namespace::*"/></item>``, or an ``xsl:element name="{local-name()}"`` holding the same
+copy, raises ``the default namespace node cannot be added to an element in no namespace``. Versions before this one
+wrote output there. Copy ``namespace::*[name()]`` to leave the default node out, or create the element in the source
+element's namespace with ``namespace="{namespace-uri()}"``.
 
 On an HTML source an ``xmlns`` attribute is an ordinary attribute, so ``@*`` selects it. It declares nothing, so the
 result element it is copied onto keeps its namespace. XML output cannot hold an attribute by that name without declaring
 a namespace, so the ``xml`` method leaves it out, and so does the default method when it writes XML. The ``html`` method
-writes it as it is, and it does not stop the default method from choosing ``html`` for an ``html`` document element.
+writes it as it is, and it does not stop the default method from choosing ``html`` for an ``html`` document element in
+no namespace.
 
 The ``html`` method names an attribute in XLink ``xlink:`` plus its local name, as HTML's serialization algorithm does,
 even where the result binds it with another prefix such as a generated ``ns_1``. Attribute text in no namespace copied

@@ -186,11 +186,12 @@ different string that is still inert. The guarantee is inertness, not byte-stabl
 
 An XHTML dialect (Reportlab's RML, an ePub content document, an XML feed body) rejects HTML's bare ``<br>``: every empty
 element has to self-close, and text has to follow the XML escaping rules. Set ``xml`` on the policy and the same walk
-serializes its result as XML instead of HTML -- ``<br>`` becomes ``<br/>``, foreign SVG and MathML subtrees carry their
-namespace declarations, and a kept comment or a stray control character is neutralized, so the output always reparses
-through :func:`turbohtml.parse_xml`. Serve that output with an XML media type, not ``text/html``: an HTML parser does
-not read it the way ``parse_xml`` does. That replaces the brittle ``.replace("<br>", "<br/>")`` pass a bleach-based
-cleaner needs.
+serializes its result as XML instead of HTML -- ``<br>`` becomes ``<br/>``, each written root declares the XHTML
+namespace and foreign SVG and MathML subtrees declare theirs, and a kept comment or a stray control character is
+neutralized, so the output always reparses through :func:`turbohtml.parse_xml`. An XHTML reader treats the kept elements
+as the HTML elements they are, so the allowlist governs them as it does HTML output: a ``<script>`` the policy drops is
+gone from both. Serve that output with an XML media type, not ``text/html``: an HTML parser does not read it the way
+``parse_xml`` does. That replaces the brittle ``.replace("<br>", "<br/>")`` pass a bleach-based cleaner needs.
 
 .. testcode::
 
@@ -201,7 +202,7 @@ cleaner needs.
 
 .. testoutput::
 
-    <p>line one<br/>line two <b>bold</b></p>
+    <p xmlns="http://www.w3.org/1999/xhtml">line one<br/>line two <b>bold</b></p>
 
 *****************************
  See what the policy dropped

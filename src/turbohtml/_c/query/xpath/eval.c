@@ -1130,6 +1130,9 @@ static int ns_scope(struct xp_ns_index *index, struct th_node *element) {
 }
 
 Py_ssize_t xp_namespace_count(struct th_tree *tree, struct th_node *element) {
+    if (!tree->xml) {
+        return 2;
+    }
     if (!th_tree_has_xml_ns(tree)) {
         return 1;
     }
@@ -1148,6 +1151,16 @@ int xp_namespace_parts(struct th_tree *tree, xp_item item, const char **prefix, 
         *prefix_len = sizeof(XP_XML_NS_PREFIX) - 1;
         *uri = XP_XML_NS_URI;
         *uri_len = sizeof(XP_XML_NS_URI) - 1;
+        return 1;
+    }
+    if (!tree->xml) {
+        /* an HTML tree gives an element no other namespace node than the default one */
+        *prefix = "";
+        *prefix_len = 0;
+        *uri = item.node->ns == TH_NS_SVG      ? XP_SVG_NS_URI
+               : item.node->ns == TH_NS_MATHML ? XP_MATHML_NS_URI
+                                               : XP_XHTML_NS_URI;
+        *uri_len = (Py_ssize_t)strlen(*uri);
         return 1;
     }
     Py_ssize_t count = xp_namespace_count(tree, item.node);

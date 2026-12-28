@@ -91,7 +91,9 @@ it. A filter that compares ``namespace-uri()`` with the empty string, such as ``
 local name in any namespace, so ``a`` or ``title`` also selects an SVG element of that name. The HTML standard's XPath
 rule is narrower: there an unprefixed test matches only elements in the XHTML namespace. XSLT match patterns and
 expressions resolve the stylesheet's prefixes the same way on an HTML source. A :func:`~turbohtml.parse_xml` tree keeps
-its own declarations, so there the XHTML prefix matches only elements a declaration puts in that namespace.
+its own declarations, so there the XHTML prefix matches only elements a declaration puts in that namespace. The
+namespace axis agrees: each element of an HTML parse has a default namespace node for its own namespace beside the
+implicit ``xml`` one.
 
 The core API keeps one name per concept and returns plain lists. jQuery-style chaining lives in an optional Python-side
 wrapper, :class:`turbohtml.query.Query`, whose traversal and mutation methods each return a wrapper.

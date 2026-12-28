@@ -139,6 +139,7 @@ def test_nested_escapes_move_text_once(work_steps: WorkSteps) -> None:
 
 
 _XLINK: Final[str] = "http://www.w3.org/1999/xlink"
+_XHTML: Final[str] = ' xmlns="http://www.w3.org/1999/xhtml"'
 
 
 @pytest.mark.parametrize(
@@ -5638,7 +5639,9 @@ def test_xml_policy_allows_html_serialization_of_a_returned_node(clean: Callable
 
 def test_xml_output_keeps_a_nesting_only_html_reparsing_changes() -> None:
     # XML output round-trips through parse_xml, which has no heading rule, so the hoisted heading stays nested
-    assert sanitize("<h1><b><h2>x", Policy(tags=frozenset({"h1", "h2"}), xml=True)) == "<h1>&lt;b&gt;<h2>x</h2></h1>"
+    assert sanitize("<h1><b><h2>x", Policy(tags=frozenset({"h1", "h2"}), xml=True)) == (
+        '<h1 xmlns="http://www.w3.org/1999/xhtml">&lt;b&gt;<h2>x</h2></h1>'
+    )
 
 
 _IMPLIED_END_CASES: Final[list[pytest.ParameterSet]] = [
@@ -6133,10 +6136,18 @@ _XML: Final[Policy] = Policy(
 @pytest.mark.parametrize(
     ("html", "expected"),
     [
-        pytest.param("<p>a<br>b</p>", "<p>a<br/>b</p>", id="void-self-closes"),
-        pytest.param("<img src=a>", '<img src="a"/>', id="void-with-attr"),
-        pytest.param("<strong>x & y < z</strong>", "<strong>x &amp; y &lt; z</strong>", id="text-escaped"),
-        pytest.param('<a href="?a=1&b=2">l</a>', '<a href="?a=1&amp;b=2">l</a>', id="attr-escaped"),
+        pytest.param("<p>a<br>b</p>", '<p xmlns="http://www.w3.org/1999/xhtml">a<br/>b</p>', id="void-self-closes"),
+        pytest.param("<img src=a>", '<img xmlns="http://www.w3.org/1999/xhtml" src="a"/>', id="void-with-attr"),
+        pytest.param(
+            "<strong>x & y < z</strong>",
+            '<strong xmlns="http://www.w3.org/1999/xhtml">x &amp; y &lt; z</strong>',
+            id="text-escaped",
+        ),
+        pytest.param(
+            '<a href="?a=1&b=2">l</a>',
+            '<a xmlns="http://www.w3.org/1999/xhtml" href="?a=1&amp;b=2">l</a>',
+            id="attr-escaped",
+        ),
         pytest.param("<svg><rect></svg>", '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>', id="svg-namespace"),
         pytest.param(
             "<math><mi>x</mi></math>",
@@ -6158,7 +6169,7 @@ def _well_formed(fragment: str) -> None:
 
 def test_control_characters_are_dropped_from_xml() -> None:
     out = sanitize("<p>bad\x0cchar\x01here</p>", _XML)
-    assert out == "<p>badcharhere</p>"
+    assert out == '<p xmlns="http://www.w3.org/1999/xhtml">badcharhere</p>'
     _well_formed(out)
 
 
@@ -6184,58 +6195,60 @@ _EITHER_FORM: Final[Policy] = Policy(
         pytest.param(
             '<p style=\'font-family:"q\\\x1f\\";width:1px;margin:0;"\'>x</p>',
             '<p style="font-family:&quot;q\\\\&quot;; width:1px">x</p>',
-            '<p style="font-family:&quot;q\\\\&quot;; width:1px">x</p>',
+            f'<p{_XHTML} style="font-family:&quot;q\\\\&quot;; width:1px">x</p>',
             id="css-string-closed-by-drop",
         ),
         pytest.param(
             '<p style="color:red;background-image:u\x02rl(javascript:void(0))">x</p>',
             '<p style="color:red">x</p>',
-            '<p style="color:red">x</p>',
+            f'<p{_XHTML} style="color:red">x</p>',
             id="css-url-joined",
         ),
         pytest.param(
             f'<p style=\'font-family:"q\\\x1f\\";{"color:red;" * 6}x:1;"\'>x</p>',
             f'<p style="font-family:&quot;q\\\\&quot;{"; color:red" * 6}">x</p>',
-            f'<p style="font-family:&quot;q\\\\&quot;{"; color:red" * 6}">x</p>',
+            f'<p{_XHTML} style="font-family:&quot;q\\\\&quot;{"; color:red" * 6}">x</p>',
             id="css-rescrub-same-length",
         ),
-        pytest.param('<p style="width:expre\ufffession(1)">x</p>', "<p>x</p>", "<p>x</p>", id="css-expression-joined"),
+        pytest.param(
+            '<p style="width:expre\ufffession(1)">x</p>', "<p>x</p>", f"<p{_XHTML}>x</p>", id="css-expression-joined"
+        ),
         pytest.param(
             "<style>i{background-image:u\x1erl(javascript:void(0));color:blue}</style>",
             "<style>i{color:blue;}</style>",
-            "<style>i{color:blue;}</style>",
+            f"<style{_XHTML}>i{{color:blue;}}</style>",
             id="stylesheet-url-joined",
         ),
-        pytest.param("<p>${\x02x}</p>", "<p> </p>", "<p> </p>", id="template-text"),
-        pytest.param("<p>${x}a$\x02</p>", "<p> a$\x02</p>", "<p> a$</p>", id="template-opener-at-end"),
-        pytest.param("<p>&lt;\x02% x %\x02&gt;</p>", "<p> </p>", "<p> </p>", id="template-text-angle"),
+        pytest.param("<p>${\x02x}</p>", "<p> </p>", f"<p{_XHTML}> </p>", id="template-text"),
+        pytest.param("<p>${x}a$\x02</p>", "<p> a$\x02</p>", f"<p{_XHTML}> a$</p>", id="template-opener-at-end"),
+        pytest.param("<p>&lt;\x02% x %\x02&gt;</p>", "<p> </p>", f"<p{_XHTML}> </p>", id="template-text-angle"),
         pytest.param(
-            '<p title="{\x1f{ y }\x1f}">z</p>', '<p title=" ">z</p>', '<p title=" ">z</p>', id="template-attr"
+            '<p title="{\x1f{ y }\x1f}">z</p>', '<p title=" ">z</p>', f'<p{_XHTML} title=" ">z</p>', id="template-attr"
         ),
         pytest.param(
             '<meta http-equiv="Re\x1fFresh" content="1; URL=javascript:void(0)">',
             '<meta http-equiv="Re\x1fFresh">',
-            '<meta http-equiv="ReFresh"/>',
+            f'<meta{_XHTML} http-equiv="ReFresh"/>',
             id="refresh-joined",
         ),
         pytest.param(
             '<meta http-equiv="refreshed" content="1; URL=/next">',
             '<meta http-equiv="refreshed" content="1; URL=/next">',
-            '<meta http-equiv="refreshed" content="1; URL=/next"/>',
+            f'<meta{_XHTML} http-equiv="refreshed" content="1; URL=/next"/>',
             id="not-refresh",
         ),
-        pytest.param('<a href="https:/\uffff/[x">y</a>', "<a>y</a>", "<a>y</a>", id="href-authority-joined"),
-        pytest.param('<img srcset="https:/\uffff/[x 1x">', "<img>", "<img/>", id="srcset-authority-joined"),
+        pytest.param('<a href="https:/\uffff/[x">y</a>', "<a>y</a>", f"<a{_XHTML}>y</a>", id="href-authority-joined"),
+        pytest.param('<img srcset="https:/\uffff/[x 1x">', "<img>", f"<img{_XHTML}/>", id="srcset-authority-joined"),
         pytest.param(
             '<video src="https://media.example/clip\x02.mp4" poster="/still.png"></video>',
             '<video src="https://media.example/clip\x02.mp4" poster="/still.png"></video>',
-            '<video src="https://media.example/clip.mp4" poster="/still.png"/>',
+            f'<video{_XHTML} src="https://media.example/clip.mp4" poster="/still.png"/>',
             id="media-host-kept",
         ),
         pytest.param(
             '<p style="color:gr\x02een" title="t\x02u">v\x02w</p>',
             '<p style="color:gr\x02een" title="t\x02u">v\x02w</p>',
-            '<p style="color:green" title="tu">vw</p>',
+            f'<p{_XHTML} style="color:green" title="tu">vw</p>',
             id="harmless-kept",
         ),
     ],
@@ -6310,7 +6323,7 @@ def test_attribute_predicate_raising_on_the_xml_form_propagates() -> None:
 
 def test_kept_comment_is_neutralized_for_xml() -> None:
     out = sanitize("<p>a</p><!-- c--d- -->", Policy(tags=frozenset({"p"}), strip_comments=False, xml=True))
-    assert out == "<p>a</p><!-- c- -d- -->"
+    assert out == '<p xmlns="http://www.w3.org/1999/xhtml">a</p><!-- c- -d- -->'
     _well_formed(out)
 
 
@@ -6335,15 +6348,15 @@ def test_disallowed_tag_escaped_stays_well_formed() -> None:
 
 def test_report_reports_drops_and_emits_xml() -> None:
     out, removed = sanitize_report("<p>keep<br><span>drop</span></p>", _XML)
-    assert out == "<p>keep<br/>&lt;span&gt;drop&lt;/span&gt;</p>"
+    assert out == '<p xmlns="http://www.w3.org/1999/xhtml">keep<br/>&lt;span&gt;drop&lt;/span&gt;</p>'
     assert [item.tag for item in removed] == ["span"]
     _well_formed(out)
 
 
 def test_sanitizer_instance_reuses_xml_policy() -> None:
     cleaner = Sanitizer(_XML)
-    assert cleaner.sanitize("<br>") == "<br/>"
-    assert cleaner.sanitize("<img src=x>") == '<img src="x"/>'
+    assert cleaner.sanitize("<br>") == '<br xmlns="http://www.w3.org/1999/xhtml"/>'
+    assert cleaner.sanitize("<img src=x>") == f'<img{_XHTML} src="x"/>'
 
 
 _XML_ORACLE_POLICY: Final[Policy] = Policy(
