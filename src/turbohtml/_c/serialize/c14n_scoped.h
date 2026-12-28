@@ -347,7 +347,7 @@ static int c14n_ns_xlink_above(c14n_ns *scope, th_node *apex) {
         if (ancestor->type != TH_NODE_ELEMENT) {
             continue;
         }
-        int name_class = ser_xml_element_name_class(ancestor);
+        int name_class = ser_xml_element_name_class(scope->tree, ancestor);
         if (name_class != TH_XML_NAME_INVALID && c14n_has_xlink(scope->tree, ancestor, 0)) {
             if (name_class == TH_XML_NAME_BARE) {
                 found = 1;
@@ -573,7 +573,7 @@ static th_node *c14n_scoped_step(sbuf *out, th_tree *tree, th_node *node, const 
     switch ((enum th_node_type)node->type) { /* GCOVR_EXCL_BR_LINE: node types are exhaustive */
     case TH_NODE_ELEMENT: {
         const c14n_left_out *left_out = c14n_left_out_of(left_outs, node->parent);
-        int name_class = ser_xml_element_name_class(node);
+        int name_class = ser_xml_element_name_class(tree, node);
         int left_out_name =
             name_class == TH_XML_NAME_PREFIXED ? c14n_ns_tag_unbound(scope, node) : name_class == TH_XML_NAME_INVALID;
         if (left_out_name < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */

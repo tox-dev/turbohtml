@@ -169,8 +169,13 @@ def test_concurrent_find_by_text_and_extract_is_memory_safe() -> None:
 
 def test_concurrent_canonicalize_siblings_inherit_xlink() -> None:
     group = "<xlink:group><g>left</g><g>right</g></xlink:group>"
-    # Each pair shares an ancestor whose XML name has yet to be checked.
-    siblings = turbohtml.parse(f"<svg>{group * 32}</svg>").select("g")
+    # Each pair shares an ancestor whose XML name has yet to be checked. Only an XML tree puts xlink:group in XLink.
+    holder = turbohtml.parse_xml("<w/>").root
+    svg = turbohtml.parse(f"<svg>{group * 32}</svg>").select_one("svg")
+    assert holder is not None
+    assert svg is not None
+    holder.append(svg)
+    siblings = holder.select("g")
     start = threading.Barrier(2)
 
     def reader(nodes: list[turbohtml.Element], text: bytes) -> None:
