@@ -156,7 +156,11 @@ element copy its namespace nodes along with it:
 Copy namespace nodes before any attribute or child of the element. XSLT 1.0 erratum E25 makes these cases errors, and
 each raises :exc:`ValueError`: a namespace node added after attributes or children, one whose prefix the element already
 binds to another URI, and a default namespace node on an element in no namespace, such as ``f`` above when the source
-declares a default namespace.
+declares a default namespace. Every element of an HTML source has a default namespace node, so on an HTML source
+``<item><xsl:copy-of select="namespace::*"/></item>``, or an ``xsl:element name="{local-name()}"`` holding the same
+copy, raises ``the default namespace node cannot be added to an element in no namespace``. Versions before this one
+wrote output there. Copy ``namespace::*[name()]`` to leave the default node out, or create the element in the source
+element's namespace with ``namespace="{namespace-uri()}"``.
 
 On an HTML source an ``xmlns`` attribute is an ordinary attribute, so ``@*`` selects it. It declares nothing, so the
 result element it is copied onto keeps its namespace. XML output cannot hold an attribute by that name without declaring
