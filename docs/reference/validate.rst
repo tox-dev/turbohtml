@@ -46,15 +46,23 @@ leaves out takes its value from 1972-12-31, and a missing day takes the last day
 XSD 1.1, where 0000 is 1 BCE and -0001 is 2 BCE. That order is partial: a value with a timezone and one without are
 ordered only when they lie more than fourteen hours apart, and two durations only when they compare the same way from
 each of the specification's four reference dates, so ``P1M`` is neither below nor above ``P30D``. A value the order does
-not place against a bound fails the facet, and so does every value when the bound is not itself a value of the type. XSD
-1.0 part 2 makes ``NaN`` equal to itself and unordered with every other ``xs:float`` or ``xs:double`` value, so an
-inclusive ``NaN`` bound admits only ``NaN``, and an exclusive ``NaN`` bound admits no value.
+not place against a bound fails the facet. XSD 1.0 part 2 makes ``NaN`` equal to itself and unordered with every other
+``xs:float`` or ``xs:double`` value, so an inclusive ``NaN`` bound admits only ``NaN``, and an exclusive ``NaN`` bound
+admits no value.
 
 A simple-type restriction may only narrow its base. Compilation raises :class:`ValueError` for a ``whiteSpace``, length,
 bound or digit facet that widens what the base allows, including the bounds of the built-in integer types, so
-``xs:byte`` with ``maxInclusive="1000"`` fails, and for a facet the base marks ``fixed`` that the restriction changes.
-Two checks are not made: an ``enumeration`` value need not be among the base's ``enumeration`` values, and a bound need
-not be a value of the base type. A bound the base's order cannot place against the base's bound is not compared.
+``xs:byte`` with ``maxInclusive="1000"`` fails, and for a facet the base marks ``fixed`` that the restriction changes. A
+facet must apply to the base: ``length`` on ``xs:int``, a bound on a list, or ``whiteSpace`` on a union fails. A bound
+must be a value of the built-in type the restriction derives from, so ``maxInclusive="x"`` on ``xs:int`` fails; the
+base's own facets do not limit it, as a restriction may restate the base's ``maxExclusive``. An ``enumeration`` value
+must be a value of the base, its facets included, so a value outside the base's own ``enumeration`` fails. Values match
+an ``enumeration`` by value, not as written: ``01`` and ``+1`` equal ``1`` for ``xs:int``, ``1.0`` equals ``1`` for
+``xs:decimal``, ``2000-01-01+00:00`` equals ``2000-01-01Z``, and ``PT24H`` equals ``P1D``. A string, ``xs:anyURI``,
+``xs:QName`` or ``xs:NOTATION`` value matches as written after its whitespace rule: a QName's prefix is not resolved, so
+``q:a`` does not match ``p:a`` even when both prefixes name one namespace. A date or time whose year lies beyond about
+285 million either way, and a duration of more than 2^53 seconds or months, also match only as written. A bound the
+base's order cannot place against the base's bound, such as ``NaN``, is not compared.
 
 An ``xs:any`` particle matches one child element for each occurrence its ``minOccurs`` and ``maxOccurs`` allow, when the
 ``namespace`` attribute admits the element's namespace. ``processContents="strict"``, the default, requires a global
@@ -72,13 +80,16 @@ on a ``nillable`` declaration. A nil element has no element or character childre
 value; its attributes are still checked, and it takes no ``default``. An element with no character or element children
 is validated against its declaration's ``fixed`` or ``default`` value, read by the type it has, ``xsi:type`` included.
 Mixed content under a ``fixed`` value holds no child element and, unless empty, exactly that text. A declaration cannot
-have both, and with either its type must be simple, have simple content, or have mixed content that can be empty; the
-value itself is checked only when an element takes it. ``xsi:schemaLocation`` and ``xsi:noNamespaceSchemaLocation`` are
-ignored: the validator never loads another schema. An element declared ``abstract`` is invalid wherever it appears, and
-so is an element whose type is an abstract complex type, unless ``xsi:type`` names a concrete type derived from it. A
-global element stands in for every head its ``substitutionGroup`` chain reaches, unless the head's ``block`` excludes
-substitution or a method its type derives by; a member without a type of its own takes its head's. A complex type whose
-content is empty and not mixed accepts no character data, whitespace included.
+have both, and with either its type must be simple, have simple content, or have mixed content that can be empty. A
+``default`` or ``fixed`` value on an element or attribute must be valid for its type, a QName resolved in the
+declaration's namespace scope, and ``xs:ID`` or a type derived from it takes neither. An element reference takes
+neither, an attribute cannot have both, and an attribute takes a ``default`` only with ``use="optional"``.
+``xsi:schemaLocation`` and ``xsi:noNamespaceSchemaLocation`` are ignored: the validator never loads another schema. An
+element declared ``abstract`` is invalid wherever it appears, and so is an element whose type is an abstract complex
+type, unless ``xsi:type`` names a concrete type derived from it. A global element stands in for every head its
+``substitutionGroup`` chain reaches, unless the head's ``block`` excludes substitution or a method its type derives by;
+a member without a type of its own takes its head's. A complex type whose content is empty and not mixed accepts no
+character data, whitespace included.
 
 Compiling a RELAX NG schema raises :class:`ValueError` for a grammar the RELAX NG specification forbids: a ``<ref>``
 with no ``name`` attribute (section 4.10), a reference cycle whose expansion never passes through an ``element``

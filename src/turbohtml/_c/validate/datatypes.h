@@ -416,6 +416,8 @@ static int lex_timezone(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t len) {
     return fixed_digits(value, at + 4, 2, 0, 59) >= 0;
 }
 
+/* hh:mm:ss with an optional fraction. Hour 24 is the end of the day, allowed only as 24:00:00 with a zero fraction
+   (Datatypes 3.2.7.1); it reads as 00:00:00 of the next day. */
 static int lex_time_of_day(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t len, Py_ssize_t *end) {
     if (len - at < 8) {
         return 0;
@@ -423,10 +425,10 @@ static int lex_time_of_day(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t len, 
     if (value[at + 2] != ':' || value[at + 5] != ':') {
         return 0;
     }
-    if (fixed_digits(value, at, 2, 0, 23) < 0 || fixed_digits(value, at + 3, 2, 0, 59) < 0) {
-        return 0;
-    }
-    if (fixed_digits(value, at + 6, 2, 0, 59) < 0) {
+    const int hour = fixed_digits(value, at, 2, 0, 24);
+    const int minute = fixed_digits(value, at + 3, 2, 0, 59);
+    const int second = fixed_digits(value, at + 6, 2, 0, 59);
+    if (hour < 0 || minute < 0 || second < 0 || (hour == 24 && minute + second > 0)) {
         return 0;
     }
     Py_ssize_t index = at + 8;
@@ -434,6 +436,9 @@ static int lex_time_of_day(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t len, 
         index++;
         Py_ssize_t frac = 0;
         while (index < len && is_digit(value[index])) {
+            if (hour == 24 && value[index] != '0') {
+                return 0;
+            }
             index++;
             frac++;
         }
@@ -875,13 +880,17 @@ static int dt_is_decimal_family(int id) {
 }
 
 /* `ascii` has room for len + 1 characters. */
-static double dt_ascii_double(char *ascii, const Py_UCS4 *value, Py_ssize_t len) {
+static const char *dt_ascii_fill(char *ascii, const Py_UCS4 *value, Py_ssize_t len) {
     for (Py_ssize_t index = 0; index < len; index++) {
         /* only ever called on a numeric value that already passed its ASCII lexical check */
         ascii[index] = value[index] < 0x80 ? (char)value[index] : '?'; /* GCOVR_EXCL_BR_LINE */
     }
     ascii[len] = 0;
-    return strtod(ascii, NULL);
+    return ascii;
+}
+
+static double dt_ascii_double(char *ascii, const Py_UCS4 *value, Py_ssize_t len) {
+    return strtod(dt_ascii_fill(ascii, value, len), NULL);
 }
 
 /* Converts the whole value. The lexical checks put no bound on a number's length, so leading zeros or a long fraction
@@ -902,21 +911,25 @@ static double dt_to_double(arena *mem, const Py_UCS4 *value, Py_ssize_t len) {
 /* The same for a value under validation. A long one is copied into the one buffer a validate() call keeps for this,
    as dt_normalize_ws does: a RELAX NG text is converted once for every range-bounded <data> alternative it meets, and
    the arena would otherwise keep a copy of it for each. */
-static double dt_value_double(th_schema *schema, const Py_UCS4 *value, Py_ssize_t len) {
-    char buffer[64];
-    if (len < (Py_ssize_t)sizeof(buffer)) {
-        return dt_ascii_double(buffer, value, len);
+static const char *dt_value_ascii(th_schema *schema, char buffer[64], const Py_UCS4 *value, Py_ssize_t len) {
+    if (len < 64) {
+        return dt_ascii_fill(buffer, value, len);
     }
     if (len >= schema->number_cap) {
         const Py_ssize_t cap = len >= schema->number_cap * 2 ? len + 1 : schema->number_cap * 2;
         char *grown = arena_alloc(&schema->mem, (size_t)cap);
         if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-            return 0.0;      /* GCOVR_EXCL_LINE: no_memory makes the validate entry raise MemoryError */
+            return "0";      /* GCOVR_EXCL_LINE: no_memory makes the validate entry raise MemoryError */
         }
         schema->number_buffer = grown;
         schema->number_cap = cap;
     }
-    return dt_ascii_double(schema->number_buffer, value, len);
+    return dt_ascii_fill(schema->number_buffer, value, len);
+}
+
+static double dt_value_double(th_schema *schema, const Py_UCS4 *value, Py_ssize_t len) {
+    char buffer[64];
+    return strtod(dt_value_ascii(schema, buffer, value, len), NULL);
 }
 
 static int dt_is_partial(int id) {
@@ -1115,7 +1128,9 @@ static dt_moment dt_moment_of(int id, const Py_UCS4 *value, Py_ssize_t len) {
         at += id == DT_DATE ? 6 : 7; /* a dateTime goes on past its T */
     }
     if (id != DT_DATE) {
-        moment.seconds += fixed_digits(value, at, 2, 0, 23) * 3600 + fixed_digits(value, at + 3, 2, 0, 59) * 60 +
+        /* 24:00:00 is the next day's midnight on a dateTime, and midnight itself on a time, which has no day */
+        const int hour = fixed_digits(value, at, 2, 0, 24);
+        moment.seconds += (id == DT_TIME ? hour % 24 : hour) * 3600 + fixed_digits(value, at + 3, 2, 0, 59) * 60 +
                           fixed_digits(value, at + 6, 2, 0, 59);
         at += 8;
         if (at < len && value[at] == '.') {
@@ -1317,6 +1332,7 @@ typedef struct facetset {
     int has_total_digits, has_fraction_digits;
     strspan *enums;
     Py_ssize_t enum_count, enum_cap;
+    const struct facet_checked *checked; /* the enumerations' keys and texts, once the schema has checked them */
     strspan *patterns;
     Py_ssize_t pattern_count, pattern_cap;
     unsigned fixed; /* the FACET_FIX_ bits of the facets whose fixed attribute is true */
@@ -1599,8 +1615,8 @@ static int facet_inherit(arena *mem, facetset *facets, const facetset *own) {
 }
 
 /* How the bound in `left_slot` of `left` stands to the bound in `right_slot` of `right`, both read for the built-in
-   type `id`: -1 below, 0 equal, 1 above, and 2 when the type's order does not place them, or either is no value of it.
- */
+   type `id`: -1 below, 0 equal, 1 above, and 2 when the type's order does not place them, or either is no value of it,
+   as a bound of a type in annotation content may be. */
 static int facet_bound_cmp(int id, const facetset *left, int left_slot, const facetset *right, int right_slot) {
     if (dt_is_float(id)) {
         const double left_bounds[] = {left->min_inclusive, left->max_inclusive, left->min_exclusive,
@@ -1685,13 +1701,241 @@ static int facet_size_errors(const facetset *facets, const Py_UCS4 *value, Py_ss
 
 #include "validate/regex.h"
 
-/* The derivations of an XSD type's chain whose enumerations or patterns apply, for a kind stated on more than one of
-   them; a kind stated on one derivation is read through that facetset's own array. */
+/* Room for `count` more characters at the end of the key buffer, or NULL when memory runs out. A list or union adds its
+   items' keys to its own while it holds where that starts, so the buffer keeps what it holds as it grows. */
+static Py_UCS4 *dt_key_room(th_schema *schema, Py_ssize_t count) {
+    const Py_ssize_t need = schema->key_len + count;
+    if (need > schema->key_cap) {
+        const Py_ssize_t cap = need > schema->key_cap * 2 ? need : schema->key_cap * 2;
+        Py_UCS4 *grown = arena_alloc(&schema->mem, (size_t)cap * sizeof(Py_UCS4));
+        if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return NULL;     /* GCOVR_EXCL_LINE */
+        }
+        if (schema->key_len > 0) {
+            memcpy(grown, schema->key_buffer, (size_t)schema->key_len * sizeof(Py_UCS4));
+        }
+        schema->key_buffer = grown;
+        schema->key_cap = cap;
+    }
+    Py_UCS4 *at = schema->key_buffer + schema->key_len;
+    schema->key_len = need;
+    return at;
+}
+
+/* Writes a number's bits as four characters. XSD 1.0 part 2 (3.2.4, 3.2.5) has one zero and one NaN. */
+static Py_UCS4 *dt_key_number(Py_UCS4 *at, double number) {
+    uint64_t bits = UINT64_C(0x7ff8000000000000);
+    if (!isnan(number)) { /* GCOVR_EXCL_BR_LINE: dead type-dispatch arm of the isnan macro */
+        number = number == 0 ? 0.0 : number;
+        memcpy(&bits, &number, sizeof(bits));
+    }
+    for (int shift = 48; shift >= 0; shift -= 16) {
+        *at++ = (Py_UCS4)(bits >> shift & 0xffff);
+    }
+    return at;
+}
+
+static Py_UCS4 *dt_key_digits(Py_UCS4 *at, const Py_UCS4 *digits, Py_ssize_t len) {
+    if (len > 0) {
+        memcpy(at, digits, (size_t)len * sizeof(Py_UCS4));
+    }
+    return at + len;
+}
+
+/* An item's key length, as the two characters ahead of the item's key in its list's key: an item key may hold any
+   character, a base64Binary octet of 0 among them, so the length, not a terminator, tells where each item ends. */
+static void dt_key_item_length(Py_UCS4 *at, Py_ssize_t len) {
+    at[0] = (Py_UCS4)((uint64_t)len >> 32);
+    at[1] = (Py_UCS4)((uint64_t)len & 0xffffffffU);
+}
+
+/* Past 2^53 neighboring whole seconds share a double, so such a value keys as written and equals only itself. */
+static int dt_key_exact(double number) {
+    return fabs(number) < 0x1p53;
+}
+
+/* Adds to the key buffer the key of a value of the built-in `id` that has passed dt_check_lexical: two values key
+   alike exactly when they are equal (XSD 1.0 part 2, 4.3.5.4 and the value spaces of 3.2). The key opens with its
+   primitive, whose value spaces are disjoint. A string, anyURI, QName and NOTATION keys as written, after its
+   whitespace rule. Returns -1 when memory runs out. */
+static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssize_t len) {
+    Py_UCS4 *at;
+    if (dt_is_decimal_family(id)) {
+        const dt_decimal number = dt_decimal_of(value, len);
+        at = dt_key_room(schema, 3 + number.whole_len + number.fraction_len);
+        if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;    /* GCOVR_EXCL_LINE */
+        }
+        *at++ = 'D';
+        *at++ = number.negative ? '-' : '+';
+        at = dt_key_digits(at, number.whole, number.whole_len);
+        *at++ = '.';
+        dt_key_digits(at, number.fraction, number.fraction_len);
+        return 0;
+    }
+    if (dt_is_float(id)) {
+        char buffer[64];
+        const char *ascii = dt_value_ascii(schema, buffer, value, len);
+        /* a float rounds the decimal it writes to the nearest float, which rounding through a double can miss */
+        const double number = id == DT_FLOAT ? (double)strtof(ascii, NULL) : strtod(ascii, NULL);
+        at = dt_key_room(schema, 5);
+        if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;    /* GCOVR_EXCL_LINE */
+        }
+        *at++ = id == DT_FLOAT ? 'F' : 'E';
+        dt_key_number(at, number);
+        return 0;
+    }
+    if ((id >= DT_DATE && id <= DT_TIME) || dt_is_partial(id)) {
+        const dt_moment moment = dt_moment_of(id, value, len);
+        if (dt_key_exact(moment.seconds)) {
+            at = dt_key_room(schema, 6 + moment.fraction_len);
+            if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return -1;    /* GCOVR_EXCL_LINE */
+            }
+            /* a value with a timezone and one without are never equal */
+            *at++ = 0x100 + (Py_UCS4)id;
+            *at++ = moment.zoned ? 'Z' : 'L';
+            at = dt_key_number(at, moment.seconds);
+            dt_key_digits(at, moment.fraction, moment.fraction_len);
+            return 0;
+        }
+    } else if (id == DT_DURATION) {
+        const dt_span span = dt_span_of(value, len);
+        if (dt_key_exact(span.months) && dt_key_exact(span.seconds)) {
+            at = dt_key_room(schema, 10 + span.fraction_len);
+            if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return -1;    /* GCOVR_EXCL_LINE */
+            }
+            /* days fold into seconds and years into months, so P1D equals PT24H and P1Y equals P12M */
+            *at++ = 'P';
+            at = dt_key_number(at, span.months);
+            at = dt_key_number(at, span.seconds);
+            *at++ = (Py_UCS4)('1' + span.fraction_sign);
+            dt_key_digits(at, span.fraction, span.fraction_len);
+            return 0;
+        }
+    } else if (id == DT_BOOLEAN) {
+        /* only a union's enumeration reaches a boolean, which takes no enumeration of its own */
+        at = dt_key_room(schema, 2);
+        if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;    /* GCOVR_EXCL_LINE */
+        }
+        *at++ = 'B';
+        *at = value[0] == 't' || value[0] == '1';
+        return 0;
+    } else if (id == DT_HEX_BINARY) {
+        at = dt_key_room(schema, 1 + len);
+        if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;    /* GCOVR_EXCL_LINE */
+        }
+        *at++ = 'H';
+        for (Py_ssize_t index = 0; index < len; index++) {
+            *at++ = value[index] >= 'a' ? value[index] - ('a' - 'A') : value[index];
+        }
+        return 0;
+    } else if (id == DT_BASE64_BINARY) {
+        /* the octets: the lexical check leaves the bits that pad the last character free */
+        at = dt_key_room(schema, 1 + len);
+        if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;    /* GCOVR_EXCL_LINE */
+        }
+        Py_UCS4 *const start = at;
+        *at++ = 'b';
+        unsigned bits = 0;
+        int held = 0;
+        for (Py_ssize_t index = 0; index < len; index++) {
+            const Py_UCS4 code = value[index];
+            if (is_xml_space(code) || code == '=') {
+                continue;
+            }
+            const unsigned sextet = code >= 'a'   ? code - 'a' + 26
+                                    : code >= 'A' ? code - 'A'
+                                    : code >= '0' ? code - '0' + 52
+                                    : code == '+' ? 62
+                                                  : 63;
+            bits = (bits << 6 | sextet) & 0xfff;
+            held += 6;
+            if (held >= 8) {
+                held -= 8;
+                *at++ = bits >> held & 0xff;
+            }
+        }
+        schema->key_len -= len + 1 - (at - start);
+        return 0;
+    } else if (dt_is_list(id)) {
+        /* NMTOKENS, IDREFS and ENTITIES key as a list of strings, which a list type of the schema keys alike */
+        at = dt_key_room(schema, 1 + 4 * len);
+        if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;    /* GCOVR_EXCL_LINE */
+        }
+        Py_UCS4 *const start = at;
+        *at++ = 'L';
+        for (Py_ssize_t index = 0; index < len;) {
+            Py_UCS4 *const length = at;
+            at += 2;
+            *at++ = 'S';
+            while (index < len && value[index] != ' ') {
+                *at++ = value[index++];
+            }
+            dt_key_item_length(length, at - length - 2);
+            index++;
+        }
+        schema->key_len -= 1 + 4 * len - (at - start);
+        return 0;
+    }
+    at = dt_key_room(schema, 1 + len);
+    if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;    /* GCOVR_EXCL_LINE */
+    }
+    *at++ = id == DT_ANY_URI    ? 'U'
+            : id == DT_QNAME    ? 'Q'
+            : id == DT_NOTATION ? 'N'
+            : dt_is_ordered(id) ? 0x200 + (Py_UCS4)id
+                                : 'S';
+    dt_key_digits(at, value, len);
+    return 0;
+}
+
+/* One derivation of an XSD type's chain whose enumerations or patterns apply, or, with no set, the whole list `sub` of
+   the inline type a simpleContent restriction narrows beside its base, which refers to no other list itself. A type's
+   list ends in the list of the base it took whole, which the types derived from that base share. */
+typedef struct facet_level {
+    const facetset *set;
+    const struct facet_level *sub, *next;
+} facet_level;
+
+/* `level`, or the first level of the list it refers to, setting `resume` to the level after the reference. */
+static const facet_level *facet_level_enter(const facet_level *level, const facet_level **resume) {
+    if (level != NULL && level->set == NULL) {
+        *resume = level->next;
+        return level->sub;
+    }
+    return level;
+}
+
+/* The level after `level` in a walk that reads each list a level refers to in its place. */
+static const facet_level *facet_level_step(const facet_level *level, const facet_level **resume) {
+    const facet_level *next = level->next;
+    if (next == NULL) {
+        next = *resume;
+        *resume = NULL;
+    }
+    return facet_level_enter(next, resume);
+}
+
 typedef struct {
-    const facetset *const *enums;
-    const facetset *const *patterns;
+    const facet_level *enums, *patterns;
     Py_ssize_t enum_count, pattern_count;
 } facet_levels;
+
+/* A derivation's enumeration values, each checked against the type it derives from and passed: their keys
+   (dt_value_key), the values as that check normalized their whitespace, and the levels of that type, the keys and texts
+   in dt_key_cmp order. A union's texts are as written: its members normalize a value each their own way. */
+typedef struct facet_checked {
+    const strspan *keys, *texts;
+    facet_levels below;
+} facet_checked;
 
 /* The patterns of one restriction step are alternatives, as if they were branches of one regular expression (XSD Part 2
    4.3.4.3), so the value matches the step when any of them does. Each step must still match on its own. */
@@ -1705,11 +1949,83 @@ static int pattern_step_matches(th_schema *schema, const strspan *patterns, Py_s
     return 0;
 }
 
-/* Apply every facet to the whitespace-normalized value, reporting each violation on `node`: the facets of `facets`,
-   then the enumerations and patterns of `levels`. `units` is what the length facets measure: the characters of an
-   atomic value, the items of a list. Returns 1 when all pass. */
+/* The order value keys and texts sort in: the shorter first, then a short one by its characters and a long one by its
+   bytes, which memcmp compares quicker. Sorting and searching need only a total order, and two spans compared alike
+   have one length. */
+static int dt_key_cmp(const strspan *left, const strspan *right) {
+    if (left->len != right->len) {
+        return left->len < right->len ? -1 : 1;
+    }
+    if (left->len >= 16) {
+        const int order = memcmp(left->ptr, right->ptr, (size_t)left->len * sizeof(Py_UCS4));
+        return (order > 0) - (order < 0);
+    }
+    for (Py_ssize_t index = 0; index < left->len; index++) {
+        if (left->ptr[index] != right->ptr[index]) {
+            return left->ptr[index] < right->ptr[index] ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+/* Whether `probe` is among the `count` sorted spans. */
+static int dt_key_listed(const strspan *sorted, Py_ssize_t count, const strspan *probe) {
+    Py_ssize_t low = 0, high = count;
+    while (low < high) {
+        TH_WORK_STEP();
+        const Py_ssize_t middle = low + (high - low) / 2;
+        const int order = dt_key_cmp(probe, &sorted[middle]);
+        if (order == 0) {
+            return 1;
+        }
+        if (order < 0) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    return 0;
+}
+
+/* Whether a value, normalized as its type checks it, is one of a derivation's enumerations. Once the schema has checked
+   them, an atomic value of the built-in `key_id` written as one of them is equal to it, so the texts answer first, and
+   only on a miss is its key (dt_value_key) made and looked up among theirs. A list's or union's caller looks its texts
+   up and passes the key in `key`, with no pointer when it has none. Unchecked enumerations compare as written. A key
+   memory runs out for matches nothing; the arena records the failure. */
+static int facet_enumerates(th_schema *schema, const facetset *set, const Py_UCS4 *value, Py_ssize_t len, strspan *key,
+                            int key_id) {
+    const facet_checked *checked = set->checked;
+    if (checked != NULL) {
+        const strspan text = {value, len, NULL};
+        if (key_id >= 0 && dt_key_listed(checked->texts, set->enum_count, &text)) {
+            return 1;
+        }
+        if (key->ptr == NULL && key_id >= 0) {
+            const Py_ssize_t start = schema->key_len;
+            if (dt_value_key(schema, key_id, value, len) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return 0;                                       /* GCOVR_EXCL_LINE */
+            }
+            *key = (strspan){schema->key_buffer + start, schema->key_len - start, NULL};
+        }
+        return key->ptr != NULL && dt_key_listed(checked->keys, set->enum_count, key);
+    }
+    for (Py_ssize_t index = 0; index < set->enum_count; index++) {
+        TH_WORK_STEP();
+        if (u_eq_u(value, len, set->enums[index].ptr, set->enums[index].len)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Apply every facet to the whitespace-normalized value, reporting each violation on `node`: the scalar facets of
+   `facets`, then the enumerations and patterns of `levels` up to the tails ctx says it passed. `units` is what the
+   length facets measure: the characters of an atomic value, the items of a list. `key` is the value's key, which an
+   atomic value (`atomic`) gets when an enumeration needs it, and which a list or union value that needs one comes with;
+   NULL when `levels` has no enumerations. Returns 1 when all pass.
+ */
 static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const facet_levels *levels,
-                       const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units) {
+                       const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units, strspan *key, int atomic) {
     int ok = 1;
     const int errors = facet_size_errors(facets, value, len, units);
     if (errors & FACET_LENGTH) {
@@ -1774,18 +2090,18 @@ static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const
                facets->limits->fraction_digits);
         ok = 0;
     }
-    if (facets->enum_count > 0 || levels->enum_count > 0) {
-        int matched = 0;
-        for (Py_ssize_t index = 0; index < facets->enum_count && !matched; index++) {
-            if (u_eq_u(value, len, facets->enums[index].ptr, facets->enums[index].len)) {
-                matched = 1;
-            }
-        }
-        for (Py_ssize_t level = 0; level < levels->enum_count && !matched; level++) {
+    if (levels->enum_count > 0) {
+        /* each derivation's enumeration is its value space (Datatypes 4.3.5), so a value is one of every level's */
+        int matched = 1;
+        const facet_level *resume = NULL, *below = ctx->passed_enums;
+        for (const facet_level *level = facet_level_enter(levels->enums, &resume);
+             level != NULL && (level != below || resume != NULL) && matched; level = facet_level_step(level, &resume)) {
             TH_WORK_STEP();
-            const facetset *set = levels->enums[level];
-            for (Py_ssize_t index = 0; index < set->enum_count && !matched; index++) {
-                matched = u_eq_u(value, len, set->enums[index].ptr, set->enums[index].len);
+            matched = facet_enumerates(ctx->schema, level->set, value, len, key, atomic ? facets->base_id : -1);
+            /* the value equals one of the level's checked values, which is one of every enumeration it was checked
+               against: those of the levels from `below` on, once the walk is outside a referenced list */
+            if (matched && level->set->checked != NULL) {
+                below = level->set->checked->below.enums;
             }
         }
         if (!matched) {
@@ -1793,14 +2109,11 @@ static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const
             ok = 0;
         }
     }
-    if (facets->pattern_count > 0 &&
-        !pattern_step_matches(ctx->schema, facets->patterns, facets->pattern_count, value, len)) {
-        report(ctx, node, "facet", "value does not match the required pattern");
-        ok = 0;
-    }
-    for (Py_ssize_t level = 0; level < levels->pattern_count; level++) {
+    const facet_level *resume = NULL;
+    for (const facet_level *level = facet_level_enter(levels->patterns, &resume);
+         level != NULL && (level != ctx->passed_patterns || resume != NULL); level = facet_level_step(level, &resume)) {
         TH_WORK_STEP();
-        const facetset *set = levels->patterns[level];
+        const facetset *set = level->set;
         if (!pattern_step_matches(ctx->schema, set->patterns, set->pattern_count, value, len)) {
             report(ctx, node, "facet", "value does not match the required pattern");
             ok = 0;

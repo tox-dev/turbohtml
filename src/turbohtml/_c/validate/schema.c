@@ -688,6 +688,9 @@ typedef struct {
     int failed;
     int collect_errors;
     Py_ssize_t error_count;
+    int want_key; /* the XSD simple-type check under way leaves its value's key in the key buffer */
+    /* the tails of the enumeration and pattern levels the value under check is known to pass, or NULL */
+    const struct facet_level *passed_enums, *passed_patterns;
 } valctx;
 
 static void report(valctx *ctx, th_node *node, const char *type, const char *fmt, ...) {
@@ -995,6 +998,10 @@ typedef struct th_schema {
     /* the buffer one validate() call copies a long number into to convert it; see dt_value_double */
     char *number_buffer;
     Py_ssize_t number_cap;
+    /* the buffer one validate() call writes value keys into, and the characters it holds and has room for; see
+       dt_key_room */
+    Py_UCS4 *key_buffer;
+    Py_ssize_t key_len, key_cap;
     /* Position sets released by the matcher, grouped by the power of two they can hold. */
     struct posset_spare *posset_spares[sizeof(size_t) * CHAR_BIT];
     /* the xs:any particle that consumed each child of the complex element a validate() call matches */
@@ -1687,6 +1694,37 @@ static void *walk_stack_reserve(arena *mem, void *frames, Py_ssize_t depth, Py_s
 static th_tree *parse_schema_source(PyObject *source);
 static th_node *document_root(th_tree *tree);
 
+/* A copy of a compiled schema whose scratch buffers, namespace scope and lazy state belong to one validation, or to the
+   value checks of one compile, so they neither outlive it nor change the shared schema. The caller frees `local->mem`.
+ */
+static void schema_session(th_schema *local, const th_schema *schema) {
+    *local = *schema;
+    local->mem = (arena){0};
+    local->ns = (nsscope){0};
+    local->regex_scratch = NULL;
+    local->validation_work = 0;
+    local->ws_buffer = NULL;
+    local->ws_cap = 0;
+    local->number_buffer = NULL;
+    local->number_cap = 0;
+    local->key_buffer = NULL;
+    local->key_len = local->key_cap = 0;
+    memset(local->posset_spares, 0, sizeof(local->posset_spares));
+    local->edecl_items = NULL;
+    local->edecl_cap = 0;
+    local->wild_items = NULL;
+    local->wild_cap = 0;
+    local->sorted_decls = NULL;
+    local->sorted_cap = 0;
+    local->named_decls = NULL;
+    local->named_cap = 0;
+    local->attr_names = (named_vec){0};
+#ifdef TH_STACK_FLOOR
+    local->stack_floor = th_stack_floor();
+#endif
+    local->stack_exhausted = 0;
+}
+
 #include "validate/datatypes.h"
 #include "validate/xsd.h"
 #include "validate/relaxng.h"
@@ -1784,6 +1822,7 @@ static TH_NOINLINE PyObject *schema_compile(PyObject *module, PyObject *args) {
     schema->sqrefs = NULL;
     /* a pattern that exceeds the regex limits sets a ValueError */
     ok = ok && regex_cache_schema(schema, schema->root) == 0;
+    ok = ok && (kind != 0 || xsd_check_values(schema) == 0);
     schema->tree_ns = NULL;
     /* a build that lost an arena allocation is partial, so an error it raised is a symptom of that loss */
     if (schema->mem.no_memory) { /* GCOVR_EXCL_BR_LINE: arena OOM */
@@ -1849,31 +1888,10 @@ static TH_NOINLINE PyObject *schema_validate(PyObject *module, PyObject *args, P
         return NULL;      /* GCOVR_EXCL_LINE */
     }
     /* Validation buffers and lazy RELAX NG definitions must not outlive this call or mutate a shared schema. */
-    th_schema local = *schema;
-    local.mem = (arena){0};
-    local.ns = (nsscope){0};
-    local.regex_scratch = NULL;
-    local.validation_work = 0;
-    local.ws_buffer = NULL;
-    local.ws_cap = 0;
-    local.number_buffer = NULL;
-    local.number_cap = 0;
-    memset(local.posset_spares, 0, sizeof(local.posset_spares));
-    local.edecl_items = NULL;
-    local.edecl_cap = 0;
-    local.wild_items = NULL;
-    local.wild_cap = 0;
-    local.sorted_decls = NULL;
-    local.sorted_cap = 0;
-    local.named_decls = NULL;
-    local.named_cap = 0;
-    local.attr_names = (named_vec){0};
+    th_schema local;
+    schema_session(&local, schema);
     attr_scope tree_ns = {.tree = local.tree, .mem = &local.mem};
     local.tree_ns = &tree_ns;
-#ifdef TH_STACK_FLOOR
-    local.stack_floor = th_stack_floor();
-#endif
-    local.stack_exhausted = 0;
     if (local.defines.len > 0) {
         const size_t bytes = (size_t)local.defines.len * sizeof(def_entry);
         local.defines.items = arena_alloc(&local.mem, bytes);
@@ -1883,7 +1901,7 @@ static TH_NOINLINE PyObject *schema_validate(PyObject *module, PyObject *args, P
         }
         memcpy(local.defines.items, schema->defines.items, bytes);
     }
-    valctx ctx = {errors, tree, &local, {NULL, 0, 0}, 0, collect_errors, 0};
+    valctx ctx = {errors, tree, &local, {NULL, 0, 0}, 0, collect_errors, 0, 0, NULL, NULL};
     th_node *root = node->type == TH_NODE_DOCUMENT ? document_root(tree) : node;
     local.instance_root = root;
     Py_BEGIN_CRITICAL_SECTION(turbohtml_node_handle(node_obj));

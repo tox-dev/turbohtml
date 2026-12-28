@@ -5868,6 +5868,7 @@ def test_rng_routing_stack_limit(
         pytest.param("decimal", "totalDigits", "0012.00", "12.3", id="total"),
         pytest.param("decimal", "fractionDigits", "1.500", "1.234", id="fraction"),
         pytest.param("string", "totalDigits", "abcd", "a123", id="string-digits"),
+        pytest.param("string", "fractionDigits", "a.12", "a.123", id="string-fraction-digits"),
     ],
 )
 def test_data_length_and_digit_facets(datatype: str, facet: str, valid: str, invalid: str) -> None:
@@ -5877,6 +5878,15 @@ def test_data_length_and_digit_facets(datatype: str, facet: str, valid: str, inv
     )
     assert check(schema, f"<r>{valid}</r>").valid
     assert not check(schema, f"<r>{invalid}</r>").valid
+
+
+def test_data_decimal_bound_that_is_no_number_admits_no_value() -> None:
+    # params are not checked against their datatype, so a decimal bound that is no number places no value
+    schema = grammar(
+        '<start><element name="r"><data type="decimal"><param name="minInclusive">x</param></data></element></start>',
+        attrs=f'datatypeLibrary="{_DT}"',
+    )
+    assert not check(schema, "<r>1</r>").valid
 
 
 def test_rng_repeated_group_memory(peak_bytes: PeakBytes) -> None:
