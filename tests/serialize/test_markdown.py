@@ -15207,6 +15207,20 @@ def test_converter_tag_closed_before_the_text_keeps_its_escapes(opener: str, clo
 
 
 @pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param("<p>&amp;&lt;</p>", "<&\\<", id="ampersand"),
+        pytest.param("<p>&gt;&amp;&lt;</p>", "<&#62;&\\<", id="escaped-gt"),
+    ],
+)
+def test_converter_lt_before_a_non_letter_opens_nothing_past_it(html: str, expected: str) -> None:
+    # a `<` before a character no tag name starts with is text to a browser from that character on, so the text after
+    # that character keeps its escapes
+    converters: dict[str, Converter] = {"p": lambda _element, text: f"<{text}"}
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected
+
+
+@pytest.mark.parametrize(
     ("opener", "expected"),
     [
         pytest.param("<b>x</b><i>", "y <b>x</b><i>a \\<b> 'c'</i>", id="tags-and-text"),

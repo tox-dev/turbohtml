@@ -10327,6 +10327,8 @@ static TH_NOINLINE PyObject *md_html_result(PyObject *result, md_origin *marks, 
                 fed = md_tok_run(&tok, data, fed > index ? fed : index, run, len);
             }
             fed = fed > run ? fed : run;
+            /* it may end a `<` that opened nothing to a browser, as a non-letter after it does */
+            open = awaits == NULL && (tok.state == MD_TOK_DATA || tok.state == MD_TOK_TEXT) ? -1 : open;
             index = run;
             continue;
         }
