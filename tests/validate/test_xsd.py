@@ -12412,3 +12412,40 @@ def test_value_constraint_its_type_refuses_is_refused(declaration: str, message:
 def test_value_constraint_its_type_allows_compiles(declaration: str, document: str) -> None:
     schema = f'<xs:schema {_XS} xmlns:p="urn:p">{_VALUE_TYPES}{declaration}</xs:schema>'
     assert check(schema, document).valid
+
+
+@pytest.mark.parametrize(
+    ("declaration", "subject"),
+    [
+        pytest.param('<xs:element name="r" type="xs:ID" default="a"/>', "element 'r'", id="element-default"),
+        pytest.param('<xs:element name="r" type="id" fixed="a"/>', "element 'r'", id="element-restricted-id"),
+        pytest.param('<xs:element name="r" type="idc" default="a"/>', "element 'r'", id="element-simple-content"),
+        pytest.param('<xs:attribute name="a" type="xs:ID" fixed="a"/>', "attribute 'a'", id="attribute-fixed"),
+        pytest.param(
+            '<xs:attribute name="b" type="id"/><xs:element name="r"><xs:complexType><xs:attribute ref="b" default="a"/>'
+            "</xs:complexType></xs:element>",
+            "attribute 'b'",
+            id="attribute-ref",
+        ),
+    ],
+)
+def test_value_constraint_on_an_id_is_refused(declaration: str, subject: str) -> None:
+    # Structures 3.3.6 e-props-correct.5 and 3.2.6 a-props-correct.3: an ID takes no value constraint
+    types = _restricts("id", "xs:ID", '<xs:maxLength value="9"/>')
+    types += '<xs:complexType name="idc"><xs:simpleContent><xs:extension base="xs:ID"/></xs:simpleContent>'
+    types += "</xs:complexType>"
+    with pytest.raises(ValueError, match=f"^{subject} is an ID, which takes no default or fixed value$"):
+        XMLSchema(f"<xs:schema {_XS}>{types}{declaration}</xs:schema>")
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        pytest.param('<xs:element name="r" type="xs:IDREF" default="a"/>', id="idref"),
+        pytest.param('<xs:element name="r" type="ids" default="a b"/>', id="list-of-ids"),
+        pytest.param('<xs:element name="r" type="xs:NCName" default="a"/>', id="base-of-id"),
+    ],
+)
+def test_value_constraint_on_a_type_not_derived_from_id_compiles(declaration: str) -> None:
+    types = '<xs:simpleType name="ids"><xs:list itemType="xs:ID"/></xs:simpleType>'
+    assert XMLSchema(f"<xs:schema {_XS}>{types}{declaration}</xs:schema>")

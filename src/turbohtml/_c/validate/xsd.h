@@ -8285,12 +8285,30 @@ static int xsd_check_enumerations(th_schema *schema, xsd_value_check *check) {
     return 0;
 }
 
+/* Whether a simple type is xs:ID or derives from it by restriction: a list or union of IDs does not. */
+static int xsd_derives_from_id(const th_schema *schema, int builtin, th_node *simple) {
+    int id = builtin;
+    if (simple != NULL) {
+        const xfacet_entry *entry = xsd_facet_entry(schema, simple);
+        if (entry->root != NULL) {
+            return 0;
+        }
+        id = entry->facets.base_id;
+    }
+    while (id != DT_ID && id != DT_ANY_SIMPLE_TYPE) {
+        id = XSD_BUILTIN_BASES[id];
+    }
+    return id == DT_ID;
+}
+
 /* A declaration's default or fixed value that its type does not allow (Structures 3.3.6 e-props-correct.2 for an
-   element, 3.2.6 a-props-correct.2 for an attribute), and whether it is the fixed one. An attribute ref's value is
+   element, 3.2.6 a-props-correct.2 for an attribute), or that its type, being or deriving from xs:ID, takes none
+   (e-props-correct.5, a-props-correct.3). *reason is 0 for a default and 1 for a fixed value the type refuses, 2 for
+   an ID. An attribute ref's value is
    read against the declaration xsd_resolve_decls found for it. An element whose content is mixed or xs:anyType's takes
    any string, and xsd_check_value_constraints already refused one whose content cannot hold a value. *status is -1 when
    memory runs out. */
-static th_node *xsd_stray_value_constraint(xsd_value_check *check, th_schema *schema, int *fixed, int *status) {
+static th_node *xsd_stray_value_constraint(xsd_value_check *check, th_schema *schema, int *reason, int *status) {
     for (Py_ssize_t index = 0; index < schema->sqname_count; index++) {
         const xnode *own = &schema->xnodes[index];
         if (own->kind != XSD_ELEMENT && own->kind != XSD_ATTRIBUTE) {
@@ -8299,7 +8317,7 @@ static th_node *xsd_stray_value_constraint(xsd_value_check *check, th_schema *sc
         th_node *decl = schema->sqnames[index].node;
         Py_ssize_t len = 0;
         const Py_UCS4 *value = xsd_attr(schema->tree, decl, "fixed", &len);
-        *fixed = value != NULL;
+        *reason = value != NULL;
         if (value == NULL) {
             value = xsd_attr(schema->tree, decl, "default", &len);
         }
@@ -8321,6 +8339,10 @@ static th_node *xsd_stray_value_constraint(xsd_value_check *check, th_schema *sc
             }
             builtin = def->node == NULL ? own->type : DT_STRING;
         }
+        if (xsd_derives_from_id(schema, builtin, simple)) {
+            *reason = 2;
+            return decl;
+        }
         const int valid = xsd_value_valid(check, schema, decl, builtin, simple, value, len);
         if (valid <= 0) {
             *status = valid;
@@ -8335,8 +8357,8 @@ static th_node *xsd_stray_value_constraint(xsd_value_check *check, th_schema *sc
 static int xsd_check_values(th_schema *schema) {
     xsd_value_check check = {.open = 0};
     int status = xsd_check_enumerations(schema, &check);
-    int fixed = 0;
-    th_node *decl = status == 0 ? xsd_stray_value_constraint(&check, schema, &fixed, &status) : NULL;
+    int reason = 0;
+    th_node *decl = status == 0 ? xsd_stray_value_constraint(&check, schema, &reason, &status) : NULL;
     xsd_value_check_close(&check);
     if (decl != NULL && status == 0) {
         char name[256];
@@ -8345,9 +8367,14 @@ static int xsd_check_values(th_schema *schema) {
         if (written == NULL) {
             written = xsd_attr(schema->tree, decl, "ref", &len);
         }
-        PyErr_Format(PyExc_ValueError, "%s '%s' has a %s value its type does not allow",
-                     is_schema_el(schema, decl, XSD_NS, "element") ? "element" : "attribute",
-                     name_utf8(written, len, name, sizeof(name)), fixed ? "fixed" : "default");
+        const char *kind = is_schema_el(schema, decl, XSD_NS, "element") ? "element" : "attribute";
+        name_utf8(written, len, name, sizeof(name));
+        if (reason == 2) {
+            PyErr_Format(PyExc_ValueError, "%s '%s' is an ID, which takes no default or fixed value", kind, name);
+        } else {
+            PyErr_Format(PyExc_ValueError, "%s '%s' has a %s value its type does not allow", kind, name,
+                         reason ? "fixed" : "default");
+        }
         status = -1;
     }
     return status;
