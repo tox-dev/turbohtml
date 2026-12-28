@@ -15207,6 +15207,29 @@ def test_converter_tag_closed_before_the_text_keeps_its_escapes(opener: str, clo
 
 
 @pytest.mark.parametrize(
+    ("opener", "expected"),
+    [
+        pytest.param("<?", "<b title=x><?a\n?>\n\n\\<img src=x onerror=alert(1)>", id="processing-instruction"),
+        pytest.param("<!--", "<b title=x><!--a\n<!-->\n\n\\<img src=x onerror=alert(1)>", id="comment"),
+        pytest.param("<script>", "<b title=x><script>a\n</script>\n\n\\<img src=x onerror=alert(1)>", id="script"),
+    ],
+)
+def test_converter_html_block_end_marker_inside_a_parent_result_stays_markup(opener: str, expected: str) -> None:
+    # the writer ends the HTML block a child's result leaves open; referenced inside the parent's result, the marker
+    # would end nothing and the escaped tag after it would read as part of that block
+    converters: dict[str, Converter] = {
+        "h2": lambda _element, text: f"{opener}{text}",
+        "section": lambda _element, text: f"<b title=x>{text}",
+    }
+    assert (
+        parse("<section><h2>a</h2><p>&lt;img src=x onerror=alert(1)&gt;</p></section>").to_markdown(
+            Markdown(converters=converters)
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
     ("html", "expected"),
     [
         pytest.param("<p>&amp;&lt;</p>", "<&\\<", id="ampersand"),

@@ -10926,7 +10926,14 @@ static TH_NOINLINE void md_leave_converter(md_ctx *ctx, md_frame *frame) {
                it waits for on a line of its own, or the rest of the document would read as raw HTML */
             if (close[0] != '\0') {
                 md_newline(ctx);
+                /* the marker ends the result's raw HTML, so a parent's result reads it as the converter's markup */
+                if (traced) {
+                    md_add_origin(ctx, ctx->out.len, own);
+                }
                 md_puts8(&ctx->out, close);
+                if (traced) {
+                    md_add_origin(ctx, ctx->out.len, MD_ORIGIN_WRITER);
+                }
                 ctx->line_has_content = 1;
             }
             ctx->interrupt_blank = 1;
