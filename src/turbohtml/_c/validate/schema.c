@@ -1687,6 +1687,35 @@ static void *walk_stack_reserve(arena *mem, void *frames, Py_ssize_t depth, Py_s
 static th_tree *parse_schema_source(PyObject *source);
 static th_node *document_root(th_tree *tree);
 
+/* A copy of a compiled schema whose scratch buffers, namespace scope and lazy state belong to one validation, or to the
+   value checks of one compile, so they neither outlive it nor change the shared schema. The caller frees `local->mem`.
+ */
+static void schema_session(th_schema *local, const th_schema *schema) {
+    *local = *schema;
+    local->mem = (arena){0};
+    local->ns = (nsscope){0};
+    local->regex_scratch = NULL;
+    local->validation_work = 0;
+    local->ws_buffer = NULL;
+    local->ws_cap = 0;
+    local->number_buffer = NULL;
+    local->number_cap = 0;
+    memset(local->posset_spares, 0, sizeof(local->posset_spares));
+    local->edecl_items = NULL;
+    local->edecl_cap = 0;
+    local->wild_items = NULL;
+    local->wild_cap = 0;
+    local->sorted_decls = NULL;
+    local->sorted_cap = 0;
+    local->named_decls = NULL;
+    local->named_cap = 0;
+    local->attr_names = (named_vec){0};
+#ifdef TH_STACK_FLOOR
+    local->stack_floor = th_stack_floor();
+#endif
+    local->stack_exhausted = 0;
+}
+
 #include "validate/datatypes.h"
 #include "validate/xsd.h"
 #include "validate/relaxng.h"
@@ -1849,31 +1878,10 @@ static TH_NOINLINE PyObject *schema_validate(PyObject *module, PyObject *args, P
         return NULL;      /* GCOVR_EXCL_LINE */
     }
     /* Validation buffers and lazy RELAX NG definitions must not outlive this call or mutate a shared schema. */
-    th_schema local = *schema;
-    local.mem = (arena){0};
-    local.ns = (nsscope){0};
-    local.regex_scratch = NULL;
-    local.validation_work = 0;
-    local.ws_buffer = NULL;
-    local.ws_cap = 0;
-    local.number_buffer = NULL;
-    local.number_cap = 0;
-    memset(local.posset_spares, 0, sizeof(local.posset_spares));
-    local.edecl_items = NULL;
-    local.edecl_cap = 0;
-    local.wild_items = NULL;
-    local.wild_cap = 0;
-    local.sorted_decls = NULL;
-    local.sorted_cap = 0;
-    local.named_decls = NULL;
-    local.named_cap = 0;
-    local.attr_names = (named_vec){0};
+    th_schema local;
+    schema_session(&local, schema);
     attr_scope tree_ns = {.tree = local.tree, .mem = &local.mem};
     local.tree_ns = &tree_ns;
-#ifdef TH_STACK_FLOOR
-    local.stack_floor = th_stack_floor();
-#endif
-    local.stack_exhausted = 0;
     if (local.defines.len > 0) {
         const size_t bytes = (size_t)local.defines.len * sizeof(def_entry);
         local.defines.items = arena_alloc(&local.mem, bytes);
