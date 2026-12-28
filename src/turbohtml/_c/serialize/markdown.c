@@ -10770,6 +10770,7 @@ static TH_NOINLINE int md_ticks_left_open(PyObject *text) {
 static int md_writer_at(const Py_UCS4 *data, const md_origin *marks, Py_ssize_t mark_count, Py_ssize_t *mark,
                         Py_ssize_t index) {
     while (*mark + 1 < mark_count && marks[*mark + 1].at <= index) {
+        TH_WORK_STEP();
         (*mark)++;
     }
     Py_ssize_t id = *mark >= 0 ? marks[*mark].id : MD_ORIGIN_WRITER + 1;
@@ -10834,6 +10835,10 @@ static TH_NOINLINE PyObject *md_html_result(PyObject *result, md_origin *marks, 
     int kind = 0;
     int changed = 0;
     Py_ssize_t mark = -1;
+    /* where a line's head and the text the Markdown skip starts at stand among the marks: each reads on from where the
+       last one stopped, as both only move forward */
+    Py_ssize_t head_mark = -1;
+    Py_ssize_t skip_mark = -1;
     Py_ssize_t moved = 0;
     /* the tokenizer reads the converter's text, and the writer's inside a construct, with a `_` where a reference went,
        in data, which it reads ahead in */
@@ -10860,9 +10865,8 @@ static TH_NOINLINE PyObject *md_html_result(PyObject *result, md_origin *marks, 
             }
             int blank = !cell && md_html_skip_space(data, line, end) == end;
             kind = blank && kind >= 6 ? 0 : kind;
-            Py_ssize_t probe = mark;
             int opens = !cell && kind == 0 && !blank && (line > 0 || starts) &&
-                        !md_writer_at(data, marks, mark_count, &probe, first);
+                        !md_writer_at(data, marks, mark_count, &head_mark, first);
             Py_ssize_t after = first;
             int started = opens ? md_html_block_start(data, first, end, 1, &after) : 0;
             /* the paragraph ends, and what it held open inline with it; raw text goes on to its end tag */
@@ -10878,10 +10882,9 @@ static TH_NOINLINE PyObject *md_html_result(PyObject *result, md_origin *marks, 
         /* outside raw HTML only a `<` or a backslash does anything, and in Markdown only the converter's, so the text
            up to one is copied as it is: the writer's whole, since its lines open no block */
         Py_ssize_t stop = index;
-        Py_ssize_t probe = mark;
         int markdown = tok.state == MD_TOK_DATA && open < 0;
-        int skip = markdown && kind == 0 && md_writer_at(data, marks, mark_count, &probe, index);
-        Py_ssize_t limit = !markdown ? index : !skip ? end : probe + 1 < mark_count ? marks[probe + 1].at : len;
+        int skip = markdown && kind == 0 && md_writer_at(data, marks, mark_count, &skip_mark, index);
+        Py_ssize_t limit = !markdown ? index : !skip ? end : skip_mark + 1 < mark_count ? marks[skip_mark + 1].at : len;
         stop = skip ? limit : stop;
         while (stop < limit && data[stop] != '<' && data[stop] != '\\') {
             TH_WORK_STEP();

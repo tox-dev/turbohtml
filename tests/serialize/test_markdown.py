@@ -15859,6 +15859,32 @@ def test_converter_tag_closed_before_the_text_keeps_its_escapes(opener: str, clo
 
 
 @pytest.mark.parametrize(
+    ("markup", "tag", "converter"),
+    [
+        pytest.param(
+            lambda n: f"<section>{'<p>&lt;i&gt; <code>a</code></p>' * n}</section>",
+            "section",
+            lambda _element, text: f"<div>\n{text}",
+            id="html-block-over-many-lines",
+        ),
+        pytest.param(
+            lambda n: f"<p><b>{'<code>a</code> w ' * n}</b></p>",
+            "b",
+            lambda _element, text: f"`x` <a title='{text}'>`",
+            id="tag-closed-before-many-spans",
+        ),
+    ],
+)
+def test_converter_html_text_rewrite_is_linear(
+    markup: Callable[[int], str], tag: str, converter: Converter, work_steps: WorkSteps
+) -> None:
+    # the rewrite reads which stretches of the result are the writer's in one walk over the result's origins
+    work_steps.assert_linear(
+        lambda n: partial(parse(markup(n)).to_markdown, Markdown(converters={tag: converter})), (500, 2000)
+    )
+
+
+@pytest.mark.parametrize(
     ("opener", "expected"),
     [
         pytest.param("<?", "<b title=x><?a\n?>\n\n\\<img src=x onerror=alert(1)>", id="processing-instruction"),
