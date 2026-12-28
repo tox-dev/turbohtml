@@ -1780,26 +1780,118 @@ def test_child_takes_the_declaration_of_the_particle_that_takes_it(globals_: str
     assert check(f"{schema}</xs:schema>", f"<r>{children}</r>").valid
 
 
+_ABSTRACT_A: Final[str] = '<xs:element name="a" type="xs:string" abstract="true"/>'
+_ABSTRACT_MEMBER: Final[str] = (
+    '<xs:element name="h" type="xs:string"/>'
+    '<xs:element name="a" type="xs:string" substitutionGroup="h" abstract="true"/>'
+)
+
+
 @pytest.mark.parametrize(
-    "model",
+    ("globals_", "model", "children"),
     [
         pytest.param(
+            _ABSTRACT_A,
             '<xs:choice><xs:sequence><xs:element name="a" type="xs:string"/><xs:element name="b"/></xs:sequence>'
             '<xs:sequence><xs:element ref="a"/><xs:element name="c"/></xs:sequence></xs:choice>',
-            id="choice",
+            "<a>x</a><c/>",
+            id="choice-local-on-a-dead-path",
         ),
         pytest.param(
+            _ABSTRACT_A,
             '<xs:all><xs:element ref="a"/><xs:element name="c"/></xs:all>',
+            "<a>x</a><c/>",
             id="all",
+        ),
+        pytest.param(
+            _ABSTRACT_A, '<xs:choice><xs:element name="A"/><xs:element ref="a"/></xs:choice>', "<a/>", id="choice-last"
+        ),
+        pytest.param(
+            _ABSTRACT_A, '<xs:choice><xs:element ref="a"/><xs:element name="b"/></xs:choice>', "<a/>", id="choice-first"
+        ),
+        pytest.param(
+            _ABSTRACT_MEMBER,
+            '<xs:choice><xs:element ref="h"/><xs:element name="b"/></xs:choice>',
+            "<a/>",
+            id="choice-member",
+        ),
+        pytest.param(_ABSTRACT_MEMBER, '<xs:all><xs:element ref="h"/></xs:all>', "<a/>", id="all-member"),
+        pytest.param(
+            _ABSTRACT_MEMBER, '<xs:sequence><xs:element ref="h"/></xs:sequence>', "<a/>", id="sequence-member"
         ),
     ],
 )
-def test_abstract_declaration_takes_no_child(model: str) -> None:
+def test_abstract_declaration_takes_no_child(globals_: str, model: str, children: str) -> None:
     # Structures 3.3.6: an abstract declaration is outside its own substitution group, so its particle takes no child,
     # whatever a declaration of that name elsewhere in the model allows
-    globals_ = '<xs:element name="a" type="xs:string" abstract="true"/>'
     schema = f'<xs:schema {_XS}>{globals_}<xs:element name="r"><xs:complexType>{model}</xs:complexType></xs:element>'
-    assert not check(f"{schema}</xs:schema>", "<r><a>x</a><c/></r>").valid
+    assert not check(f"{schema}</xs:schema>", f"<r>{children}</r>").valid
+
+
+_ALL_HEADS: Final[str] = "".join(
+    f'<xs:element name="h{index}" type="xs:string" block="restriction"/>'
+    f'<xs:element name="m{index}" type="xs:string" substitutionGroup="h{index}"/>'
+    for index in (0, *range(2, 16))
+)
+
+
+@pytest.mark.parametrize(
+    ("child", "valid"),
+    [
+        pytest.param("<m0>x</m0>", True, id="member"),
+        pytest.param("<n0>x</n0>", True, id="member-of-a-member"),
+        pytest.param("<n1>x</n1>", True, id="past-a-local-of-the-head-name"),
+        pytest.param("<t0>x</t0>", False, id="blocked"),
+    ],
+)
+def test_all_member_through_a_chain_of_many_heads(child: str, *, valid: bool) -> None:
+    # sixteen heads cost more to test one by one than a child's chain of two costs to walk, so the walk decides
+    members = "".join(f'<xs:element ref="h{index}" minOccurs="0"/>' for index in range(16))
+    model = f'<xs:all>{members}<xs:element name="m1" type="xs:string" minOccurs="0"/></xs:all>'
+    chains = (
+        '<xs:element name="h1" type="xs:string"/>'
+        '<xs:element name="m1" type="xs:string" substitutionGroup="h1" abstract="true"/>'
+        '<xs:element name="n0" type="xs:string" substitutionGroup="m0"/>'
+        '<xs:element name="n1" type="xs:string" substitutionGroup="m1"/>'
+        '<xs:simpleType name="tok"><xs:restriction base="xs:string"/></xs:simpleType>'
+        '<xs:element name="t0" type="tok" substitutionGroup="m0"/>'
+    )
+    schema = f'<xs:schema {_XS}>{_ALL_HEADS}{chains}<xs:element name="r"><xs:complexType>{model}</xs:complexType>'
+    assert check(f"{schema}</xs:element></xs:schema>", f"<r>{child}</r>").valid is valid
+
+
+@pytest.mark.parametrize(
+    ("child", "valid"),
+    [
+        pytest.param("<n>x</n>", True, id="member-of-the-later-head"),
+        pytest.param("<o>x</o>", False, id="member-of-neither"),
+    ],
+)
+def test_all_member_of_one_of_several_heads(child: str, *, valid: bool) -> None:
+    globals_ = (
+        '<xs:element name="g" type="xs:string"/><xs:element name="m" type="xs:string" substitutionGroup="g"/>'
+        '<xs:element name="h" type="xs:string"/><xs:element name="n" type="xs:string" substitutionGroup="h"/>'
+        '<xs:element name="k" type="xs:string"/><xs:element name="o" type="xs:string" substitutionGroup="k"/>'
+    )
+    model = '<xs:all><xs:element ref="g" minOccurs="0"/><xs:element ref="h" minOccurs="0"/></xs:all>'
+    schema = f'<xs:schema {_XS}>{globals_}<xs:element name="r"><xs:complexType>{model}</xs:complexType></xs:element>'
+    assert check(f"{schema}</xs:schema>", f"<r>{child}</r>").valid is valid
+
+
+def test_unmatched_children_of_a_large_model_take_the_declaration_of_their_name() -> None:
+    # past sixteen declarations and children the lookup sorts the declarations; a child no particle took, after the
+    # content model failed, is still assessed against the first declaration of its name or the head it stands in for
+    elements = "".join(f'<xs:element name="e{index}" type="xs:int"/>' for index in range(17))
+    inner = f'<xs:sequence><xs:element name="e0" type="xs:int"/>{elements}<xs:element ref="h"/></xs:sequence>'
+    model = f'<xs:sequence><xs:element name="w" maxOccurs="2"><xs:complexType>{inner}</xs:complexType></xs:element>'
+    globals_ = '<xs:element name="h" type="xs:int"/><xs:element name="m" type="xs:int" substitutionGroup="h"/>'
+    schema = f'<xs:schema {_XS}>{globals_}<xs:element name="r"><xs:complexType>{model}</xs:sequence></xs:complexType>'
+    descending = "".join(f"<e{index}>x</e{index}>" for index in range(16, -1, -1))
+    children = f"<m>x</m><m>x</m><zzzz/><f/>{descending}"
+    result = check(f"{schema}</xs:element></xs:schema>", f"<r><w>{children}</w><w>{children}</w></r>")
+    messages = [error.message for error in result.errors]
+    assert messages.count("value 'x' is not a valid int") == 38
+    assert messages.count(_NO_MATCH) == 2
 
 
 @pytest.mark.parametrize(
@@ -2204,25 +2296,51 @@ def test_restriction_changing_a_fixed_facet_is_refused(types: str, facet: str) -
 
 
 @pytest.mark.parametrize(
-    "types",
+    ("types", "value"),
     [
         pytest.param(
             _restricts("b", "xs:decimal", '<xs:maxInclusive value="5" fixed="true"/>')
             + _restricts("d", "b", '<xs:maxInclusive value="5.0"/>'),
+            "4",
             id="same-value-spelled-otherwise",
         ),
         pytest.param(
             _restricts("b", "xs:string", '<xs:maxLength value="5" fixed="true"/>')
             + _restricts("m", "b", '<xs:maxLength value="5"/>')
             + _restricts("d", "m", '<xs:maxLength value="4"/>'),
+            "4",
             id="restated-without-fixed",
         ),
-        pytest.param(_restricts("d", "xs:integer", '<xs:fractionDigits value="0"/>'), id="integer-zero"),
+        pytest.param(_restricts("d", "xs:integer", '<xs:fractionDigits value="0"/>'), "4", id="integer-zero"),
+        pytest.param(
+            _restricts("b", "xs:string", '<xs:length value="2" fixed="true"/>')
+            + _restricts("d", "b", '<xs:length value="2"/>'),
+            "ab",
+            id="length",
+        ),
+        pytest.param(
+            _restricts("b", "xs:string", '<xs:minLength value="1" fixed="true"/>')
+            + _restricts("d", "b", '<xs:minLength value="1"/>'),
+            "4",
+            id="min-length",
+        ),
+        pytest.param(
+            _restricts("b", "xs:decimal", '<xs:totalDigits value="3" fixed="true"/>')
+            + _restricts("d", "b", '<xs:totalDigits value="3"/>'),
+            "4",
+            id="total-digits",
+        ),
+        pytest.param(
+            _restricts("b", "xs:decimal", '<xs:fractionDigits value="1" fixed="true"/>')
+            + _restricts("d", "b", '<xs:fractionDigits value="1"/>'),
+            "4",
+            id="fraction-digits",
+        ),
     ],
 )
-def test_restriction_keeping_a_fixed_facet_compiles(types: str) -> None:
+def test_restriction_keeping_a_fixed_facet_compiles(types: str, value: str) -> None:
     # the type that restates a fixed facet without fixed="true" lets the types derived from it change the facet again
-    assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', "<r>4</r>").valid
+    assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', f"<r>{value}</r>").valid
 
 
 @pytest.mark.parametrize(
@@ -2330,6 +2448,26 @@ def test_restriction_keeping_a_fixed_facet_compiles(types: str) -> None:
             "fractionDigits",
             id="fraction-digits-past-total-digits",
         ),
+        pytest.param(
+            "xs:string", '<xs:minLength value="5"/>', '<xs:length value="3"/>', "length", id="length-under-min-length"
+        ),
+        pytest.param(
+            "xs:string", '<xs:length value="3"/>', '<xs:minLength value="4"/>', "minLength", id="min-length-past-length"
+        ),
+        pytest.param(
+            "xs:string",
+            '<xs:minLength value="5"/>',
+            '<xs:maxLength value="3"/>',
+            "maxLength",
+            id="max-length-under-min-length",
+        ),
+        pytest.param(
+            "xs:decimal",
+            '<xs:fractionDigits value="3"/>',
+            '<xs:totalDigits value="2"/>',
+            "totalDigits",
+            id="total-digits-under-fraction-digits",
+        ),
     ],
 )
 def test_restriction_widening_its_base_is_refused(base: str, base_facets: str, facets: str, facet: str) -> None:
@@ -2380,10 +2518,32 @@ def test_restriction_widening_its_base_is_refused(base: str, base_facets: str, f
             "1.5",
             id="fraction-digits-under-total-digits",
         ),
+        pytest.param("xs:string", '<xs:length value="3"/>', '<xs:length value="3"/>', "abc", id="length-kept"),
+        pytest.param(
+            "xs:string",
+            '<xs:length value="3"/>',
+            '<xs:minLength value="3"/><xs:maxLength value="3"/>',
+            "abc",
+            id="lengths-at-length",
+        ),
+        pytest.param(
+            "xs:string",
+            '<xs:minLength value="1"/><xs:maxLength value="5"/>',
+            '<xs:minLength value="2"/><xs:maxLength value="4"/>',
+            "abc",
+            id="lengths-inside",
+        ),
+        pytest.param(
+            "xs:decimal",
+            '<xs:totalDigits value="5"/><xs:fractionDigits value="3"/>',
+            '<xs:totalDigits value="4"/><xs:fractionDigits value="1"/>',
+            "1.5",
+            id="digits-inside",
+        ),
     ],
 )
 def test_restriction_narrowing_its_base_compiles(base: str, base_facets: str, facets: str, value: str) -> None:
-    # a timezone within fourteen hours leaves the two dates unordered (Datatypes 3.2.9.4), so neither bound widens
+    # a timezone within fourteen hours leaves the two dates unordered (Datatypes 3.2.7.4), so neither bound widens
     types = _restricts("b", base, base_facets) + _restricts("d", "b", facets)
     assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', f"<r>{value}</r>").valid
 
@@ -2907,6 +3067,13 @@ _OCCURS_IN_R: Final[str] = "in the complex type of element 'r'"
             f"minOccurs 100000000000 is greater than maxOccurs 1 on element 'x' {_OCCURS_IN_R}",
             id="minimum-past-int-max",
         ),
+        pytest.param(
+            _repeated_schema(
+                f'<xs:sequence><xs:element name="x" minOccurs="{"9" * 60}" maxOccurs="{"9" * 59}"/></xs:sequence>'
+            ),
+            f"minOccurs {'9' * 44}... is greater than maxOccurs {'9' * 44}... on element 'x' {_OCCURS_IN_R}",
+            id="counts-too-long-to-name-in-full",
+        ),
     ],
 )
 def test_occurrence_minimum_above_maximum_is_refused(schema: str, message: str) -> None:
@@ -2963,13 +3130,6 @@ def test_large_choice_stays_within_document_budget() -> None:
             '<xs:element name="h{0}"/><xs:element name="m{0}" substitutionGroup="h{0}"/>',
             "<m{}/>",
             id="substitution-group-members",
-        ),
-        pytest.param(
-            _repeated_schema(
-                f'<xs:sequence><xs:element name="x" minOccurs="{"9" * 60}" maxOccurs="{"9" * 59}"/></xs:sequence>'
-            ),
-            f"minOccurs {'9' * 44}... is greater than maxOccurs {'9' * 44}... on element 'x' {_OCCURS_IN_R}",
-            id="counts-too-long-to-name-in-full",
         ),
     ],
 )
