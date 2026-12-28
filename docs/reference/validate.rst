@@ -69,10 +69,14 @@ names a built-in type or a type of the schema's target namespace. On a declared 
 the declared type by methods that neither the declaration's ``block`` (else the schema's ``blockDefault``) nor the
 declared type's ``block`` excludes; an element assessed laxly takes the named type as it is. ``xsi:nil`` is allowed only
 on a ``nillable`` declaration. A nil element has no element or character children and its declaration no ``fixed``
-value; its attributes are still checked. ``xsi:schemaLocation`` and ``xsi:noNamespaceSchemaLocation`` are ignored: the
-validator never loads another schema. An element declared ``abstract`` is invalid wherever it appears, and so is an
-element whose type is an abstract complex type, unless ``xsi:type`` names a concrete type derived from it. A global
-element stands in for every head its ``substitutionGroup`` chain reaches, unless the head's ``block`` excludes
+value; its attributes are still checked, and it takes no ``default``. An element with no character or element children
+is validated against its declaration's ``fixed`` or ``default`` value, read by the type it has, ``xsi:type`` included.
+Mixed content under a ``fixed`` value holds no child element and, unless empty, exactly that text. A declaration cannot
+have both, and with either its type must be simple, have simple content, or have mixed content that can be empty; the
+value itself is checked only when an element takes it. ``xsi:schemaLocation`` and ``xsi:noNamespaceSchemaLocation`` are
+ignored: the validator never loads another schema. An element declared ``abstract`` is invalid wherever it appears, and
+so is an element whose type is an abstract complex type, unless ``xsi:type`` names a concrete type derived from it. A
+global element stands in for every head its ``substitutionGroup`` chain reaches, unless the head's ``block`` excludes
 substitution or a method its type derives by; a member without a type of its own takes its head's. A complex type whose
 content is empty and not mixed accepts no character data, whitespace included.
 
