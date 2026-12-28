@@ -8289,6 +8289,10 @@ static int xsd_value_valid(xsd_value_check *check, th_schema *schema, th_node *a
     return name.uri != NULL;
 }
 
+static int xsd_key_order(const void *left, const void *right) {
+    return dt_key_cmp(left, right);
+}
+
 /* The enumeration value of a derivation that is no value of its base, the base's own facets included (Datatypes
    4.3.5.4 enumeration valid restriction), or NULL. The base is the inline type a derivation narrows, else its named
    base, else the built-in its base attribute names. Once every value is one, the derivation keeps their keys, which
@@ -8335,6 +8339,8 @@ static th_node *xsd_stray_enumeration(xsd_value_check *check, th_schema *schema,
         keys[keyed++] = (strspan){copy, key.len, NULL};
     }
     if (keyed == entry->own->enum_count) {
+        /* sorted, a base's keys answer each value of a restriction that restates them in log steps */
+        qsort(keys, (size_t)keyed, sizeof(strspan), xsd_key_order);
         entry->own->keys = keys;
     }
     return NULL;

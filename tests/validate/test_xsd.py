@@ -12673,3 +12673,20 @@ def test_enumeration_restating_a_base_value_compiles(base: str, stated: str, res
     )
     schema = f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>'
     assert [check(schema, f"<r>{value}</r>").valid for value in (stated, restated)] == [True, True]
+
+
+@pytest.mark.parametrize(
+    ("base", "spell"),
+    [pytest.param("xs:int", "{}", id="int"), pytest.param("xs:token", "v{}", id="token")],
+)
+def test_restriction_of_a_long_enumeration_compiles_in_linear_steps(
+    work_steps: WorkSteps, base: str, spell: str
+) -> None:
+    # each restated value used to be looked up in the base's enumeration one value at a time
+    def text(count: int) -> str:
+        values = "".join(f'<xs:enumeration value="{spell.format(index)}"/>' for index in range(count))
+        types = f"{_restricts('a', base, values)}{_restricts('b', 'a', values)}"
+        return f'<xs:schema {_XS}>{types}<xs:element name="r" type="b"/></xs:schema>'
+
+    work_steps.assert_linear(lambda count: partial(XMLSchema, text(count)), (500, 2000))
+    assert [check(text(500), f"<r>{spell.format(value)}</r>").valid for value in (499, 500)] == [True, False]

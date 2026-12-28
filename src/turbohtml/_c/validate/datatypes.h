@@ -1332,7 +1332,7 @@ typedef struct facetset {
     int has_total_digits, has_fraction_digits;
     strspan *enums;
     Py_ssize_t enum_count, enum_cap;
-    const strspan *keys; /* the value key of each enumeration, once the schema has checked them; see dt_value_key */
+    const strspan *keys; /* the enumerations' value keys in dt_key_cmp order, once the schema has checked them */
     strspan *patterns;
     Py_ssize_t pattern_count, pattern_cap;
     unsigned fixed; /* the FACET_FIX_ bits of the facets whose fixed attribute is true */
@@ -1908,15 +1908,42 @@ static int pattern_step_matches(th_schema *schema, const strspan *patterns, Py_s
     return 0;
 }
 
-/* Whether a value is one of a derivation's enumerations: by its key (dt_value_key) when it has one and the schema has
-   keyed the enumerations, else as written. */
+/* The order value keys sort in: the shorter first, then by their first differing character. */
+static int dt_key_cmp(const strspan *left, const strspan *right) {
+    if (left->len != right->len) {
+        return left->len < right->len ? -1 : 1;
+    }
+    for (Py_ssize_t index = 0; index < left->len; index++) {
+        if (left->ptr[index] != right->ptr[index]) {
+            return left->ptr[index] < right->ptr[index] ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+/* Whether a value is one of a derivation's enumerations: by its key (dt_value_key) among the keys the schema sorted
+   when it has keyed the enumerations, else as written. */
 static int facet_enumerates(const facetset *set, const Py_UCS4 *value, Py_ssize_t len, const strspan *key) {
-    const int keyed = key != NULL && set->keys != NULL;
-    const strspan *items = keyed ? set->keys : set->enums;
-    const Py_UCS4 *text = keyed ? key->ptr : value;
-    const Py_ssize_t text_len = keyed ? key->len : len;
+    if (key != NULL && set->keys != NULL) {
+        Py_ssize_t low = 0, high = set->enum_count;
+        while (low < high) {
+            TH_WORK_STEP();
+            const Py_ssize_t middle = low + (high - low) / 2;
+            const int order = dt_key_cmp(key, &set->keys[middle]);
+            if (order == 0) {
+                return 1;
+            }
+            if (order < 0) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        return 0;
+    }
     for (Py_ssize_t index = 0; index < set->enum_count; index++) {
-        if (u_eq_u(text, text_len, items[index].ptr, items[index].len)) {
+        TH_WORK_STEP();
+        if (u_eq_u(value, len, set->enums[index].ptr, set->enums[index].len)) {
             return 1;
         }
     }
