@@ -50,6 +50,12 @@ not place against a bound fails the facet, and so does every value when the boun
 1.0 part 2 makes ``NaN`` equal to itself and unordered with every other ``xs:float`` or ``xs:double`` value, so an
 inclusive ``NaN`` bound admits only ``NaN``, and an exclusive ``NaN`` bound admits no value.
 
+A simple-type restriction may only narrow its base. Compilation raises :class:`ValueError` for a ``whiteSpace``, length,
+bound or digit facet that widens what the base allows, including the bounds of the built-in integer types, so
+``xs:byte`` with ``maxInclusive="1000"`` fails, and for a facet the base marks ``fixed`` that the restriction changes.
+Two checks are not made: an ``enumeration`` value need not be among the base's ``enumeration`` values, and a bound need
+not be a value of the base type. A bound the base's order cannot place against the base's bound is not compared.
+
 An ``xs:any`` particle matches one child element for each occurrence its ``minOccurs`` and ``maxOccurs`` allow, when the
 ``namespace`` attribute admits the element's namespace. ``processContents="strict"``, the default, requires a global
 element declaration for the matched element or an ``xsi:type`` to validate it against, ``lax`` validates it only when
@@ -63,10 +69,14 @@ names a built-in type or a type of the schema's target namespace. On a declared 
 the declared type by methods that neither the declaration's ``block`` (else the schema's ``blockDefault``) nor the
 declared type's ``block`` excludes; an element assessed laxly takes the named type as it is. ``xsi:nil`` is allowed only
 on a ``nillable`` declaration. A nil element has no element or character children and its declaration no ``fixed``
-value; its attributes are still checked. ``xsi:schemaLocation`` and ``xsi:noNamespaceSchemaLocation`` are ignored: the
-validator never loads another schema. An element declared ``abstract`` is invalid wherever it appears, and so is an
-element whose type is an abstract complex type, unless ``xsi:type`` names a concrete type derived from it. A global
-element stands in for every head its ``substitutionGroup`` chain reaches, unless the head's ``block`` excludes
+value; its attributes are still checked, and it takes no ``default``. An element with no character or element children
+is validated against its declaration's ``fixed`` or ``default`` value, read by the type it has, ``xsi:type`` included.
+Mixed content under a ``fixed`` value holds no child element and, unless empty, exactly that text. A declaration cannot
+have both, and with either its type must be simple, have simple content, or have mixed content that can be empty; the
+value itself is checked only when an element takes it. ``xsi:schemaLocation`` and ``xsi:noNamespaceSchemaLocation`` are
+ignored: the validator never loads another schema. An element declared ``abstract`` is invalid wherever it appears, and
+so is an element whose type is an abstract complex type, unless ``xsi:type`` names a concrete type derived from it. A
+global element stands in for every head its ``substitutionGroup`` chain reaches, unless the head's ``block`` excludes
 substitution or a method its type derives by; a member without a type of its own takes its head's. A complex type whose
 content is empty and not mixed accepts no character data, whitespace included.
 
@@ -132,20 +142,21 @@ A counted particle reads as that many copies of one particle: an ``a`` with ``mi
 an optional ``a`` breaks the rule after the second ``a``, while with ``maxOccurs="2"`` it does not. A particle that
 takes no child -- ``maxOccurs="0"``, an empty ``xs:choice``, an ``xs:any`` with ``namespace=""``, a reference to an
 abstract head without members -- competes with nothing, and neither does a particle reached only past one that takes no
-complete run. Validation still matches an abstract element against its reference and reports it as abstract. A group
-definition no content model reaches is not checked, though the anonymous types of its local elements are. The check
-compares what may follow one place of a particle at a time, so it misses a clash that needs two places of one particle
-open after the same children: one group that two references reach after the same children, or a counted particle whose
-rounds can end after different children. Such a model compiles, and validation tries both places. Each group definition
-and complex type has an allowance of its own: 16 steps and 96 bytes of scratch memory for each particle of its own
-model, plus 65,536 steps and 1 MiB. Nesting and wide models reach it early: 26 nested optional sequences of 20 elements
-(about 30 KB), 20 nested ``maxOccurs="2"`` sequences of 20, about 2,500 optional siblings in one sequence, a choice of
-about 4,000 elements, an ``xs:all`` of about 3,200 members, or about 1,100 optional group references. A model past it
-compiles unchecked, as does every type that uses it as a group or a base, and the check goes on with the other models,
-so a clash elsewhere still fails whether it is defined before or after. Schemas of many models that each spend most of
-their allowance meet a backstop for the whole check, 32 steps and 96 bytes for each element of the schema and 1 KiB for
-each model, plus about a million steps and 4 MiB, past which the rest of the schema compiles unchecked. Documents
-validate as they would after a passing check.
+complete run. Validation reads the model the same way: a child only an abstract declaration names fails the content
+model, and is reported as abstract too. A group definition no content model reaches is not checked, though the anonymous
+types of its local elements are. The check compares what may follow one place of a particle at a time, so it misses a
+clash that needs two places of one particle open after the same children: one group that two references reach after the
+same children, or a counted particle whose rounds can end after different children. Such a model compiles, and
+validation tries both places. Each group definition and complex type has an allowance of its own: 16 steps and 96 bytes
+of scratch memory for each particle of its own model, plus 65,536 steps and 1 MiB. Nesting and wide models reach it
+early: 26 nested optional sequences of 20 elements (about 30 KB), 20 nested ``maxOccurs="2"`` sequences of 20, about
+2,500 optional siblings in one sequence, a choice of about 4,000 elements, an ``xs:all`` of about 3,200 members, or
+about 1,100 optional group references. A model past it compiles unchecked, as does every type that uses it as a group or
+a base, and the check goes on with the other models, so a clash elsewhere still fails whether it is defined before or
+after. A backstop for the whole check, 32 steps and 96 bytes for each element of the schema and 1 KiB for each model,
+plus about a million steps and 4 MiB, stops it for the rest of the schema. Models that each stay inside their allowance
+still reach it: a clash in a type that follows 15 types of 24 nested optional sequences of 20 (434 KB), or 164 types of
+8 such levels (1.6 MB), compiles unchecked. Documents validate as they would after a passing check.
 
 Matching an XSD content model can leave several possible positions for the next child. Checking a particle against such
 a set costs one step per position; checking it at a single position is free. One validation call allows 1,000,000 steps,

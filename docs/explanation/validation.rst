@@ -52,10 +52,11 @@ model, so a clash elsewhere in the schema still fails wherever it is defined. A 
 but not only them: looking a name up past eight group tables walks every table that lists the name, so it grows with the
 other groups of the schema, and what an earlier model already worked out, such as a substitution group's members or
 whether two references clash, is not paid for again. The whole check also has a backstop of 32 steps and 96 bytes for
-each element of the schema and 1 KiB for each model, plus about a million steps and 4 MiB, for schemas of many models
-that each spend most of their own allowance; past it the check stops for the rest of the schema. Validating a document
-never relies on the check, so an unchecked model validates as it would without it, but it is no longer refused when two
-of its particles can take the same child.
+each element of the schema and 1 KiB for each model, plus about a million steps and 4 MiB; past it the check stops for
+the rest of the schema. Models well inside their own allowance reach it too: a clash in a type that follows 15 types of
+24 nested optional sequences of 20 elements (434 KB of schema), or 164 types of 8 such levels (1.6 MB), goes unchecked.
+Validating a document never relies on the check, so an unchecked model validates as it would without it, but it is no
+longer refused when two of its particles can take the same child.
 
 **RELAX NG** is a pattern algebra -- ``element``, ``attribute``, ``group``, ``choice``, ``interleave``, ``oneOrMore``,
 ``text``, ``data``, ``value``, ``list``, and ``ref`` -- and it is validated by James Clark's *derivative* algorithm
