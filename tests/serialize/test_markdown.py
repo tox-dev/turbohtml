@@ -15859,6 +15859,30 @@ def test_converter_tag_closed_before_the_text_keeps_its_escapes(opener: str, clo
 
 
 @pytest.mark.parametrize(
+    ("html", "converters", "expected"),
+    [
+        pytest.param(
+            "<p><b><code>``x\\</code></b></p>",
+            {"b": lambda _element, text: f"<a {text}"},
+            "<a ```&#32;``x&#92;&#32;```",
+            id="span-padding",
+        ),
+        pytest.param(
+            "<p><i><b><code>``x\\</code></b></i></p>",
+            {"b": lambda _element, text: f"<a {text}", "i": lambda _element, text: f"<x {text}"},
+            "<x <a ```&#32;``x&#92;&#32;```",
+            id="span-padding-read-again-by-the-parent",
+        ),
+    ],
+)
+def test_converter_backslash_before_a_referenced_space_takes_a_reference(
+    html: str, converters: dict[str, Converter], expected: str
+) -> None:
+    # `\&#32;` would read as an escaped `&` to the next reading, which would reference it again and lose the backslash
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected
+
+
+@pytest.mark.parametrize(
     ("markup", "tag", "converter"),
     [
         pytest.param(

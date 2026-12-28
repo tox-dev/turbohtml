@@ -10973,7 +10973,12 @@ static TH_NOINLINE PyObject *md_html_result(PyObject *result, md_origin *marks, 
         int pair = writer ? escaped == '\\' || escaped == '<' || escaped == '&' || escaped == '>' ||
                                 (tag && (escaped == '"' || escaped == '\'' || escaped == '='))
                           : kind == 0 && markdown && md_is_ascii_punct(escaped);
+        /* the writer's backslash before whitespace, which is the writer's too and becomes `&#32;`, would read as
+           escaping the `&` to a later pass, the parent's included, so it takes a reference too; raw HTML shows it as
+           written */
+        int slash = writer && !pair && spaces && md_tok_space(escaped);
         const char *reference = !writer                                          ? NULL
+                                : slash                                          ? "&#92;"
                                 : escaped == '<' || character == '<'             ? "&#60;"
                                 : escaped == '&'                                 ? "&#38;"
                                 : escaped == '>' || (inside && character == '>') ? "&#62;"
