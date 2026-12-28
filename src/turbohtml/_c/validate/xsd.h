@@ -3982,19 +3982,24 @@ static int xsd_emptiable(th_schema *schema, unsigned char *memo, th_node **stack
         th_node *node = stack[depth - 1];
         const xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
         unsigned char *verdict = &memo[own - schema->xnodes];
-        if (*verdict == 0 && (own->minimum == 0 || own->maximum == 0)) {
-            *verdict = 1;
-        } else if (*verdict == 0 && (own->kind == XSD_ELEMENT || own->kind == XSD_ANY)) {
-            *verdict = 2;
-        }
         if (*verdict != 0) {
             depth--;
             continue;
         }
+        /* maxOccurs="0" comes only with minOccurs="0" (p-props-correct 2.1) */
+        if (own->minimum == 0) {
+            *verdict = 1;
+            continue;
+        }
+        if (own->kind == XSD_ELEMENT || own->kind == XSD_ANY) {
+            *verdict = 2;
+            continue;
+        }
         if (own->kind == XSD_GROUP) {
             th_node *model = xsd_group_model(schema, node);
+            /* a group with no model group matches no content, as xsd_match_occurs reads it */
             const unsigned char found =
-                model == NULL ? 1 : memo[xsd_xnode(schema, schema_node_qname(schema, model)) - schema->xnodes];
+                model == NULL ? 2 : memo[xsd_xnode(schema, schema_node_qname(schema, model)) - schema->xnodes];
             if (found == 0) {
                 stack[depth] = model;
                 at[depth++] = 0;

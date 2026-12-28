@@ -12048,6 +12048,25 @@ def test_fixed_value_of_mixed_content(declaration: str, document: str, messages:
             "element 'r' has a default or fixed value, but its type's mixed content cannot be empty",
             id="mixed-base-required-child",
         ),
+        pytest.param(
+            '<xs:complexType name="b" mixed="true"/><xs:element name="r" default="a"><xs:complexType mixed="true">'
+            '<xs:complexContent mixed="true"><xs:extension base="b"><xs:sequence><xs:element name="c"/></xs:sequence>'
+            "</xs:extension></xs:complexContent></xs:complexType></xs:element>",
+            "element 'r' has a default or fixed value, but its type's mixed content cannot be empty",
+            id="mixed-extension-required-child",
+        ),
+        pytest.param(
+            '<xs:group name="g"/><xs:element name="r" default="a"><xs:complexType mixed="true"><xs:group ref="g"/>'
+            "</xs:complexType></xs:element>",
+            "element 'r' has a default or fixed value, but its type's mixed content cannot be empty",
+            id="mixed-group-without-model-group",
+        ),
+        pytest.param(
+            '<xs:element name="r" default="a"><xs:complexType mixed="true"><xs:sequence><xs:any/></xs:sequence>'
+            "</xs:complexType></xs:element>",
+            "element 'r' has a default or fixed value, but its type's mixed content cannot be empty",
+            id="mixed-required-wildcard",
+        ),
     ],
 )
 def test_value_constraint_needs_content_to_hold_it(declarations: str, message: str) -> None:
