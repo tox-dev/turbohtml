@@ -35,8 +35,10 @@
 #define TH_FRAME_ADDRESS() ((uintptr_t)__builtin_frame_address(0))
 #endif
 
-#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
-/* The platforms whose threads report their stack bounds; elsewhere callers fall back to a level count. */
+#if (defined(__linux__) || defined(__APPLE__) || defined(_WIN32)) && !defined(TH_NO_STACK_BOUNDS)
+/* The platforms whose threads report their stack bounds; elsewhere callers fall back to a level count.
+   TH_NO_STACK_BOUNDS builds that fallback on a platform that has bounds, so CI compiles what illumos and the BSDs do.
+ */
 #define TH_STACK_FLOOR 1
 
 #if defined(_WIN32)

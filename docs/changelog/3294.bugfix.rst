@@ -1,0 +1,2 @@
+Build again on illumos, the BSDs and other platforms whose threads do not report their stack bounds: the JavaScript
+minifier called a helper that exists only on Linux, macOS and Windows.

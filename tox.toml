@@ -298,10 +298,10 @@ description = "compile the C extension with -Werror so any -Wall/-Wextra warning
 package = "skip"  # the throwaway wheel below is the gate; nothing installs it
 deps = []  # uv build pulls meson-python/meson/ninja in its own isolated build env
 dependency_groups = []  # no test deps; this env only compiles
-# CC lets CI pick gcc vs clang; INCLUDE/LIB/LIBPATH forward the MSVC toolchain env that
+# CC lets CI pick gcc vs clang and CFLAGS a build variant; INCLUDE/LIB/LIBPATH forward the MSVC toolchain env that
 # msvc-dev-cmd activates for the Windows arm64 cell, which tox would otherwise strip so cl
 # compiles with no headers or libs (on x64 meson self-detects MSVC via vswhere and needs none)
-pass_env = [ "CC", "INCLUDE", "LIB", "LIBPATH" ]
+pass_env = [ "CC", "CFLAGS", "INCLUDE", "LIB", "LIBPATH" ]
 commands_pre = []  # this env builds with -Werror itself; skip the inherited coverage install
 # uv build (the same path users hit) streams every ninja compile line and the warning that
 # trips -Werror, and its meson-python backend writes the native file that locates Python on
