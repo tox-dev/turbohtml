@@ -4159,6 +4159,27 @@ static void xsd_element_value(valctx *ctx, th_node *instance, th_node *decl, int
     }
 }
 
+/* An element of mixed content whose declaration fixes its value has no element children, and its text, unless it has
+   none and takes the fixed value, is that value as written (§3.3.4 clause 5.2.2). */
+static void xsd_mixed_fixed(valctx *ctx, th_node *instance, th_node *decl) {
+    Py_ssize_t fixed_len = 0;
+    const Py_UCS4 *fixed = xsd_attr(ctx->schema->tree, decl, "fixed", &fixed_len);
+    if (fixed == NULL) {
+        return;
+    }
+    for (th_node *child = instance->first_child; child != NULL; child = child->next_sibling) {
+        if (child->type == TH_NODE_ELEMENT) {
+            report(ctx, instance, "structure", "an element with a fixed value must not contain child elements");
+            return;
+        }
+    }
+    Py_ssize_t len = 0;
+    const Py_UCS4 *text = element_text(ctx, instance, &len);
+    if (len > 0 && !u_eq_u(text, len, fixed, fixed_len)) {
+        report(ctx, instance, "structure", "element must equal its fixed value");
+    }
+}
+
 static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, th_node *ctype, xsd_frame *frame) {
     th_schema *schema = ctx->schema;
     th_tree *inst = ctx->tree;
@@ -4166,6 +4187,7 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
     const int any_type = xsd_extends_any_type(schema, ctype);
     xsd_validate_attrs(ctx, instance, ctype, &declared, any_type);
     if (any_type) {
+        xsd_mixed_fixed(ctx, instance, decl);
         xsd_queue_lax_children(ctx, instance, frame);
         return;
     }
@@ -4185,7 +4207,9 @@ static void xsd_validate_complex(valctx *ctx, th_node *instance, th_node *decl, 
     Py_ssize_t nbase = 0;
     th_node *model = xsd_effective_model(schema, ctype, NULL, &nbase);
     int mixed = xsd_is_mixed(schema, ctype);
-    if (!mixed) {
+    if (mixed) {
+        xsd_mixed_fixed(ctx, instance, decl);
+    } else {
         /* element-only content allows whitespace between the children, empty content allows none (cvc-complex-type
            clause 2.1); an empty CDATA section holds no character */
         int empty = -1;
@@ -4483,10 +4507,7 @@ static void xsd_validate_typed(valctx *ctx, th_node *instance, th_node *decl, in
     }
     if (def->complex) {
         xsd_validate_lax(ctx, instance, frame);
-        Py_ssize_t len = 0;
-        if (xsd_attr(ctx->schema->tree, decl, "fixed", &len) != NULL) {
-            xsd_element_value(ctx, instance, decl, DT_STRING, NULL);
-        }
+        xsd_mixed_fixed(ctx, instance, decl);
         return;
     }
     if (instance->attr_count > 0) {

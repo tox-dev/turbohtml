@@ -11937,3 +11937,52 @@ def test_empty_element_takes_its_default(declarations: str, document: str, *, va
     # Structures 3.3.4 Element Locally Valid (Element) clause 5.1: an element with no character or element children is
     # validated against its declaration's default, as its type reads it; a nil one is not (clause 3.2)
     assert check(f"<xs:schema {_XS}>{declarations}</xs:schema>", document).valid is valid
+
+
+_MIXED: Final[str] = '<xs:complexType mixed="true"><xs:sequence><xs:element name="c" minOccurs="0"/></xs:sequence>'
+
+
+@pytest.mark.parametrize(
+    ("declaration", "document", "messages"),
+    [
+        pytest.param(
+            f'<xs:element name="r" fixed="hi">{_MIXED}</xs:complexType></xs:element>', "<r>hi</r>", [], id="equal"
+        ),
+        pytest.param(f'<xs:element name="r" fixed="hi">{_MIXED}</xs:complexType></xs:element>', "<r/>", [], id="empty"),
+        pytest.param(
+            f'<xs:element name="r" fixed="hi">{_MIXED}</xs:complexType></xs:element>',
+            "<r> hi</r>",
+            ["element must equal its fixed value"],
+            id="as-written",
+        ),
+        pytest.param(
+            f'<xs:element name="r" fixed="hi">{_MIXED}</xs:complexType></xs:element>',
+            "<r>hi<c/></r>",
+            ["an element with a fixed value must not contain child elements"],
+            id="child-element",
+        ),
+        pytest.param(
+            '<xs:element name="r" fixed="hi"/>',
+            "<r>ho</r>",
+            ["element must equal its fixed value"],
+            id="any-type",
+        ),
+        pytest.param(
+            '<xs:element name="r" fixed="hi"/>',
+            "<r><c/></r>",
+            ["an element with a fixed value must not contain child elements"],
+            id="any-type-child-element",
+        ),
+        pytest.param(
+            '<xs:element name="r" fixed="hi"><xs:complexType><xs:complexContent><xs:extension base="xs:anyType"/>'
+            "</xs:complexContent></xs:complexType></xs:element>",
+            "<r>ho</r>",
+            ["element must equal its fixed value"],
+            id="extends-any-type",
+        ),
+    ],
+)
+def test_fixed_value_of_mixed_content(declaration: str, document: str, messages: list[str]) -> None:
+    # Structures 3.3.4 clause 5.2.2: mixed content under a fixed value holds no element and, unless empty, that value
+    result = check(f"<xs:schema {_XS}>{declaration}</xs:schema>", document)
+    assert [error.message for error in result.errors] == messages
