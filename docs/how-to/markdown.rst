@@ -261,7 +261,9 @@ nine digits and ``.`` or ``)``) followed by a space or a tab. ``"-\t<div>"`` ope
 ``"-<pre>"`` is a paragraph that holds an inline tag. The rewrite of the element's text above reads less: it finds an
 HTML block only after up to three spaces at the head of a line, so on the lines of a block that the converter opens
 after a tab or after container markers of its own, as in ``"> <div>"``, ``"- <pre>"``, ``"1. <details>"`` or
-``"-\t<div>"``, the element's text keeps its Markdown escapes, which the block shows as written.
+``"-\t<div>"``, the element's text is not rewritten: the block passes it on as raw HTML, where its backslash escapes do
+nothing, so an escaped ``<img onerror=...>`` there becomes live markup. A converter must not open an HTML block that way
+around the element's text, or must escape that text itself.
 
 Whitespace that a returned text puts right after a list item's marker moves the column where a reader starts the item's
 content. With one to four columns after the marker, the content starts past them, and the writer indents the item's
