@@ -2400,6 +2400,13 @@ def test_restriction_keeping_a_fixed_facet_compiles(types: str, value: str) -> N
             id="max-inclusive-at-max-exclusive",
         ),
         pytest.param(
+            "xs:int",
+            '<xs:maxInclusive value="5"/>',
+            '<xs:minExclusive value="5"/>',
+            "minExclusive",
+            id="min-exclusive-at-max-inclusive",
+        ),
+        pytest.param(
             "xs:decimal",
             '<xs:minInclusive value="5"/>',
             '<xs:minInclusive value="2.5"/>',

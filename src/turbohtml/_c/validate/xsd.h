@@ -7921,11 +7921,13 @@ static int xsd_facet_same(int id, const facetset *left, const facetset *right, i
 
 /* Which comparisons of a derivation's bound against its base's break the facets' valid-restriction rules (Datatypes
    4.3.7.4-4.3.10.4), by RANGE_ slot of the derivation's bound and then of the base's: bit 0 when below, bit 1 when
-   equal, bit 2 when above. */
+   equal, bit 2 when above. A derivation's {facets} hold the base's bounds it does not restate, so a minExclusive equal
+   to the base's maxInclusive also breaks minExclusive < maxInclusive of 4.3.9.4, which clause 2 of its valid
+   restriction, refusing only one above, leaves out. */
 static const unsigned char XSD_BOUND_RULES[RANGE_COUNT][RANGE_COUNT] = {
     [RANGE_MIN_INCLUSIVE] = {1, 4, 3, 6},
     [RANGE_MAX_INCLUSIVE] = {1, 4, 3, 6},
-    [RANGE_MIN_EXCLUSIVE] = {1, 4, 1, 6},
+    [RANGE_MIN_EXCLUSIVE] = {1, 6, 1, 6},
     [RANGE_MAX_EXCLUSIVE] = {3, 4, 3, 4},
 };
 
