@@ -35,10 +35,9 @@
 #define TH_FRAME_ADDRESS() ((uintptr_t)__builtin_frame_address(0))
 #endif
 
-#if (defined(__linux__) || defined(__APPLE__) || defined(_WIN32)) && !defined(TH_NO_STACK_BOUNDS)
+#if (defined(__linux__) || defined(__APPLE__) || defined(_WIN32) || defined(__sun)) && !defined(TH_NO_STACK_BOUNDS)
 /* The platforms whose threads report their stack bounds; elsewhere callers fall back to a level count.
-   TH_NO_STACK_BOUNDS builds that fallback on a platform that has bounds, so CI compiles what illumos and the BSDs do.
- */
+   TH_NO_STACK_BOUNDS builds that fallback on a platform that has bounds, so CI compiles what the BSDs do. */
 #define TH_STACK_FLOOR 1
 
 #if defined(_WIN32)
@@ -54,6 +53,10 @@ __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(th_ulong_ptr *l
 #else
 #include <pthread.h>
 #define TH_STACK_THREAD_LOCAL _Thread_local
+#endif
+#if defined(__sun)
+#include <signal.h>
+#include <thread.h>
 #endif
 #if defined(__linux__) && !defined(__GLIBC__) && !defined(__ANDROID__)
 #include <string.h>
@@ -85,6 +88,13 @@ static TH_NOINLINE TH_STACK_UNUSED uintptr_t th_stack_floor(void) {
     pthread_t self = pthread_self();
     size_t size = pthread_get_stacksize_np(self);
     uintptr_t lowest = (uintptr_t)pthread_get_stackaddr_np(self) - size; /* the address is the stack's high end */
+#elif defined(__sun)
+    stack_t segment;
+    if (thr_stksegment(&segment) != 0 || segment.ss_size >= (uintptr_t)segment.ss_sp) {
+        return known = 1; /* no bounds, or a first thread whose stack has no limit: no frame lies below 1 */
+    }
+    size_t size = segment.ss_size;
+    uintptr_t lowest = (uintptr_t)segment.ss_sp - size; /* illumos reports the stack's high end */
 #else
     pthread_attr_t attr;
     if (pthread_getattr_np(pthread_self(), &attr) != 0) { /* GCOVR_EXCL_BR_LINE: fails only without /proc or memory */

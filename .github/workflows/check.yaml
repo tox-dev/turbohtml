@@ -368,6 +368,25 @@ jobs:
           python -m pytest -n logical --dist worksteal --durations 10 -p no:cacheprovider --ignore=tests/conformance --ignore=tests/_html/fuzz/test_self_test.py tests
         env:
           PYTHONHASHSEED: "0"
+  illumos:
+    # illumos reports a thread's stack bounds through its own call and ships no wheels, so the build from source and the
+    # stack guards need a run there; GitHub hosts no illumos runner, so the job boots OmniOS in a VM
+    name: 🧪 3.13 - illumos
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 📥 Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 🧪 Build and run the suite on OmniOS
+        uses: vmactions/omnios-vm@v1.3.8
+        with:
+          usesh: true
+          mem: 12288
+          prepare: >-
+            pkg install build-essential git curl runtime/python-313 ooce/developer/ninja library/libxml2 library/libxslt developer/pkg-config
+          run: bash tools/illumos_ci.sh
   preprocess-identity:
     name: 🧪 production preprocessing identity
     runs-on: ubuntu-24.04
@@ -662,6 +681,7 @@ jobs:
       - bits32
       - pydebug
       - musl
+      - illumos
       - preprocess-identity
       - fuzz-smoke
       - check
