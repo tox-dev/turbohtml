@@ -12604,3 +12604,72 @@ def test_simple_type_chain_past_the_limit_is_refused() -> None:
     message = r"^simple type 'd' derives through more than 100 base types; flatten the schema or shorten the chain$"
     with pytest.raises(ValueError, match=message):
         XMLSchema(_int_chain(101, ""))
+
+
+@pytest.mark.parametrize(
+    ("base", "enumeration", "value", "valid"),
+    [
+        pytest.param("xs:int", "1", "01", True, id="int-leading-zero"),
+        pytest.param("xs:int", "1", "+1", True, id="int-plus-sign"),
+        pytest.param("xs:int", "0", "-0", True, id="int-negative-zero"),
+        pytest.param("xs:int", "1", "2", False, id="int-other-value"),
+        pytest.param("xs:decimal", "1", "1.0", True, id="decimal-trailing-zero"),
+        pytest.param("xs:decimal", "1.5", "1.50", True, id="decimal-fraction"),
+        pytest.param("xs:float", "1", "1.0E0", True, id="float-exponent"),
+        pytest.param("xs:float", "0.1", "0.10000000149011612", True, id="float-rounds-to-float"),
+        pytest.param("xs:double", "0.1", "0.10000000149011612", False, id="double-keeps-precision"),
+        pytest.param("xs:double", "0", "-0", True, id="double-one-zero"),
+        pytest.param("xs:double", "NaN", "NaN", True, id="double-nan-equals-itself"),
+        pytest.param("xs:date", "2000-01-01Z", "2000-01-01+00:00", True, id="date-utc-offset"),
+        pytest.param("xs:dateTime", "2000-01-01T12:00:00Z", "2000-01-01T13:00:00+01:00", True, id="date-time-zone"),
+        pytest.param("xs:dateTime", "2000-01-02T00:00:00", "2000-01-01T24:00:00", True, id="date-time-hour-24"),
+        pytest.param("xs:date", "2000-01-01", "2000-01-01Z", False, id="date-with-and-without-zone"),
+        pytest.param("xs:time", "12:00:00.5", "12:00:00.50", True, id="time-fraction"),
+        pytest.param("xs:gYear", "2000Z", "2000+00:00", True, id="g-year"),
+        pytest.param("xs:duration", "P1D", "PT24H", True, id="duration-day-in-hours"),
+        pytest.param("xs:duration", "P1Y", "P12M", True, id="duration-year-in-months"),
+        pytest.param("xs:duration", "P1M", "P30D", False, id="duration-month-not-days"),
+        pytest.param("xs:hexBinary", "0A", "0a", True, id="hex-binary-case"),
+        pytest.param("xs:base64Binary", "AQ==", "AQ ==", True, id="base64-binary-space"),
+        pytest.param("xs:string", "a", "a ", False, id="string-as-written"),
+        pytest.param("xs:token", "a b", " a  b ", True, id="token-after-collapse"),
+        pytest.param("xs:anyURI", "a", "a", True, id="any-uri"),
+        pytest.param("xs:NMTOKENS", "a b", " a  b ", True, id="built-in-list"),
+        pytest.param("int-list", "1 2", "01 +2", True, id="list-items"),
+        pytest.param("int-list", "1 2", "1", False, id="list-length"),
+        pytest.param("int-or-string", "1", "01", True, id="union-member-value"),
+        pytest.param("int-or-string", "a", "a", True, id="union-string-member"),
+        pytest.param("int-or-string", "1", "x", False, id="union-other-member"),
+        pytest.param("boolean-or-int", "true", "1", True, id="union-boolean-member"),
+        pytest.param("boolean-or-int", "true", "0", False, id="union-boolean-other-value"),
+    ],
+)
+def test_enumeration_matches_in_the_value_space(base: str, enumeration: str, value: str, *, valid: bool) -> None:
+    # Datatypes 4.3.5.4: an enumeration value stands for a value, so equal values match however they are written
+    facets = f'<xs:enumeration value="{enumeration}"/>'
+    types = (
+        '<xs:simpleType name="int-list"><xs:list itemType="xs:int"/></xs:simpleType>'
+        '<xs:simpleType name="int-or-string"><xs:union memberTypes="xs:int xs:string"/></xs:simpleType>'
+        '<xs:simpleType name="boolean-or-int"><xs:union memberTypes="xs:boolean xs:int"/></xs:simpleType>'
+    )
+    schema = f'<xs:schema {_XS}>{types}{_restricts("e", base, facets)}<xs:element name="r" type="e"/></xs:schema>'
+    assert check(schema, f"<r>{value}</r>").valid is valid
+
+
+@pytest.mark.parametrize(
+    ("base", "stated", "restated"),
+    [
+        pytest.param("xs:int", "1", "01", id="int"),
+        pytest.param("xs:decimal", "1", "1.0", id="decimal"),
+        pytest.param("xs:date", "2000-01-01Z", "2000-01-01+00:00", id="date"),
+        pytest.param("int-list", "1 2", "01 2", id="list"),
+    ],
+)
+def test_enumeration_restating_a_base_value_compiles(base: str, stated: str, restated: str) -> None:
+    types = (
+        '<xs:simpleType name="int-list"><xs:list itemType="xs:int"/></xs:simpleType>'
+        f"{_restricts('b', base, f'<xs:enumeration value={stated!r}/>')}"
+        f"{_restricts('d', 'b', f'<xs:enumeration value={restated!r}/>')}"
+    )
+    schema = f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>'
+    assert [check(schema, f"<r>{value}</r>").valid for value in (stated, restated)] == [True, True]

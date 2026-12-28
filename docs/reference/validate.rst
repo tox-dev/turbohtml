@@ -56,8 +56,11 @@ bound or digit facet that widens what the base allows, including the bounds of t
 facet must apply to the base: ``length`` on ``xs:int``, a bound on a list, or ``whiteSpace`` on a union fails. A bound
 must be a value of the built-in type the restriction derives from, so ``maxInclusive="x"`` on ``xs:int`` fails; the
 base's own facets do not limit it, as a restriction may restate the base's ``maxExclusive``. An ``enumeration`` value
-must be a value of the base, its facets included, so a value outside the base's own ``enumeration`` fails. A bound the
-base's order cannot place against the base's bound, such as ``NaN``, is not compared.
+must be a value of the base, its facets included, so a value outside the base's own ``enumeration`` fails. Values match
+an ``enumeration`` by value, not as written: ``01`` and ``+1`` equal ``1`` for ``xs:int``, ``1.0`` equals ``1`` for
+``xs:decimal``, ``2000-01-01+00:00`` equals ``2000-01-01Z``, and ``PT24H`` equals ``P1D``. A string, ``xs:anyURI``,
+``xs:QName`` or ``xs:NOTATION`` value matches as written after its whitespace rule. A bound the base's order cannot
+place against the base's bound, such as ``NaN``, is not compared.
 
 An ``xs:any`` particle matches one child element for each occurrence its ``minOccurs`` and ``maxOccurs`` allow, when the
 ``namespace`` attribute admits the element's namespace. ``processContents="strict"``, the default, requires a global

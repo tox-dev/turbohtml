@@ -688,6 +688,7 @@ typedef struct {
     int failed;
     int collect_errors;
     Py_ssize_t error_count;
+    int want_key; /* the XSD simple-type check under way leaves its value's key in the key buffer */
 } valctx;
 
 static void report(valctx *ctx, th_node *node, const char *type, const char *fmt, ...) {
@@ -995,6 +996,10 @@ typedef struct th_schema {
     /* the buffer one validate() call copies a long number into to convert it; see dt_value_double */
     char *number_buffer;
     Py_ssize_t number_cap;
+    /* the buffer one validate() call writes value keys into, and the characters it holds and has room for; see
+       dt_key_room */
+    Py_UCS4 *key_buffer;
+    Py_ssize_t key_len, key_cap;
     /* Position sets released by the matcher, grouped by the power of two they can hold. */
     struct posset_spare *posset_spares[sizeof(size_t) * CHAR_BIT];
     /* the xs:any particle that consumed each child of the complex element a validate() call matches */
@@ -1700,6 +1705,8 @@ static void schema_session(th_schema *local, const th_schema *schema) {
     local->ws_cap = 0;
     local->number_buffer = NULL;
     local->number_cap = 0;
+    local->key_buffer = NULL;
+    local->key_len = local->key_cap = 0;
     memset(local->posset_spares, 0, sizeof(local->posset_spares));
     local->edecl_items = NULL;
     local->edecl_cap = 0;
@@ -1892,7 +1899,7 @@ static TH_NOINLINE PyObject *schema_validate(PyObject *module, PyObject *args, P
         }
         memcpy(local.defines.items, schema->defines.items, bytes);
     }
-    valctx ctx = {errors, tree, &local, {NULL, 0, 0}, 0, collect_errors, 0};
+    valctx ctx = {errors, tree, &local, {NULL, 0, 0}, 0, collect_errors, 0, 0};
     th_node *root = node->type == TH_NODE_DOCUMENT ? document_root(tree) : node;
     local.instance_root = root;
     Py_BEGIN_CRITICAL_SECTION(turbohtml_node_handle(node_obj));
