@@ -2832,8 +2832,10 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
     }
     const Py_ssize_t units = dt_is_list(facets->base_id) ? dt_list_count(norm, norm_len) : norm_len;
     const Py_ssize_t key_start = schema->key_len;
-    const int keyed =
-        (ctx->want_key || levels->enum_count > 0) && dt_value_key(schema, facets->base_id, norm, norm_len) == 0;
+    const int keyed = ctx->want_key || levels->enum_count > 0;
+    if (keyed && dt_value_key(schema, facets->base_id, norm, norm_len) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
+        return -1;                                                            /* GCOVR_EXCL_LINE */
+    }
     const strspan key = {schema->key_buffer + key_start, schema->key_len - key_start, NULL};
     const int passed = facet_check(ctx, node, facets, levels, norm, norm_len, units, keyed ? &key : NULL);
     if (!ctx->want_key) {

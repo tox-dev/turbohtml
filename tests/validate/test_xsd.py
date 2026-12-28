@@ -12567,6 +12567,12 @@ def test_fixed_value_of_an_untyped_element_read_by_xsi_type(
         pytest.param(_restricts("a", "xs:int", '<xs:length value="1"/>'), id="facet-that-does-not-apply"),
         pytest.param(_restricts("a", "xs:int", '<xs:maxInclusive value="x"/>'), id="bound-that-is-no-value"),
         pytest.param(_restricts("a", "upto5", '<xs:maxInclusive value="x"/>'), id="bound-against-the-base-bound"),
+        pytest.param(
+            '<xs:element name="z"><xs:simpleType><xs:restriction><xs:simpleType><xs:restriction base="xs:int">'
+            '<xs:maxInclusive value="x"/></xs:restriction></xs:simpleType><xs:maxInclusive value="5"/>'
+            "</xs:restriction></xs:simpleType></xs:element>",
+            id="bound-against-an-inline-bound-that-is-no-value",
+        ),
         pytest.param(_restricts("a", "xs:int", '<xs:enumeration value="x"/>'), id="enumeration-off-the-base"),
         pytest.param('<xs:element name="z" type="xs:int" default="x"/>', id="element-default"),
         pytest.param('<xs:attribute name="z" type="xs:int" fixed="x"/>', id="attribute-fixed"),
@@ -12626,6 +12632,7 @@ def test_long_simple_type_chain_compiles_in_linear_steps(work_steps: WorkSteps) 
     ("base", "enumeration", "value", "valid"),
     [
         pytest.param("xs:int", "1", "01", True, id="int-leading-zero"),
+        pytest.param("xs:int", "-1", "-01", True, id="int-negative"),
         pytest.param("xs:int", "1", "+1", True, id="int-plus-sign"),
         pytest.param("xs:int", "0", "-0", True, id="int-negative-zero"),
         pytest.param("xs:int", "1", "2", False, id="int-other-value"),
@@ -12642,17 +12649,24 @@ def test_long_simple_type_chain_compiles_in_linear_steps(work_steps: WorkSteps) 
         pytest.param("xs:date", "2000-01-01", "2000-01-01Z", False, id="date-with-and-without-zone"),
         pytest.param("xs:time", "12:00:00.5", "12:00:00.50", True, id="time-fraction"),
         pytest.param("xs:gYear", "2000Z", "2000+00:00", True, id="g-year"),
+        pytest.param("xs:date", "300000000-01-01", "300000000-01-01", True, id="date-past-exact-seconds"),
+        pytest.param("xs:duration", "P300000000000000000Y", "P300000000000000000Y", True, id="duration-past-exact"),
+        pytest.param("xs:duration", "PT300000000000000000S", "PT300000000000000000S", True, id="seconds-past-exact"),
         pytest.param("xs:duration", "P1D", "PT24H", True, id="duration-day-in-hours"),
         pytest.param("xs:duration", "P1Y", "P12M", True, id="duration-year-in-months"),
         pytest.param("xs:duration", "P1M", "P30D", False, id="duration-month-not-days"),
         pytest.param("xs:hexBinary", "0A", "0a", True, id="hex-binary-case"),
         pytest.param("xs:base64Binary", "AQ==", "AQ ==", True, id="base64-binary-space"),
+        pytest.param("xs:base64Binary", "az+/09AZ", "az+/ 09AZ", True, id="base64-binary-every-character"),
+        pytest.param("xs:QName", "a", "a", True, id="qname"),
+        pytest.param("xs:NOTATION", "n", "n", True, id="notation"),
         pytest.param("xs:string", "a", "a ", False, id="string-as-written"),
         pytest.param("xs:token", "a b", " a  b ", True, id="token-after-collapse"),
         pytest.param("xs:anyURI", "a", "a", True, id="any-uri"),
         pytest.param("xs:NMTOKENS", "a b", " a  b ", True, id="built-in-list"),
         pytest.param("int-list", "1 2", "01 +2", True, id="list-items"),
         pytest.param("int-list", "1 2", "1", False, id="list-length"),
+        pytest.param("int-list", "1 2", "1 x", False, id="list-invalid-item"),
         pytest.param("int-or-string", "1", "01", True, id="union-member-value"),
         pytest.param("int-or-string", "a", "a", True, id="union-string-member"),
         pytest.param("int-or-string", "1", "x", False, id="union-other-member"),
@@ -12667,6 +12681,7 @@ def test_enumeration_matches_in_the_value_space(base: str, enumeration: str, val
         '<xs:simpleType name="int-list"><xs:list itemType="xs:int"/></xs:simpleType>'
         '<xs:simpleType name="int-or-string"><xs:union memberTypes="xs:int xs:string"/></xs:simpleType>'
         '<xs:simpleType name="boolean-or-int"><xs:union memberTypes="xs:boolean xs:int"/></xs:simpleType>'
+        '<xs:notation name="n" public="p"/>'
     )
     schema = f'<xs:schema {_XS}>{types}{_restricts("e", base, facets)}<xs:element name="r" type="e"/></xs:schema>'
     assert check(schema, f"<r>{value}</r>").valid is valid
@@ -12706,3 +12721,20 @@ def test_restriction_of_a_long_enumeration_compiles_in_linear_steps(
 
     work_steps.assert_linear(lambda count: partial(XMLSchema, text(count)), (500, 2000))
     assert [check(text(500), f"<r>{spell.format(value)}</r>").valid for value in (499, 500)] == [True, False]
+
+
+def test_enumeration_check_out_of_pattern_steps_matches_as_written() -> None:
+    # the compile cannot key a value it ran out of pattern steps on, so the derivation compares values as written; the
+    # padding buys the document the pattern steps the compile check lacked
+    pattern = _restricts("p", "xs:string", '<xs:pattern value="(b?){300000}"/>')
+    listed = _restricts("q", "p", f'<xs:enumeration value="{"b" * 1000}"/><xs:enumeration value="b"/>')
+    root = (
+        '<xs:element name="d"><xs:complexType><xs:sequence><xs:element name="r" type="q" maxOccurs="2"/>'
+        '<xs:element name="s" type="xs:string"/></xs:sequence></xs:complexType></xs:element>'
+    )
+    schema = XMLSchema(f"<xs:schema {_XS}>{pattern}{listed}{root}</xs:schema>")
+    result = schema.validate(parse_xml(f"<d><r>{'b' * 1000}</r><r>c</r><s>{'x' * 10**6}</s></d>"))
+    assert [error.message for error in result.errors] == [
+        "value is not one of the enumerated values",
+        "value does not match the required pattern",
+    ]
