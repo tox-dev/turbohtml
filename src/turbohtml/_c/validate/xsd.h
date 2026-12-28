@@ -326,6 +326,9 @@ typedef struct xnode {
     /* An element declaration: the methods its block and final attributes name (XSD_DERIVE_*), and its abstract and
        nillable attributes. */
     unsigned char block, final, abstract, nillable;
+    /* An xs:element or xs:attribute: the XSD_VALUE_* bits of the default and fixed attributes it writes, read once on
+       the walk so the later passes over every declaration skip those without one. */
+    unsigned char value_constraint;
     th_node *head; /* a global element: the head its substitutionGroup names, else NULL */
     /* A global element: the heads its substitutionGroup chain reaches, and its span in a preorder walk of the forest
        those chains make, which holds the span of every element whose chain reaches it. stand_ins is the first of its
@@ -337,6 +340,7 @@ typedef struct xnode {
 } xnode;
 
 enum { XSD_USE_OPTIONAL, XSD_USE_REQUIRED, XSD_USE_PROHIBITED };
+enum { XSD_VALUE_DEFAULT = 1, XSD_VALUE_FIXED = 2 };
 
 /* The xnodes record of a schema element, whose qname schema_node_qname returned as `name`: that qname sits in the
    element's sqnames entry, and xnodes shares the sqnames index. */
@@ -1667,7 +1671,7 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
 }
 
 static int xsd_require_form(th_schema *schema, th_node *node, const char *kind);
-static int xsd_require_value_constraint(th_schema *schema, th_node *node, int element);
+static int xsd_require_value_constraint(th_schema *schema, th_node *node, xnode *own, int element);
 static int xsd_require_ref(th_schema *schema, th_node *node, named_vec *table, const char *kind, int required);
 static int xsd_require_type(th_schema *schema, th_node *node, int allow_complex);
 static int xsd_require_head(th_schema *schema, th_node *node);
@@ -1761,7 +1765,8 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
             return xsd_require_members(schema, node, "memberTypes", 0);
         }
     } else if (kind == XSD_ELEMENT) {
-        if (xsd_require_form(schema, node, "element") < 0 || xsd_require_value_constraint(schema, node, 1) < 0 ||
+        if (xsd_require_form(schema, node, "element") < 0 ||
+            xsd_require_value_constraint(schema, node, xsd_xnode(schema, name), 1) < 0 ||
             xsd_require_ref(schema, node, &schema->elements, "element", 0) < 0 ||
             xsd_require_type(schema, node, 1) < 0 || xsd_require_head(schema, node) < 0 ||
             xsd_require_boolean(schema, node, "abstract") < 0 || xsd_require_boolean(schema, node, "nillable") < 0) {
@@ -1772,7 +1777,8 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
             return -1;
         }
     } else if (kind == XSD_ATTRIBUTE) {
-        if (xsd_require_form(schema, node, "attribute") < 0 || xsd_require_value_constraint(schema, node, 0) < 0 ||
+        if (xsd_require_form(schema, node, "attribute") < 0 ||
+            xsd_require_value_constraint(schema, node, xsd_xnode(schema, name), 0) < 0 ||
             xsd_require_ref(schema, node, &schema->attributes, "attribute", 0) < 0 ||
             xsd_require_type(schema, node, 0) < 0) {
             return -1;
@@ -1836,10 +1842,11 @@ static int xsd_require_form(th_schema *schema, th_node *node, const char *kind) 
 /* An element reference takes neither default nor fixed (XSD 1.0 §3.3.3 src-element.2.2), as the value belongs to the
    declaration it names. An attribute takes default or fixed, not both (§3.2.3 src-attribute.1), and a default only
    with an optional use (src-attribute.2): a required attribute never takes it, a prohibited one never appears. */
-static int xsd_require_value_constraint(th_schema *schema, th_node *node, int element) {
+static int xsd_require_value_constraint(th_schema *schema, th_node *node, xnode *own, int element) {
     Py_ssize_t len = 0;
     const int preset = xsd_attr(schema->tree, node, "default", &len) != NULL;
     const int fixed = xsd_attr(schema->tree, node, "fixed", &len) != NULL;
+    own->value_constraint = (unsigned char)((preset ? XSD_VALUE_DEFAULT : 0) | (fixed ? XSD_VALUE_FIXED : 0));
     if (!preset && !fixed) {
         return 0;
     }
@@ -4100,12 +4107,11 @@ static int xsd_check_value_constraints(th_schema *schema) {
     for (Py_ssize_t index = 0; index < schema->sqname_count; index++) {
         const xnode *own = &schema->xnodes[index];
         th_node *decl = schema->sqnames[index].node;
-        Py_ssize_t len = 0;
         if (own->kind != XSD_ELEMENT) {
             continue;
         }
-        const int preset = xsd_attr(schema->tree, decl, "default", &len) != NULL;
-        const int fixed = xsd_attr(schema->tree, decl, "fixed", &len) != NULL;
+        const int preset = own->value_constraint & XSD_VALUE_DEFAULT;
+        const int fixed = own->value_constraint & XSD_VALUE_FIXED;
         schema->xsd_any_fixed |= fixed;
         if (preset && fixed) {
             PyErr_SetString(PyExc_ValueError, "an element declaration cannot have both a default and a fixed value");
@@ -8344,19 +8350,13 @@ static int xsd_derives_from_id(const th_schema *schema, int builtin, th_node *si
 static th_node *xsd_stray_value_constraint(xsd_value_check *check, th_schema *schema, int *reason, int *status) {
     for (Py_ssize_t index = 0; index < schema->sqname_count; index++) {
         const xnode *own = &schema->xnodes[index];
-        if (own->kind != XSD_ELEMENT && own->kind != XSD_ATTRIBUTE) {
+        if ((own->kind != XSD_ELEMENT && own->kind != XSD_ATTRIBUTE) || own->value_constraint == 0) {
             continue;
         }
         th_node *decl = schema->sqnames[index].node;
         Py_ssize_t len = 0;
-        const Py_UCS4 *value = xsd_attr(schema->tree, decl, "fixed", &len);
-        *reason = value != NULL;
-        if (value == NULL) {
-            value = xsd_attr(schema->tree, decl, "default", &len);
-        }
-        if (value == NULL) {
-            continue;
-        }
+        *reason = (own->value_constraint & XSD_VALUE_FIXED) != 0;
+        const Py_UCS4 *value = xsd_attr(schema->tree, decl, *reason ? "fixed" : "default", &len);
         int builtin = DT_STRING;
         th_node *simple = NULL;
         if (own->kind == XSD_ATTRIBUTE) {
