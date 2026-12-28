@@ -9511,7 +9511,7 @@ def test_converter_raw_html_an_earlier_result_closed_writes_a_span(lead: str, wr
         pytest.param(
             f"<p><u>a {_SPAN_IMG}</u></p>",
             {"u": lambda _element, text: f"<b title='`{text}'>"},
-            "<b title='`a `<img src=x onerror=alert(1)>`'>",
+            "<b title='`a `&#60;img src&#61;x onerror&#61;alert(1)&#62;`'>",
             id="attribute-value",
         ),
         pytest.param(
@@ -9522,10 +9522,11 @@ def test_converter_raw_html_an_earlier_result_closed_writes_a_span(lead: str, wr
         ),
     ],
 )
-def test_converter_raw_html_open_at_a_span_keeps_it_as_main_writes_it(
+def test_converter_raw_html_open_at_a_span_keeps_it_a_span(
     html: str, converters: dict[str, Converter], expected: str
 ) -> None:
-    # the span sits in raw HTML the converter opened and had not closed, whose text the span's HTML would end early
+    # the span sits in raw HTML the converter opened and had not closed, whose text the span's HTML would end early, so
+    # it stays a span, and in a tag its text is written with character references
     markdown = parse(html).to_markdown(Markdown(converters=converters))
     assert markdown == expected
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
@@ -9619,10 +9620,10 @@ def test_converter_fence_opener_before_a_span_opens_no_fence(
 def test_converter_comment_around_a_backtick_run_and_a_span_keeps_the_text_in_it(
     html: str, converters: dict[str, Converter]
 ) -> None:
-    # a `-->` the writer put before the span would end the converter's comment and leave the escaped text after it in
-    # raw HTML, where a backslash escapes nothing
+    # a `-->` the writer put before the span would end the converter's comment and leave the text after it in raw HTML,
+    # where a backslash escapes nothing, so the comment's text keeps its `<` and `>` as character references
     markdown = parse(html.format("&lt;img src=x onerror=alert(1)&gt;")).to_markdown(Markdown(converters=converters))
-    assert "\\<img src=x onerror=alert(1)>" in markdown
+    assert "&#60;img src=x onerror=alert(1)&#62;" in markdown
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 
 
@@ -9632,13 +9633,13 @@ def test_converter_comment_around_a_backtick_run_and_a_span_keeps_the_text_in_it
         pytest.param(
             "<h2><code>x</code> {}</h2>",
             {"h2": lambda _element, text: f"<?`{text}"},
-            "<?``x` \\<img src=x onerror=alert(1)>\n?>",
+            "<?``x` &#60;img src=x onerror=alert(1)&#62;\n?>",
             id="processing-instruction",
         ),
         pytest.param(
             "<p><code>x</code> {}</p>",
             {"p": lambda _element, text: f"<!X `{text}"},
-            "<!X ``x` \\<img src=x onerror=alert(1)>",
+            "<!X ``x` &#60;img src=x onerror=alert(1)&#62;\n>",
             id="declaration",
         ),
     ],
@@ -9647,7 +9648,8 @@ def test_converter_raw_html_before_a_span_keeps_the_span(
     html: str, converters: dict[str, Converter], expected: str
 ) -> None:
     # a browser ends a processing instruction or a declaration at the first `>`, which the span's HTML would hold, and
-    # reads the escaped text after it as HTML, where a backslash escapes nothing
+    # reads the text after it as HTML, where a backslash escapes nothing, so the text's `<` and `>` are character
+    # references
     markdown = parse(html.format("&lt;img src=x onerror=alert(1)&gt;")).to_markdown(Markdown(converters=converters))
     assert markdown == expected
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
@@ -9657,11 +9659,13 @@ def test_converter_raw_html_before_a_span_keeps_the_span(
     ("html", "expected"),
     [
         pytest.param(
-            "<p><i>a</i></p><h2><code>{}</code></h2>", "`a\n\n<?`<img src=x onerror=alert(1)>`\n?>", id="next-block"
+            "<p><i>a</i></p><h2><code>{}</code></h2>",
+            "`a\n\n<?`&#60;img src=x onerror=alert(1)&#62;`\n?>",
+            id="next-block",
         ),
         pytest.param(
             "<table><tr><td><i>a</i><h2><code>{}</code></h2></td></tr></table>",
-            "| `a \\<?<code>\\<img src\\=x onerror\\=alert\\(1\\)\\></code> |\n| --- |",
+            "| `a \\<?&#60;code&#62;&#60;img src&#61;x onerror&#61;alert\\(1\\)&#62;&#60;/code&#62; |\n| --- |",
             id="table-cell",
         ),
     ],
@@ -14666,3 +14670,592 @@ def test_converter_fence_no_longer_holding_the_line_keeps_the_next_spans_raw(
     markdown = parse(html.format(code)).to_markdown(Markdown(converters=converters, document=document))
     assert markdown == expected.format("<code>\\<img src\\=x onerror\\=alert\\(1\\)\\></code> l")
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
+    ("html", "converters", "expected"),
+    [
+        pytest.param(
+            "<section><p>{}</p></section>",
+            {"section": lambda _element, text: f"<div>\n{text}"},
+            "<div>\n&#60;img src=x onerror=alert(1)> a &#38;lt; b",
+            id="block-tag",
+        ),
+        pytest.param(
+            "<section><p>{}</p></section>",
+            {"section": lambda _element, text: f"<s>\n{text}"},
+            "<s>\n&#60;img src=x onerror=alert(1)> a &#38;lt; b",
+            id="complete-tag",
+        ),
+        pytest.param(
+            "<section><p>{}</p></section>",
+            {"section": lambda _element, text: f"<details>\n{text}"},
+            "<details>\n&#60;img src=x onerror=alert(1)> a &#38;lt; b",
+            id="details",
+        ),
+        pytest.param(
+            "<h2>{}</h2>",
+            {"h2": lambda _element, text: f"<!-->{text}"},
+            "<!-->&#60;img src=x onerror=alert(1)> a &#38;lt; b",
+            id="comment-ended-on-its-line",
+        ),
+        pytest.param(
+            "<section><p>{}</p></section>",
+            {"section": lambda _element, text: f"<?{text}"},
+            "<?&#60;img src=x onerror=alert(1)&#62; a &#38;lt; b\n?>",
+            id="processing-instruction",
+        ),
+        pytest.param(
+            "<section><p>{}</p></section>",
+            {"section": lambda _element, text: f"<pre>\n{text}"},
+            "<pre>\n&#60;img src=x onerror=alert(1)> a &#38;lt; b\n</pre>",
+            id="pre",
+        ),
+        pytest.param(
+            "<section><p>a --&gt; {}</p></section>",
+            {"section": lambda _element, text: f"<!--\n{text}"},
+            "<!--\na --&#62; &#60;img src=x onerror=alert(1)&#62; a &#38;lt; b\n-->",
+            id="comment-the-text-cannot-end",
+        ),
+        pytest.param(
+            "<section><p><code>&lt;img src=x onerror=alert(1)&gt;</code></p></section>",
+            {"section": lambda _element, text: f"<div>\n{text}"},
+            "<div>\n`&#60;img src=x onerror=alert(1)>`",
+            id="code-span",
+        ),
+        pytest.param(
+            "<ul><li><section><p>{}</p></section></li></ul>",
+            {"section": lambda _element, text: f"<div>\n{text}"},
+            "- <div>\n  &#60;img src=x onerror=alert(1)> a &#38;lt; b",
+            id="list-item",
+        ),
+        pytest.param(
+            "<p><span>{}</span></p>",
+            {"span": lambda _element, text: f"x\n<div>\n{text}"},
+            "x\n<div>\n&#60;img src=x onerror=alert(1)> a &#38;lt; b",
+            id="inline-converter-line",
+        ),
+        pytest.param(
+            "<section><p><b>x</b> {}</p></section>",
+            {"section": lambda _element, text: f"<div>\n{text}", "b": lambda _element, text: f"<b>{text}</b>"},
+            "<div>\n<b>x</b> &#60;img src=x onerror=alert(1)> a &#38;lt; b",
+            id="nested-converter-keeps-its-tag",
+        ),
+        pytest.param(
+            "<section><p>{0}<br>{0}</p></section>",
+            {"section": lambda _element, text: f"<div>\n{text}"},
+            "<div>\n&#60;img src=x onerror=alert(1)> a &#38;lt; b  \n&#60;img src=x onerror=alert(1)> a &#38;lt; b",
+            id="second-line",
+        ),
+        pytest.param(
+            "<section><p>{}</p></section>",
+            {"section": lambda _element, text: f"<div>\n\\{text}"},
+            "<div>\n\\&#60;img src=x onerror=alert(1)> a &#38;lt; b",
+            id="converter-backslash-escapes-nothing",
+        ),
+        pytest.param(
+            "<section><p>a</p><p>&lt;/script&gt;{}</p></section>",
+            {"section": lambda _element, text: f"x <script>{text}</script>"},
+            "x <script>a\n\n&#60;/script&#62;&#60;img src=x onerror=alert(1)&#62; a &#38;lt; b</script>",
+            id="raw-text-past-a-blank-line",
+        ),
+    ],
+)
+def test_converter_html_block_around_the_text_writes_its_lt_as_a_reference(
+    html: str, converters: dict[str, Converter], expected: str
+) -> None:
+    # a reader passes the lines an HTML block holds on as raw HTML, where a backslash escapes nothing
+    text = "&lt;img src=x onerror=alert(1)&gt; a &amp;lt; b"
+    markdown = parse(html.format(text, text)).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
+    ("converters", "expected"),
+    [
+        pytest.param(
+            {"section": lambda _element, text: f"<div>\n\n{text}\n\n</div>"},
+            "<div>\n\n\\<img src=x onerror=alert(1)>\n\n</div>",
+            id="blank-line-ends-the-block",
+        ),
+        pytest.param(
+            {"section": lambda _element, text: f"    <div>\n{text}"},
+            "    <div>\n\\<img src=x onerror=alert(1)>",
+            id="indented-code",
+        ),
+        pytest.param(
+            {"section": lambda _element, text: f"<div>\nx\n\n{text}"},
+            "<div>\nx\n\n\\<img src=x onerror=alert(1)>",
+            id="after-the-block",
+        ),
+    ],
+)
+def test_converter_text_outside_an_html_block_keeps_its_escapes(
+    converters: dict[str, Converter], expected: str
+) -> None:
+    # past a blank line a reader parses Markdown again, so the escape applies there
+    html = "<section><p>&lt;img src=x onerror=alert(1)&gt;</p></section>"
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+def test_converter_html_block_around_the_text_keeps_its_other_escapes() -> None:
+    # only a `<`, `&` or `>` can make markup, so the writer's other escapes and a backslash hard break stay as written
+    converters: dict[str, Converter] = {"section": lambda _element, text: f"<pre>\n{text}"}
+    document = Markdown.Document(line_break="backslash")
+    html = "<section><p>a *b* \\ c<br>d</p><p>&gt; e &lt;img src=x onerror=alert(1)&gt;</p></section>"
+    markdown = parse(html).to_markdown(Markdown(converters=converters, document=document))
+    assert markdown == "<pre>\na \\*b\\* \\\\ c\\\nd\n\n&#62; e &#60;img src=x onerror=alert(1)>\n</pre>"
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+def test_converter_html_block_around_the_text_many_times_writes_each_lt_as_a_reference() -> None:
+    # each copy of the text could be the writer's or the converter's, so each is taken for the writer's
+    converters: dict[str, Converter] = {"section": lambda _element, text: f"<div>\n{'|'.join([text] * 12)}"}
+    # with no `(` in the text, which would trace the origins anyway
+    html = "<section><p>&lt;img src=x onerror=f&gt;</p></section>"
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == f"<div>\n{'|'.join(['&#60;img src=x onerror=f>'] * 12)}"
+
+
+_QUOTE_AND_TAG: Final[str] = "' onmouseover=alert(1) x='&lt;img src=x onerror=alert(1)&gt;"
+
+
+@pytest.mark.parametrize(
+    ("html", "opener", "closer", "expected"),
+    [
+        pytest.param(
+            f"<p>y <span>{_QUOTE_AND_TAG}</span> z</p>",
+            "<a title='",
+            "'>",
+            "y <a title='&#39; onmouseover&#61;alert(1) x&#61;&#39;&#60;img src&#61;x onerror&#61;alert(1)&#62;'> z",
+            id="quoted-value",
+        ),
+        pytest.param(
+            f"<p>y <span>{_QUOTE_AND_TAG}</span> z</p>",
+            "<a title='aaaaaaaaaaaaaaaa\n\nq <b title=\"bbbbbbbbbbbbbbbb ",
+            '">',
+            "y <a title='aaaaaaaaaaaaaaaa\n\nq <b title=\"bbbbbbbbbbbbbbbb &#39; onmouseover&#61;alert(1) "
+            'x&#61;&#39;&#60;img src&#61;x onerror&#61;alert(1)&#62;"> z',
+            id="quoted-value-after-a-tag-left-open",
+        ),
+        pytest.param(
+            "<p>y <span>x onmouseover=alert(1)</span> z</p>",
+            "<a title=",
+            ">",
+            "y <a title=x&#32;onmouseover&#61;alert(1)> z",
+            id="unquoted-value",
+        ),
+        pytest.param(
+            f"<table><tr><th>h</th></tr><tr><td>y <span>{_QUOTE_AND_TAG}</span></td></tr></table>",
+            "<a title='",
+            "'>",
+            "| h |\n| --- |\n| y <a title='&#39; onmouseover&#61;alert(1) x&#61;&#39;&#60;img src&#61;x"
+            " onerror&#61;alert(1)&#62;'> |",
+            id="table-cell",
+        ),
+        pytest.param(
+            "<p>y <span>--&gt; &lt;img src=x onerror=alert(1)&gt;</span> z</p>",
+            "<!-- ",
+            " -->",
+            "y <!-- \\--&#62; &#60;img src&#61;x onerror&#61;alert(1)&#62; --> z",
+            id="comment",
+        ),
+        pytest.param(
+            "<p>y <span>&lt;img src=x onerror=alert(1)&gt;</span> z</p>",
+            "<!-- --!> ",
+            " -->",
+            "y <!-- --!> &#60;img src&#61;x onerror&#61;alert(1)&#62; --> z",
+            id="comment-a-browser-ends-sooner",
+        ),
+        pytest.param(
+            "<p>y <span>-- &lt;img src=x onerror=alert(1)&gt;</span> z</p>",
+            "<!-- a -",
+            " -->",
+            "y <!-- a -\\-- &#60;img src&#61;x onerror&#61;alert(1)&#62; --> z",
+            id="comment-after-dashes",
+        ),
+        pytest.param(
+            '<p>y <span>" onmouseover=alert(1) x="</span> z</p>',
+            '<a title="',
+            '">',
+            'y <a title="&#34; onmouseover&#61;alert(1) x&#61;&#34;"> z',
+            id="double-quoted-value",
+        ),
+        pytest.param(
+            "<p>y <span>onmouseover=alert(1) &lt;img src=x onerror=alert(1)&gt;</span> z</p>",
+            "<a ",
+            ">",
+            "y <a onmouseover&#61;alert(1)&#32;&#60;img&#32;src&#61;x&#32;onerror&#61;alert(1)&#62;> z",
+            id="attribute-name",
+        ),
+        pytest.param("<p>y <span>=</span> z</p>", '<a title="', '">', 'y <a title="&#61;"> z', id="escaped-equals"),
+        pytest.param(
+            "<p>y <span>a<br>&lt;img src=x onerror=alert(1)&gt;</span> z</p>",
+            "<a title='",
+            "'>",
+            "y <a title='a  \n&#60;img src&#61;x onerror&#61;alert(1)&#62;'> z",
+            id="line-ending",
+        ),
+        pytest.param(
+            f"<p>y <span>{_QUOTE_AND_TAG}</span> z</p>",
+            "<a title='\\",
+            "'>",
+            "y <a title='\\&#39; onmouseover&#61;alert(1) x&#61;&#39;&#60;img src&#61;x onerror&#61;alert(1)&#62;'> z",
+            id="backslash-in-the-tag",
+        ),
+        pytest.param(
+            f"<p>y <span>{_QUOTE_AND_TAG}</span> z</p>",
+            "\\a<a title='",
+            "'>",
+            "y \\a<a title='&#39; onmouseover&#61;alert(1) x&#61;&#39;&#60;img src&#61;x onerror&#61;alert(1)&#62;'> z",
+            id="backslash-escaping-no-lt",
+        ),
+        pytest.param(
+            f"<p>y <span>{_QUOTE_AND_TAG}</span> z</p>",
+            "<a title='",
+            "'> <i title='",
+            "y <a title='&#39; onmouseover&#61;alert(1) x&#61;&#39;&#60;img src&#61;x onerror&#61;"
+            "alert(1)&#62;'> \\<i title=' z",
+            id="tag-left-open-after-one-closed",
+        ),
+        pytest.param(
+            "<p>y <span>&lt;img src=x onerror=alert(1)&gt;</span> z</p>",
+            "<?x> ",
+            " ?>",
+            "y <?x> &#60;img src&#61;x onerror&#61;alert(1)&#62; ?> z",
+            id="processing-instruction-a-browser-ends-sooner",
+        ),
+        pytest.param(
+            "<p>y <span>&lt;img src=x onerror=alert(1)&gt;</span> z</p>",
+            "<![CDATA[x> ",
+            "]]>",
+            "y <![CDATA[x> &#60;img src&#61;x onerror&#61;alert(1)&#62;]]> z",
+            id="cdata-a-browser-ends-sooner",
+        ),
+        pytest.param(
+            "<p>y <span>&lt;/script&gt;&lt;img src=x onerror=alert(1)&gt;</span> z</p>",
+            "<script>",
+            "</script>",
+            "y <script>&#60;/script&#62;&#60;img src=x onerror=alert(1)&#62;</script> z",
+            id="raw-text",
+        ),
+    ],
+)
+def test_converter_inline_raw_html_around_the_text_keeps_the_text_in_it(
+    html: str, opener: str, closer: str, expected: str
+) -> None:
+    # raw HTML the converter's text opens and closes reaches the page as written, where the text's quote, space or `=`
+    # would add an attribute and its `>` or `-->` would end the construct, so these are character references
+    converters: dict[str, Converter] = {"span": lambda _element, text: f"{opener}{text}{closer}"}
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img, [onmouseover]")
+
+
+@pytest.mark.parametrize(
+    ("opener", "closer", "expected"),
+    [
+        pytest.param(
+            "\\<a title='",
+            "'>",
+            "y \\<a title='' onmouseover=alert(1) x='\\<img src=x onerror=alert(1)>'> z",
+            id="escaped",
+        ),
+        pytest.param(
+            "<b>", "</b>", "y <b>' onmouseover=alert(1) x='\\<img src=x onerror=alert(1)></b> z", id="closed-tag"
+        ),
+        pytest.param(
+            "<b>x</b>",
+            "<b>y</b>",
+            "y <b>x</b>' onmouseover=alert(1) x='\\<img src=x onerror=alert(1)><b>y</b> z",
+            id="markdown-between-tags",
+        ),
+        pytest.param(
+            "<http://a/",
+            ">",
+            "y <http://a/' onmouseover=alert(1) x='\\<img src=x onerror=alert(1)>> z",
+            id="colon-in-the-name",
+        ),
+        pytest.param(
+            "</a ", ">", "y </a ' onmouseover=alert(1) x='\\<img src=x onerror=alert(1)>> z", id="end-tag-attribute"
+        ),
+        pytest.param(
+            "</", ">", "y </' onmouseover=alert(1) x='\\<img src=x onerror=alert(1)>> z", id="end-tag-no-name"
+        ),
+        pytest.param("<!", ">", "y <!' onmouseover=alert(1) x='\\<img src=x onerror=alert(1)>> z", id="bang-no-markup"),
+    ],
+)
+def test_converter_lt_opening_no_raw_html_around_the_text_keeps_its_escapes(
+    opener: str, closer: str, expected: str
+) -> None:
+    # a construct still open where its paragraph ends, or a `<` that opens none to a reader, as before a name with a
+    # colon, is text, so the text after it is Markdown
+    converters: dict[str, Converter] = {"span": lambda _element, text: f"{opener}{text}{closer}"}
+    markdown = parse(f"<p>y <span>{_QUOTE_AND_TAG}</span> z</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img, [onmouseover]")
+
+
+_CODED_QUOTE_AND_TAG: Final[str] = (
+    "&#39; onmouseover&#61;alert(1) x&#61;&#39;&#60;img src&#61;x onerror&#61;alert(1)&#62;"
+)
+
+
+@pytest.mark.parametrize(
+    ("opener", "closer", "expected"),
+    [
+        pytest.param("<a title='", "", f"y \\<a title='{_CODED_QUOTE_AND_TAG} z", id="left-open"),
+        pytest.param("<a title='", "\n\n'>", f"y <a title='{_CODED_QUOTE_AND_TAG}\n\n'> z", id="blank-line-in-between"),
+        pytest.param(
+            "<a x='aaaa <b y='q' z='bbbbbbbbbbbbbbbbbbbb ",
+            "",
+            f"y <a x='aaaa \\<b y='q' z='bbbbbbbbbbbbbbbbbbbb {_CODED_QUOTE_AND_TAG} z",
+            id="tag-left-open-where-another-was",
+        ),
+        pytest.param(
+            "<!-- --!> <script>",
+            "",
+            "y \\<!-- --!> <script>' onmouseover=alert(1) x='&#60;img src=x onerror=alert(1)&#62; z",
+            id="raw-text-in-a-comment-a-reader-still-reads",
+        ),
+    ],
+)
+def test_converter_construct_left_open_references_the_text_up_to_the_paragraph_end(
+    opener: str, closer: str, expected: str
+) -> None:
+    # a reader takes a construct still open where its paragraph ends for text, which the writer does not read back
+    # for: the text up to there is written with character references, which a reader shows as the characters they
+    # stand for, and a blank line ends the construct for the text after it
+    converters: dict[str, Converter] = {"span": lambda _element, text: f"{opener}{text}{closer}"}
+    markdown = parse(f"<p>y <span>{_QUOTE_AND_TAG}</span> z</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img, [onmouseover]")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param("'y", '[a]: u <b title="&#39;y">', id="single-quote"),
+        pytest.param('"y', '[a]: u <b title="&#34;y">', id="double-quote"),
+    ],
+)
+def test_converter_tag_after_a_definition_writes_escaped_quotes_as_references(text: str, expected: str) -> None:
+    # after a definition's destination the writer escapes a quote that would open its title, and in a tag that
+    # backslash is literal, so the quote would end the converter's value
+    converters: dict[str, Converter] = {
+        "i": lambda _element, _text: "[a]: u ",
+        "span": lambda _element, text: f'<b title="{text}">',
+    }
+    markdown = parse(f"<p><i>x</i><span>{text}</span></p>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+
+
+@pytest.mark.parametrize(
+    ("opener", "expected"),
+    [
+        pytest.param(
+            "<a title='",
+            "<a title='a b c d e f g \\<a title='a&#32;b&#32;c&#32;d&#32;e&#32;f&#32;g&#32;&#60;img&#32;src&#61;x&#32;"
+            "onerror&#61;alert(1)&#62;",
+            id="tag",
+        ),
+        pytest.param(
+            "<![CDATA[x> ",
+            "<![CDATA[x> a b c d e f g \\<![CDATA[x> a b c d e f g &#60;img src&#61;x onerror&#61;alert(1)&#62;\n]]>",
+            id="cdata",
+        ),
+        pytest.param(
+            "<?x> ",
+            "<?x> a b c d e f g \\<?x> a b c d e f g &#60;img src&#61;x onerror&#61;alert(1)&#62;\n?>",
+            id="processing-instruction",
+        ),
+        pytest.param(
+            "<!-- --!> ",
+            "<!-- --!> a b c d e f g \\<!-- --!> a b c d e f g &#60;img src&#61;x onerror&#61;alert(1)&#62;\n-->",
+            id="comment",
+        ),
+        pytest.param(
+            "<script>",
+            "<script>a b c d e f g <script>a b c d e f g &#60;img src=x onerror=alert(1)&#62;\n</script>",
+            id="raw-text",
+        ),
+    ],
+)
+def test_converter_constructs_left_open_inside_each_other_keep_the_text_inert(opener: str, expected: str) -> None:
+    # the outer result holds the inner one's open construct inside its own, which a reader takes as text past the first
+    converters: dict[str, Converter] = {"span": lambda _element, text: f"{opener}{text}"}
+    nested = f"{'<span>a b c d e f g ' * 2}&lt;img src=x onerror=alert(1)&gt;{'</span>' * 2}"
+    markdown = parse(f"<p>{nested}</p>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
+    ("html", "converters", "expected"),
+    [
+        pytest.param(
+            "<p><span>a b c d e f g <i>a b c d e f g &lt;img src=x onerror=alert(1)&gt;</i></span></p>",
+            {"span": lambda _element, text: f"<a title='{text}", "i": lambda _element, text: f'<b title="{text}'},
+            "\\<a title='a b c d e f g \\<b title=\"a b c d e f g &#60;img src&#61;x onerror&#61;alert(1)&#62;",
+            id="other-quotes-inside",
+        ),
+        pytest.param(
+            f"<p>{'<span>a b c d e f g ' * 3}&lt;img src=x onerror=alert(1)&gt;{'</span>' * 3}</p>",
+            {"span": lambda _element, text: f"<a title='{text}"},
+            "<a title='a b c d e f g "
+            "<a title='a&#32;b&#32;c&#32;d&#32;e&#32;f&#32;g&#32;\\<a title='a&#32;b&#32;c&#32;d&#32;e&#32;f&#32;g&#32;"
+            "&#60;img&#32;src&#61;x&#32;onerror&#61;alert(1)&#62;",
+            id="same-quotes-three-deep",
+        ),
+        pytest.param(
+            "<section><p>a</p><p>&lt;img src=x onerror=alert(1)&gt;</p></section>",
+            {"section": lambda _element, text: f"<b>x</b>{text}<b>y</b>"},
+            "<b>x</b>a\n\n\\<img src=x onerror=alert(1)><b>y</b>",
+            id="paragraphs-between-tags",
+        ),
+        pytest.param(
+            "<p><b><code>x</code> &lt;y&gt;</b></p>",
+            {"b": lambda _element, text: f"`<i title=a>{text}</i>"},
+            "`<i title=a><code>x</code> \\<y></i>",
+            id="code-span-written-as-html-after-a-closed-tag",
+        ),
+        pytest.param(
+            "<div><p>a &lt;y&gt;</p><p>b &lt;y&gt;</p></div>",
+            {"div": lambda _element, text: f"<i title=a>{text}\nz"},
+            "<i title=a>a \\<y>\n\nb \\<y>\nz",
+            id="paragraphs-after-a-closed-tag",
+        ),
+        pytest.param(
+            "<p>q <span>\u00e9 &lt;y&gt; \u00e9</span></p>",
+            {"span": lambda _element, _text: "<i title=a>x"},
+            "q <i title=a>x",
+            id="text-dropped",
+        ),
+        pytest.param(
+            "<p>q<span> a</span></p>",
+            {"span": lambda _element, _text: "<i title=a>x"},
+            "q <i title=a>x",
+            id="text-with-a-space-dropped",
+        ),
+        pytest.param(
+            "<p>q <span>\x1ca</span></p>",
+            {"span": lambda _element, _text: "<i title=a>x"},
+            "q <i title=a>x",
+            id="text-starting-with-a-separator-dropped",
+        ),
+        pytest.param(
+            "<p>q <span>a\x1c</span></p>",
+            {"span": lambda _element, _text: "<i title=a>x"},
+            "q <i title=a>x",
+            id="text-ending-in-a-separator-dropped",
+        ),
+        pytest.param(
+            "<p>q <span>\x85a</span></p>",
+            {"span": lambda _element, _text: "<i title=a>x"},
+            "q <i title=a>x",
+            id="text-starting-with-a-next-line-dropped",
+        ),
+        pytest.param(
+            "<p>q <span>a\x85</span></p>",
+            {"span": lambda _element, _text: "<i title=a>x"},
+            "q <i title=a>x",
+            id="text-ending-in-a-next-line-dropped",
+        ),
+        pytest.param(
+            "<p>q <span>\u00e9a\u00e9</span></p>",
+            {"span": lambda _element, _text: "<i title=a>x"},
+            "q <i title=a>x",
+            id="text-between-letters-dropped",
+        ),
+    ],
+)
+def test_converter_text_in_no_raw_html_keeps_its_escapes(
+    html: str, converters: dict[str, Converter], expected: str
+) -> None:
+    # constructs open where the result ends, or closed before the text, leave the text to Markdown
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+
+
+@pytest.mark.parametrize(
+    ("opener", "closer"),
+    [
+        pytest.param("z+ <b>", "</b>", id="after-a-plus"),
+        pytest.param("z* <b>", "</b>", id="after-a-star"),
+        pytest.param("z. <b>", "</b>", id="after-a-dot"),
+        pytest.param("z) <b>", "</b>", id="after-a-paren"),
+        pytest.param("z> <b>", "</b>", id="after-a-gt"),
+        pytest.param("z- <b>", "</b>", id="after-a-minus"),
+        pytest.param("z\n<b>", "</b>", id="at-a-line-head"),
+        pytest.param("<abcdefghijk>", "</b>", id="long-name"),
+        pytest.param("<b~>", "</b>", id="name-with-a-tilde"),
+        pytest.param("<h1>", "</h1>", id="name-with-a-digit"),
+        pytest.param("<sub>", "</sub>", id="name-like-a-raw-text-one"),
+        pytest.param("<b", "</b>", id="name-run-into-the-text"),
+        pytest.param("< b>", "</b>", id="space-before-the-name"),
+    ],
+)
+def test_converter_tag_closed_before_the_text_keeps_its_escapes(opener: str, closer: str) -> None:
+    # tags that close before the text, read in full where a quick look cannot rule out a block or construct, leave the
+    # text to Markdown
+    converters: dict[str, Converter] = {"span": lambda _element, text: f"{opener}{text}{closer}"}
+    markdown = parse(f"<p>y <span>{_QUOTE_AND_TAG}</span></p>").to_markdown(Markdown(converters=converters))
+    assert markdown == f"y {opener}' onmouseover=alert(1) x='\\<img src=x onerror=alert(1)>{closer}"
+
+
+@pytest.mark.parametrize(
+    ("opener", "expected"),
+    [
+        pytest.param("<b>x</b><i>", "y <b>x</b><i>a \\<b> 'c'</i>", id="tags-and-text"),
+        pytest.param("<b>x<i title=a>", "y <b>x<i title=a>a \\<b> 'c'</i>", id="tag-with-an-attribute"),
+    ],
+)
+def test_converter_tags_before_untraced_text_keep_its_escapes(opener: str, expected: str) -> None:
+    # text with no bracket or parenthesis keeps no origins, so the one place the result holds it says where it lies
+    converters: dict[str, Converter] = {"span": lambda _element, text: f"{opener}{text}</i>"}
+    markdown = parse("<p>y <span>a &lt;b&gt; 'c'</span></p>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param(
+            f"<table><tr><th>h</th></tr><tr><td><span>{_QUOTE_AND_TAG}</span></td></tr></table>",
+            "| h |\n| --- |\n| <b>' onmouseover=alert(1) x='\\<img src=x onerror=alert(1)></b> |",
+            id="table-cell",
+        ),
+        pytest.param(
+            f"<p><span>{_QUOTE_AND_TAG}</span></p>",
+            "<b>' onmouseover=alert(1) x='\\<img src=x onerror=alert(1)></b>",
+            id="line-start",
+        ),
+    ],
+)
+def test_converter_closed_tag_at_a_line_head_keeps_the_text_escapes(html: str, expected: str) -> None:
+    # a table cell opens no block, and a paragraph's own text holds the line, so a closed tag at its head opens none
+    converters: dict[str, Converter] = {"span": lambda _element, text: f"<b>{text}</b>"}
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param("<p><span>a<br>b</span></p>", "<a x=a&#32;&#32;\nb>", id="hard-break"),
+        pytest.param(
+            f"<p><span>a<br>{_QUOTE_AND_TAG}</span></p>",
+            "<a x=a&#32;&#32;\n&#39;&#32;onmouseover&#61;alert(1)&#32;x&#61;&#39;&#60;img&#32;src&#61;x&#32;"
+            "onerror&#61;alert(1)&#62;>",
+            id="hard-break-then-quote",
+        ),
+        pytest.param("<p><span>a*b</span></p>", "<a x=a\\*b>", id="escaped-star"),
+    ],
+)
+def test_converter_tag_around_a_line_break_or_escape_keeps_it(html: str, expected: str) -> None:
+    # whitespace in a tag becomes a reference, but a line ending stays one, as the line after it is read for blocks,
+    # and a backslash that ends nothing stays as written
+    converters: dict[str, Converter] = {"span": lambda _element, text: f"<a x={text}>"}
+    assert parse(html).to_markdown(Markdown(converters=converters)) == expected

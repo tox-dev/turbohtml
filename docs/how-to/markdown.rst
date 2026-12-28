@@ -234,6 +234,25 @@ a line of its own: ``"<!--"`` comes out as ``<!--`` then ``-->``, and ``"<script
 Appending keeps a result that closes its own blocks exactly as returned; escaping the opener instead would rewrite the
 converter's markup.
 
+The element's own text can land in raw HTML that the converter's text opens, as with ``"<div>\n" + text`` or ``"<a
+title='" + text + "'>"``. A reader passes raw HTML on as written, where a backslash escape is literal, so the writer
+writes its text there with character references. In an HTML block that the converter's text starts (start conditions 1
+to 7, read at a line head after up to three spaces, condition 7 even where it could not interrupt a paragraph), its
+``<``, escaped or in code, becomes ``&#60;``, and its escaped ``&`` and ``>`` become ``&#38;`` and ``&#62;``. A block of
+conditions 1 to 5 holds the lines up to the one with its end marker, and the others hold the lines up to a blank line,
+so text after ``"<div>\n\n"`` keeps its escapes. Inside a tag, comment, processing instruction, declaration, CDATA
+section or raw text element that a ``<`` of the converter's opens, up to where both an HTML tokenizer and a reader end
+it (a reader waits for ``?>``, ``-->`` or ``]]>`` where a browser stops at a ``>``) or its paragraph ends, its ``>``
+becomes ``&#62;`` too, and outside a raw text element so do its quotes and ``=``, so only the converter's text ends a
+value or adds an attribute; in a tag, outside a quoted value, its whitespace becomes ``&#32;`` as well. The writer reads
+the result once, front to back, so a construct that a reader drops as text where its paragraph ends still has references
+in the text before that point, which render as the characters they stand for outside code spans; a table cell holds no
+block. Markup the writer put in that text, such as a ``<pre>`` it wrote for a code block, shows as text there. A code
+span the writer rewrites as HTML once the result is placed, its code already in character references, stays HTML. A
+``<`` in a code span of the converter's opens a construct too, so the text after it may show references. A result whose
+``<`` all open tags such as ``<b>`` or ``</b>`` that close before the element's text, away from a line head, is left as
+the converter returned it.
+
 A line is read past its container markers the way a reader reads them: quote markers, and list markers (``-``, ``+``,
 ``*``, or one to nine digits and ``.`` or ``)``) followed by a space or a tab. ``"-\t<div>"`` opens a block inside a
 list item, while ``"-<pre>"`` is a paragraph that holds an inline tag.
