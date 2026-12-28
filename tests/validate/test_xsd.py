@@ -12185,6 +12185,8 @@ _INT_OR_DATE: Final[str] = '<xs:simpleType name="u"><xs:union memberTypes="xs:in
         pytest.param("xs:date", '<xs:minLength value="1"/>', "minLength", id="length-on-date"),
         pytest.param("xs:boolean", '<xs:enumeration value="true"/>', "enumeration", id="enumeration-on-boolean"),
         pytest.param("xs:NMTOKENS", '<xs:maxInclusive value="1"/>', "maxInclusive", id="bound-on-built-in-list"),
+        pytest.param("xs:IDREFS", '<xs:totalDigits value="1"/>', "totalDigits", id="idrefs"),
+        pytest.param("xs:ENTITIES", '<xs:minInclusive value="a"/>', "minInclusive", id="entities"),
         pytest.param("l", '<xs:minExclusive value="1"/>', "minExclusive", id="bound-on-list"),
         pytest.param("u", '<xs:length value="1"/>', "length", id="length-on-union"),
         pytest.param("u", '<xs:whiteSpace value="collapse"/>', "whiteSpace", id="whitespace-on-union"),
@@ -12211,10 +12213,12 @@ def test_facet_that_does_not_apply_is_refused(base: str, facet: str, name: str) 
         pytest.param("u", '<xs:pattern value="1"/>', "1", id="pattern-on-union"),
         pytest.param("xs:anyURI", '<xs:maxLength value="9"/>', "a", id="length-on-any-uri"),
         pytest.param("xs:anySimpleType", '<xs:length value="1"/>', "a", id="any-simple-type-unchecked"),
+        pytest.param("a", '<xs:maxInclusive value="9"/>', "7", id="any-simple-type-bounds-not-compared"),
     ],
 )
 def test_facet_that_applies_compiles(base: str, facet: str, value: str) -> None:
-    types = _LIST_OF_INT + _INT_OR_DATE + _restricts("d", base, facet)
+    types = _LIST_OF_INT + _INT_OR_DATE + _restricts("a", "xs:anySimpleType", '<xs:maxInclusive value="5"/>')
+    types += _restricts("d", base, facet)
     assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', f"<r>{value}</r>").valid
 
 
@@ -12325,6 +12329,12 @@ def test_enumeration_value_of_its_base_compiles(enumeration: str) -> None:
             "the simple content of complex type 'd'",
             id="simple-content",
         ),
+        pytest.param(
+            '<xs:complexType name="d"><xs:simpleContent><xs:extension base="xs:int"><xs:enumeration value="7x"/>'
+            "</xs:extension></xs:simpleContent></xs:complexType>",
+            "the simple content of complex type 'd'",
+            id="extension",
+        ),
     ],
 )
 def test_enumeration_checked_against_every_kind_of_base(types: str, subject: str) -> None:
@@ -12399,6 +12409,14 @@ def test_value_constraint_its_type_refuses_is_refused(declaration: str, message:
             "</xs:element>",
             "<r/>",
             id="attribute-without-type",
+        ),
+        pytest.param('<xs:element name="r" type="xs:anySimpleType" default="x"/>', "<r/>", id="any-simple-type"),
+        pytest.param(
+            '<xs:notation name="n" public="n"/><xs:simpleType name="ns"><xs:restriction base="xs:NOTATION">'
+            '<xs:enumeration value="n"/></xs:restriction></xs:simpleType><xs:element name="r"><xs:complexType>'
+            '<xs:attribute name="a" type="ns" default="n"/></xs:complexType></xs:element>',
+            "<r/>",
+            id="notation",
         ),
     ],
 )
@@ -12506,3 +12524,35 @@ def _in_complex_type(content: str) -> str:
 )
 def test_placed_value_constraint_compiles(content: str, document: str) -> None:
     assert check(f"<xs:schema {_XS}>{_in_complex_type(content)}</xs:schema>", document).valid
+
+
+def test_value_constraint_check_out_of_pattern_steps_counts_as_valid() -> None:
+    # the check cannot tell, so the value stands, and the next value is still checked
+    pattern = _restricts("p", "xs:string", '<xs:pattern value="(b?){300000}"/>')
+    declarations = f'{pattern}<xs:element name="r" type="p" default="{"b" * 1000}"/>'
+    assert XMLSchema(f"<xs:schema {_XS}>{declarations}</xs:schema>")
+    with pytest.raises(ValueError, match=r"^element 's' has a default value its type does not allow$"):
+        XMLSchema(f'<xs:schema {_XS}>{declarations}<xs:element name="s" type="xs:int" default="x"/></xs:schema>')
+
+
+def test_value_constraint_check_out_of_stack_counts_as_valid(
+    schema_stack_guard: Callable[[int | str], None],
+) -> None:  # pragma: no cover  # C coverage builds only
+    schema_stack_guard(2)
+    assert XMLSchema(f'<xs:schema {_XS}><xs:element name="r" type="xs:int" default="x"/></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    ("fixed", "type_name", "text", "valid"),
+    [
+        pytest.param("1.0", "xs:decimal", "1", True, id="decimal-equal"),
+        pytest.param("abc", "xs:decimal", "1", False, id="decimal-fixed-no-number"),
+        pytest.param("maybe", "xs:boolean", "true", False, id="boolean-fixed-no-boolean"),
+    ],
+)
+def test_fixed_value_of_an_untyped_element_read_by_xsi_type(
+    fixed: str, type_name: str, text: str, *, valid: bool
+) -> None:
+    # the declaration's type is xs:anyType, which takes any fixed value; xsi:type then reads it as its own type
+    document = f'<r {_XS} xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="{type_name}">{text}</r>'
+    assert check(f'<xs:schema {_XS}><xs:element name="r" fixed="{fixed}"/></xs:schema>', document).valid is valid
