@@ -12630,6 +12630,102 @@ def test_long_simple_type_chain_compiles_in_linear_steps(work_steps: WorkSteps) 
     ]
 
 
+def test_simple_content_narrowing_an_inline_type_compiles_in_linear_steps(work_steps: WorkSteps) -> None:
+    # each complex type lays the inline type's fold over its base's and refers to its patterns, where it walked the
+    # inline type's whole chain again
+    def text(count: int) -> str:
+        pattern = '<xs:pattern value="[0-9]+"/>'
+        chain = "".join(
+            _restricts(f"s{index}", f"s{index - 1}" if index else "xs:int", pattern) for index in range(count)
+        )
+        base = _simple_content("c", '<xs:extension base="xs:int"/>')
+        inline = f'<xs:simpleType><xs:restriction base="s{count - 1}"/></xs:simpleType>'
+        restricted = f'<xs:restriction base="c">{inline}</xs:restriction>'
+        narrowing = "".join(_simple_content(f"x{index}", restricted) for index in range(count))
+        return f'<xs:schema {_XS}>{chain}{base}{narrowing}<xs:element name="r" type="x{count - 1}"/></xs:schema>'
+
+    work_steps.assert_linear(lambda count: partial(XMLSchema, text(count)), (250, 1000))
+    schema = XMLSchema(text(1000))
+    assert [schema.is_valid(parse_xml(f"<r>{value}</r>")) for value in ("5", "-5", "abc")] == [True, False, False]
+
+
+def _simple_content(name: str, derivation: str) -> str:
+    return f'<xs:complexType name="{name}"><xs:simpleContent>{derivation}</xs:simpleContent></xs:complexType>'
+
+
+# an inline type over an inline list type: the list's chain is no built-in's, and is folded under it, a step down
+_NESTED_INTS: Final[str] = (
+    '<xs:simpleType name=""><xs:restriction><xs:simpleType><xs:restriction base="ints"><xs:maxLength value="2"/>'
+    "</xs:restriction></xs:simpleType></xs:restriction></xs:simpleType>"
+)
+
+
+@pytest.mark.parametrize(
+    ("base", "inner", "own", "value", "valid"),
+    [
+        pytest.param("by-digit", _restricts("", "xs:int", ""), "", "5", True, id="both-pass"),
+        pytest.param("by-digit", _restricts("", "xs:int", ""), "", "7", False, id="base-pattern"),
+        pytest.param(
+            "by-digit", _restricts("", "digit", '<xs:pattern value="[3-9]"/>'), "", "2", False, id="inner-pattern"
+        ),
+        pytest.param(
+            "by-digit",
+            _restricts("", "digit", ""),
+            '<xs:enumeration value="1"/><xs:enumeration value="4"/>',
+            "4",
+            True,
+            id="own-enumeration-over-both",
+        ),
+        pytest.param(
+            "by-string",
+            _restricts("", "words", '<xs:whiteSpace value="collapse"/>'),
+            "",
+            " ab  c ",
+            True,
+            id="inner-space",
+        ),
+        pytest.param("short", _restricts("", "words", ""), "", "abcde", False, id="base-length"),
+        pytest.param("by-ints", _NESTED_INTS, "", "1 2", True, id="inline-list"),
+        pytest.param("by-ints", _NESTED_INTS, "", "1 2 3", False, id="inline-list-length"),
+    ],
+)
+def test_simple_content_restriction_applies_its_base_and_inline_type(
+    base: str, inner: str, own: str, value: str, *, valid: bool
+) -> None:
+    # Structures 3.4.2: the content narrows the inline type, and this processor applies the base's facets as well
+    types = "".join((
+        _restricts("digit", "xs:int", '<xs:pattern value="[0-5]"/>'),
+        _restricts("words", "xs:string", '<xs:pattern value="[a-z ]+"/>'),
+        _simple_content("by-digit", '<xs:extension base="digit"/>'),
+        _simple_content("by-string", '<xs:extension base="xs:string"/>'),
+        _simple_content("short", '<xs:restriction base="by-string"><xs:maxLength value="4"/></xs:restriction>'),
+        '<xs:simpleType name="ints"><xs:list itemType="xs:int"/></xs:simpleType>',
+        _simple_content("by-ints", '<xs:extension base="ints"/>'),
+    ))
+    inline = inner.replace(' name=""', "")
+    narrowed = _simple_content("x", f'<xs:restriction base="{base}">{inline}{own}</xs:restriction>')
+    schema = f'<xs:schema {_XS}>{types}{narrowed}<xs:element name="r" type="x"/></xs:schema>'
+    assert check(schema, f"<r>{value}</r>").valid is valid
+
+
+def test_restating_a_narrowed_simple_content_value_meets_its_base() -> None:
+    # x lists 4 and 7, checked against its inline type alone; restating 7 through x still meets c's pattern
+    with pytest.raises(ValueError, match=r"^the simple content of complex type 'e' gives enumeration the value '7'"):
+        XMLSchema(_narrowed_restatement("7"))
+    assert XMLSchema(_narrowed_restatement("4")).is_valid(parse_xml("<r>4</r>"))
+
+
+def _narrowed_restatement(value: str) -> str:
+    # digit lists 4 and 7 too, so x's enumerations go on past the inline type's to c's
+    listed = '<xs:enumeration value="4"/><xs:enumeration value="7"/>'
+    digit = _restricts("digit", "xs:int", f'<xs:pattern value="[0-5]"/>{listed}')
+    inline = _restricts("", "xs:int", f'<xs:pattern value="[0-9]"/>{listed}').replace(' name=""', "")
+    base = _simple_content("c", '<xs:extension base="digit"/>')
+    narrowed = _simple_content("x", f'<xs:restriction base="c">{inline}{listed}</xs:restriction>')
+    restated = _simple_content("e", f'<xs:restriction base="x"><xs:enumeration value="{value}"/></xs:restriction>')
+    return f'<xs:schema {_XS}>{digit}{base}{narrowed}{restated}<xs:element name="r" type="e"/></xs:schema>'
+
+
 def test_chain_restating_its_enumeration_compiles_in_linear_steps(work_steps: WorkSteps) -> None:
     # a value its base already lists, written the same, is checked down to that base only
     def text(count: int) -> str:

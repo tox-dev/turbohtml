@@ -1898,12 +1898,32 @@ static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssiz
     return 0;
 }
 
-/* One derivation of an XSD type's chain whose enumerations or patterns apply. A type's list ends in the list of the
-   base it took whole, which the types derived from that base share. */
+/* One derivation of an XSD type's chain whose enumerations or patterns apply, or, with no set, the whole list `sub` of
+   the inline type a simpleContent restriction narrows beside its base, which refers to no other list itself. A type's
+   list ends in the list of the base it took whole, which the types derived from that base share. */
 typedef struct facet_level {
     const facetset *set;
-    const struct facet_level *next;
+    const struct facet_level *sub, *next;
 } facet_level;
+
+/* `level`, or the first level of the list it refers to, setting `resume` to the level after the reference. */
+static const facet_level *facet_level_enter(const facet_level *level, const facet_level **resume) {
+    if (level != NULL && level->set == NULL) {
+        *resume = level->next;
+        return level->sub;
+    }
+    return level;
+}
+
+/* The level after `level` in a walk that reads each list a level refers to in its place. */
+static const facet_level *facet_level_step(const facet_level *level, const facet_level **resume) {
+    const facet_level *next = level->next;
+    if (next == NULL) {
+        next = *resume;
+        *resume = NULL;
+    }
+    return facet_level_enter(next, resume);
+}
 
 typedef struct {
     const facet_level *enums, *patterns;
@@ -2045,8 +2065,10 @@ static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const
     if (levels->enum_count > 0) {
         /* each derivation's enumeration is its value space (Datatypes 4.3.5), so a value is one of every level's */
         int matched = 1;
-        for (const facet_level *level = levels->enums; level != NULL && level != ctx->passed_enums && matched;
-             level = level->next) {
+        const facet_level *resume = NULL;
+        for (const facet_level *level = facet_level_enter(levels->enums, &resume);
+             level != NULL && (level != ctx->passed_enums || resume != NULL) && matched;
+             level = facet_level_step(level, &resume)) {
             TH_WORK_STEP();
             matched = facet_enumerates(level->set, value, len, key);
         }
@@ -2055,8 +2077,9 @@ static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const
             ok = 0;
         }
     }
-    for (const facet_level *level = levels->patterns; level != NULL && level != ctx->passed_patterns;
-         level = level->next) {
+    const facet_level *resume = NULL;
+    for (const facet_level *level = facet_level_enter(levels->patterns, &resume);
+         level != NULL && (level != ctx->passed_patterns || resume != NULL); level = facet_level_step(level, &resume)) {
         TH_WORK_STEP();
         const facetset *set = level->set;
         if (!pattern_step_matches(ctx->schema, set->patterns, set->pattern_count, value, len)) {
