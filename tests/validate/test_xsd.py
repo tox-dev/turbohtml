@@ -2388,6 +2388,53 @@ def test_restriction_narrowing_its_base_compiles(base: str, base_facets: str, fa
     assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', f"<r>{value}</r>").valid
 
 
+@pytest.mark.parametrize(
+    ("base", "base_facets", "facets"),
+    [
+        pytest.param("xs:int", '<xs:maxInclusive value="5"/>', '<xs:maxInclusive value="x"/>', id="own-no-int"),
+        pytest.param("xs:int", '<xs:maxInclusive value="x"/>', '<xs:maxInclusive value="4"/>', id="base-no-int"),
+        pytest.param("xs:string", '<xs:maxInclusive value="b"/>', '<xs:maxInclusive value="c"/>', id="unordered-type"),
+    ],
+)
+def test_restriction_of_a_bound_its_type_cannot_place_is_not_refused(base: str, base_facets: str, facets: str) -> None:
+    # no order places a bound that is no value of its type, or one of a type without an order, against the base's
+    types = _restricts("b", base, base_facets) + _restricts("d", "b", facets)
+    assert XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    ("declarations", "subject"),
+    [
+        pytest.param(
+            '<xs:element name="r"><xs:simpleType><xs:restriction base="b"><xs:maxLength value="9"/></xs:restriction>'
+            "</xs:simpleType></xs:element>",
+            "an anonymous simple type",
+            id="anonymous",
+        ),
+        pytest.param(
+            '<xs:complexType name="s"><xs:simpleContent><xs:extension base="b"/></xs:simpleContent></xs:complexType>'
+            '<xs:complexType name="c"><xs:simpleContent><xs:restriction base="s"><xs:maxLength value="9"/>'
+            '</xs:restriction></xs:simpleContent></xs:complexType><xs:element name="r" type="c"/>',
+            "the simple content of complex type 'c'",
+            id="simple-content",
+        ),
+        pytest.param(
+            '<xs:complexType name="s"><xs:simpleContent><xs:extension base="b"/></xs:simpleContent></xs:complexType>'
+            '<xs:element name="r"><xs:complexType><xs:simpleContent><xs:restriction base="s"><xs:maxLength value="9"/>'
+            "</xs:restriction></xs:simpleContent></xs:complexType></xs:element>",
+            "the simple content of an anonymous complex type",
+            id="simple-content-of-an-anonymous-type",
+        ),
+    ],
+)
+def test_restriction_widening_names_its_type(declarations: str, subject: str) -> None:
+    base = _restricts("b", "xs:string", '<xs:maxLength value="5"/>')
+    with pytest.raises(
+        ValueError, match=f"^{re.escape(subject)} gives maxLength a value its base type does not allow$"
+    ):
+        XMLSchema(f"<xs:schema {_XS}>{base}{declarations}</xs:schema>")
+
+
 _COLLAPSING: Final[str] = (
     '<xs:simpleType name="b"><xs:restriction base="xs:string"><xs:whiteSpace value="collapse"/></xs:restriction>'
     "</xs:simpleType>"

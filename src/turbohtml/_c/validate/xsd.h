@@ -7683,13 +7683,19 @@ static const char *xsd_facet_subject(th_schema *schema, th_node *node, char *buf
     char name[200];
     Py_ssize_t len = 0;
     const Py_UCS4 *own = xsd_attr(schema->tree, node, "name", &len);
-    const Py_UCS4 *outer = own == NULL ? xsd_attr(schema->tree, node->parent, "name", &len) : NULL;
     if (own != NULL) {
         snprintf(buffer, size, "simple type '%s'", name_utf8(own, len, name, sizeof(name)));
-    } else if (outer != NULL && is_schema_el(schema, node, XSD_NS, "simpleContent")) {
-        snprintf(buffer, size, "the simple content of complex type '%s'", name_utf8(outer, len, name, sizeof(name)));
-    } else {
+        return buffer;
+    }
+    if (!is_schema_el(schema, node, XSD_NS, "simpleContent")) {
         snprintf(buffer, size, "an anonymous simple type");
+        return buffer;
+    }
+    const Py_UCS4 *outer = xsd_attr(schema->tree, node->parent, "name", &len);
+    if (outer == NULL) {
+        snprintf(buffer, size, "the simple content of an anonymous complex type");
+    } else {
+        snprintf(buffer, size, "the simple content of complex type '%s'", name_utf8(outer, len, name, sizeof(name)));
     }
     return buffer;
 }
