@@ -2977,7 +2977,7 @@ def test_converter_fence_opener_comment_stays_on_the_opener_line(extra: dict[str
     ("html", "expected"),
     [
         pytest.param("<p><u></u><u></u><s></s>x</p>", "  <div>\n\nx", id="tag"),
-        pytest.param("<ul><li><u></u><u></u><s></s>x</li></ul>", "-   <div>\n\n  x", id="tag-in-item"),
+        pytest.param("<ul><li><u></u><u></u><s></s>x</li></ul>", "-   <div>\n\n    x", id="tag-in-item"),
         pytest.param("<p><u></u><u></u><i></i><u></u>x</p>", "  - x", id="marker"),
     ],
 )
@@ -2989,6 +2989,59 @@ def test_converter_whitespace_results_leave_the_line_to_a_later_one(html: str, e
         "i": lambda _element, _text: "-",
     }
     assert parse(html).to_markdown(Markdown(converters=converters)) == expected
+
+
+_ITEM: Final[str] = "<ul><li><b>x</b><p>y</p></li></ul>"
+
+
+@pytest.mark.parametrize(
+    ("html", "result", "expected"),
+    [
+        pytest.param(_ITEM, " {}", "-  x\n\n   y", id="space"),
+        pytest.param(_ITEM, "   {}", "-    x\n\n     y", id="three-spaces"),
+        pytest.param(_ITEM.replace("ul", "ol"), "\t{}", "1. \tx\n\n    y", id="tab"),
+        pytest.param(_ITEM, "  {}\n\nz", "-   x\n    \n    z\n\n    y", id="result-blocks"),
+        pytest.param("<ul><li><b>x</b> y<p>z</p></li></ul>", "  ", "-    y\n\n     z", id="whitespace-then-text"),
+        pytest.param(
+            "<ul><li><b>x</b><i>w</i>y<p>z</p></li></ul>", "  ", "-   wy\n\n    z", id="whitespace-then-result"
+        ),
+        pytest.param(
+            f"<blockquote>{_ITEM.replace('ul', 'ol')}</blockquote>", "  {}", "> 1.   x\n>\n>      y", id="quoted"
+        ),
+        pytest.param(f"<ul><li>{_ITEM}</li></ul>", "  {}", "- \n  -   x\n\n      y", id="nested"),
+        pytest.param(_ITEM, "    {}", "-     x\n\n  y", id="indented-code"),
+        pytest.param("<ul><li><b>x</b> y<p>z</p></li></ul>", "\t ", "- \t  y\n\n  z", id="whitespace-then-code"),
+        pytest.param(
+            "<ol start='10'><li><b>x</b><p>y</p></li></ol>", "\t{}", "10. \tx\n\n    y", id="tab-indented-code"
+        ),
+        pytest.param(_ITEM, "  \n{}", "-   \n  x\n\n  y", id="blank-first-line"),
+        pytest.param("<ul><li>a<b>x</b><p>y</p></li></ul>", " {}", "- a x\n\n  y", id="after-text"),
+        pytest.param("<ul><li>a.<b>x</b><p>y</p></li></ul>", " {}", "- a. x\n\n  y", id="after-text-and-dot"),
+        pytest.param("<ul><li>.<b>x</b><p>y</p></li></ul>", " {}", "- . x\n\n  y", id="after-dot"),
+        pytest.param("<ul><li><em><b>x</b></em><p>y</p></li></ul>", " {}", "- <em> x</em>\n\n  y", id="after-emphasis"),
+    ],
+)
+def test_converter_whitespace_after_item_marker_keeps_later_blocks_in_the_item(
+    html: str, result: str, expected: str
+) -> None:
+    # one to four columns after the marker put the item's content past them, five or more start it with indented code,
+    # and a blank first line leaves it one column past the marker (CommonMark 5.2 rules 1 to 3)
+    converters: dict[str, Converter] = {
+        "b": lambda _element, text: result.format(text),
+        "i": lambda _element, text: text,
+    }
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    items = parse(MarkdownIt("commonmark").render(markdown)).select("li")
+    assert items[-1].text.rstrip().endswith(("y", "z"))
+
+
+def test_converter_whitespace_after_item_marker_moves_an_indented_code_block() -> None:
+    converters: dict[str, Converter] = {"b": lambda _element, text: f"  {text}"}
+    options = Markdown(converters=converters, code=Markdown.Code(block_style="indented"))
+    markdown = parse("<ul><li><p><b>x</b></p><pre>y</pre></li></ul>").to_markdown(options)
+    assert markdown == "-   x\n\n        y"
+    assert parse(MarkdownIt("commonmark").render(markdown)).select("li pre code")[0].text == "y\n"
 
 
 @pytest.mark.parametrize(
@@ -10394,10 +10447,10 @@ def test_converter_result_broken_fence_of_empty_code(html: str, wrap: str, expec
 
 
 def test_converter_result_definition_after_widened_item_marker_keeps_backslash() -> None:
-    # whitespace after the item's marker moves the column the item's content starts at, so the line after may leave it
+    # whitespace after the item's marker moves the column the item's content starts at, which the lines after follow
     converters = {"div": lambda _element, text: f"  {text}\n[a]: "}
     markdown = parse("<ul><li><div>x</div>//pwn.example</li></ul>").to_markdown(Markdown(converters=converters))
-    assert markdown == "-   x\n  [a]\\: \n\n  //pwn.example"
+    assert markdown == "-   x\n    [a]\\: \n\n    //pwn.example"
 
 
 def test_converter_result_code_after_text_on_its_line_ends_a_destination() -> None:
