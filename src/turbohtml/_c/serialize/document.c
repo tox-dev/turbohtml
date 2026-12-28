@@ -321,8 +321,7 @@ static void ser_xml_prefixes_push(sbuf *out, th_tree *tree, th_xml_prefixes *wal
     th_xml_prefix_count *count = &walk->counts[slot];
     if (count->value_len != attr->value_len ||
         (attr->value_len > 0 && memcmp(count->value, attr->value, (size_t)attr->value_len * sizeof(Py_UCS4)) != 0)) {
-        count->valid = (th_tree_is_xml(tree) || !ser_xml_tree_binding(name, name_len)) &&
-                       memchr(name + 6, ':', (size_t)(name_len - 6)) == NULL &&
+        count->valid = memchr(name + 6, ':', (size_t)(name_len - 6)) == NULL &&
                        ser_xml_ns_binding_valid(name, name_len, attr->value, attr->value_len);
         count->value = attr->value;
         count->value_len = attr->value_len;
@@ -361,8 +360,8 @@ static void ser_xml_prefixes_enter(sbuf *out, th_tree *tree, th_xml_prefixes *wa
     }
 }
 
-/* Enter node, a document, content or element node whose children the XML output writes, into the prefix walk of a tree
-   that holds a prefix declaration. */
+/* Enter node, a document, content or element node whose children the XML output writes, into the prefix walk of an XML
+   tree that holds a prefix declaration. */
 static void ser_xml_prefixes_pass(sbuf *out, th_tree *tree, const th_node *node, const th_serialize_opts *opts) {
     if (opts->xml_prefixes == TH_XML_PREFIXES_WALK) {
         ser_xml_prefixes_enter(out, tree, &opts->xml_unwrap->prefixes, node);
@@ -395,10 +394,11 @@ static Py_ssize_t ser_utf8_encode(char *bytes, const Py_UCS4 *text, Py_ssize_t l
 }
 
 /* Whether nothing binds a prefix, given as the UTF-8 bytes of an attribute name or, when those are NULL, as the code
-   points of an element name, where the XML output writes the node entered last. A tree without an xmlns:P name binds
-   no such prefix anywhere. Otherwise the declarations on the entered elements decide, the nearest valid one binding
-   and one the writer drops hiding what an XML tree's ancestors above the output would bind; with neither, a subtree of
-   an XML tree is bound by what its start tags copy from above, or by what th_node_inner_xml_local leaves uncopied. */
+   points of an element name, where the XML output writes the node entered last. An HTML tree, and an XML tree without
+   an xmlns:P name, binds no such prefix anywhere. Otherwise the declarations on the entered elements decide, the
+   nearest valid one binding and one the writer drops hiding what an XML tree's ancestors above the output would bind;
+   with neither, a subtree of an XML tree is bound by what its start tags copy from above, or by what
+   th_node_inner_xml_local leaves uncopied. */
 static int ser_xml_prefix_unbound(sbuf *out, th_tree *tree, const th_serialize_opts *opts, const char *utf8,
                                   const Py_UCS4 *ucs4, Py_ssize_t len) {
     if (opts->xml_prefixes != TH_XML_PREFIXES_WALK) {
@@ -440,9 +440,6 @@ static int ser_xml_prefix_unbound(sbuf *out, th_tree *tree, const th_serialize_o
         return walk->counts[slot].bound == 0;
     }
     th_xml_ns_scope *scope = opts->xml_scope != NULL ? opts->xml_scope : walk->above;
-    if (scope == NULL) {
-        return 1;
-    }
     if (scope->walked == 0) {
         ser_xml_ns_gather(out, tree, scope);
     }
@@ -1685,7 +1682,8 @@ SER_NOINLINE int ser_rawtext_written(sbuf *out, th_tree *tree, const th_node *no
 
 /* Enter element, whose tag the XML output leaves out, before its children are written in its place. Returns -1 on
    allocation failure. */
-static int ser_xml_unwrap_push(th_tree *tree, th_xml_unwrap *unwrap, const th_node *element) {
+static int ser_xml_unwrap_push(th_tree *tree, const th_serialize_opts *opts, const th_node *element) {
+    th_xml_unwrap *unwrap = opts->xml_unwrap;
     const th_xml_unwrap_frame *outer = ser_xml_unwrapped(unwrap, element->parent);
     th_xml_unwrap_frame frame = {element, outer != NULL ? outer->anchor : element->parent,
                                  outer != NULL ? outer->chain : unwrap->decls_len, unwrap->decls_len};
@@ -1697,7 +1695,8 @@ static int ser_xml_unwrap_push(th_tree *tree, th_xml_unwrap *unwrap, const th_no
     for (Py_ssize_t position = 0; position < element->attr_count; position++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, element->attrs[position].name_atom, &name_len);
-        if (!ser_xml_ns_name(name, name_len) || (!th_tree_is_xml(tree) && ser_xml_tree_binding(name, name_len))) {
+        if (!ser_xml_ns_name(name, name_len) || (!th_tree_is_xml(tree) && (opts->xml_prefixes != TH_XML_PREFIXES_KEEP ||
+                                                                           ser_xml_tree_binding(name, name_len)))) {
             continue;
         }
         const th_node_attr **decls = ser_reserve(unwrap->decls, unwrap->decls_len, &unwrap->decls_cap, sizeof(*decls));
@@ -2191,9 +2190,9 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
             if (node->first_child == NULL) {
                 break;
             }
-            if (ser_xml_unwrap_push(tree, opts->xml_unwrap, node) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
-                out->failed = 1;                                         /* GCOVR_EXCL_LINE: allocation-failure path */
-                return NULL;                                             /* GCOVR_EXCL_LINE: allocation-failure path */
+            if (ser_xml_unwrap_push(tree, opts, node) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+                out->failed = 1;                             /* GCOVR_EXCL_LINE: allocation-failure path */
+                return NULL;                                 /* GCOVR_EXCL_LINE: allocation-failure path */
             }
             descend = node->first_child;
             break;
@@ -3387,7 +3386,7 @@ static Py_UCS4 *inner_xml(th_tree *tree, th_node *node, th_xml_ns_spend *spend, 
     opts.xml_ns_spend = spend != NULL ? spend : &unwrap.spend;
     unwrap.prefixes.above = spend == NULL ? &scope : NULL;
     opts.xml_unwrap = &unwrap;
-    opts.xml_prefixes = tree->has_prefix_decl ? TH_XML_PREFIXES_WALK : TH_XML_PREFIXES_NONE;
+    opts.xml_prefixes = ser_xml_prefixes_mode(tree);
     for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
         serialize_compact(&out, tree, child, &opts);
     }
@@ -3455,7 +3454,7 @@ Py_UCS4 *th_node_serialize(th_tree *tree, th_node *node, const th_serialize_opts
         context.xml_xlink = th_tree_is_xml(tree) ? &xlink : NULL;
         context.xml_ns_spend = opts->inner ? &spend : NULL;
         context.xml_unwrap = &unwrap;
-        context.xml_prefixes = tree->has_prefix_decl ? TH_XML_PREFIXES_WALK : TH_XML_PREFIXES_NONE;
+        context.xml_prefixes = ser_xml_prefixes_mode(tree);
         serialize_layout(&out, tree, node, &context, indent);
         th_xml_unwrap_free(&unwrap);
         ser_xml_ns_scope_free(&scope);
@@ -3497,7 +3496,7 @@ Py_UCS4 *th_node_serialize_chunk(th_tree *tree, th_node *root, const th_serializ
     context.xml_xlink = th_tree_is_xml(tree) ? &cursor->xlink : NULL; /* kept across chunks, like the resume node */
     context.xml_ns_spend = opts->inner ? &cursor->xml_ns : NULL;
     context.xml_unwrap = &cursor->unwrap;
-    context.xml_prefixes = tree->has_prefix_decl ? TH_XML_PREFIXES_WALK : TH_XML_PREFIXES_NONE;
+    context.xml_prefixes = ser_xml_prefixes_mode(tree);
     opts = &context;
     /* one chunk grows to about TH_SERIALIZE_CHUNK before it is handed off, so size the
        buffer to that up front rather than let the doubling reserve walk 256 -> 8192 on

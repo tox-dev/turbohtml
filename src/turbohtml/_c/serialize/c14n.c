@@ -151,7 +151,7 @@ static int c14n_xlink_in_scope(th_tree *tree, th_node *node) {
 #define C14N_NOINLINE
 #endif
 
-/* The scope of a tree that declares a prefix (c14n_scoped.h), NULL for one that declares none. */
+/* The scope of an XML tree holding xmlns:P attributes no XML parse declared (c14n_scoped.h), NULL otherwise. */
 typedef struct c14n_ns c14n_ns;
 static Py_ssize_t c14n_ns_copied(const c14n_ns *scope);
 
@@ -721,7 +721,7 @@ Py_UCS4 *th_node_canonicalize(th_tree *tree, th_node *node, const th_c14n_opts *
     if (tree->has_xml_ns) {
         return th_node_canonicalize_xml(tree, node, opts, out_len);
     }
-    if (tree->has_prefix_decl) {
+    if (tree->xml && tree->has_prefix_decl) {
         return c14n_scoped_canonicalize(tree, node, opts, out_len);
     }
     sbuf out = {0};

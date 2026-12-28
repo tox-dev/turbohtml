@@ -301,10 +301,16 @@ code span the writer fenced gets an empty ``<!---->`` comment before it, which k
 writer put in a converted element becomes ``<code>`` HTML too, its code as character references, when the converters'
 text may break it: a backtick of theirs before it or right after it, or an unpaired backslash right before it. A code
 block written as such a span, in a heading, a table cell or link text, shows its line breaks as ``<br>``. A span after a
-run of three backticks or tildes that may open a code fence stays a span, since without its backticks the run might open
-one, and so do the spans inside such a fence. So does a span after a ``<`` in a converter's result, which may have
-opened raw HTML that the ``>`` of ``<code>`` would end. Only a run on the line the result ends on keeps a span, so a
-code block the writer fenced earlier in the document does not.
+run of three tildes, or of three backticks with no backtick after it on its line, stays a span, since the run opens a
+code fence, and so do the spans inside such a fence. Where the run would open one only once the spans' backticks leave
+its line, as with three backticks right before the text, the spans are written as HTML and an HTML comment holding one
+backtick goes right after the run, which keeps the fence shut. A span also stays one inside raw HTML that a converter's
+``<`` opened and left open there, a tag, comment, processing instruction, declaration, CDATA section or the text of a
+raw text element such as ``<script>``, which the ``>`` of ``<code>`` would end: it is open until both a browser and a
+Markdown reader end it, so a comment runs to ``-->`` and a processing instruction to ``?>``. A ``<`` that a reader takes
+for text, as a ``<`` before a space, ``<http:`` or ``\<``, opens nothing, and raw HTML closed before the span, in the
+same result or an earlier one, holds no span. Only a run on the line the result ends on keeps a span, so a code block
+the writer fenced earlier in the document does not.
 
 A ``)`` that a later result returns would end such a destination and take the document text between the two results into
 the URL. The writer escapes the ``[`` and ``]`` of the link that opened it when both results end up inside one top-level
