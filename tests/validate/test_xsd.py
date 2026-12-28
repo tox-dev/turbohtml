@@ -12074,3 +12074,48 @@ def test_value_constraint_on_emptiable_mixed_content(content: str) -> None:
         "</xs:element></xs:schema>"
     )
     assert schema.validate(parse_xml("<r/>")).valid
+
+
+@pytest.mark.parametrize(
+    ("chain", "facet"),
+    [
+        pytest.param(_restricts("d", "xs:byte", '<xs:maxInclusive value="1000"/>'), "maxInclusive", id="byte-max"),
+        pytest.param(_restricts("d", "xs:byte", '<xs:maxExclusive value="128"/>'), "maxExclusive", id="byte-max-excl"),
+        pytest.param(
+            _restricts("d", "xs:positiveInteger", '<xs:minInclusive value="0"/>'), "minInclusive", id="positive-min"
+        ),
+        pytest.param(
+            _restricts("d", "xs:negativeInteger", '<xs:maxInclusive value="0"/>'), "maxInclusive", id="negative-max"
+        ),
+        pytest.param(
+            _restricts("d", "xs:unsignedLong", '<xs:maxInclusive value="18446744073709551616"/>'),
+            "maxInclusive",
+            id="unsigned-long-max",
+        ),
+        pytest.param(
+            _restricts("b", "xs:short", '<xs:pattern value="[0-9]+"/>')
+            + _restricts("d", "b", '<xs:minExclusive value="-40000"/>'),
+            "minExclusive",
+            id="through-a-derivation",
+        ),
+    ],
+)
+def test_restriction_past_a_built_in_bound_is_refused(chain: str, facet: str) -> None:
+    # Datatypes 3.3.14-3.3.25 give the integer types minInclusive and maxInclusive, which every derivation inherits
+    with pytest.raises(ValueError, match=f"^simple type 'd' gives {facet} a value its base type does not allow$"):
+        XMLSchema(f'<xs:schema {_XS}>{chain}<xs:element name="r" type="d"/></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    ("base", "facets", "value"),
+    [
+        pytest.param("xs:byte", '<xs:minInclusive value="-128"/><xs:maxInclusive value="127"/>', "5", id="byte-range"),
+        pytest.param("xs:byte", '<xs:maxExclusive value="127"/>', "126", id="byte-max-excl"),
+        pytest.param("xs:unsignedLong", '<xs:maxInclusive value="18446744073709551615"/>', "1", id="unsigned-long"),
+        pytest.param("xs:integer", '<xs:maxInclusive value="99999999999999999999999"/>', "1", id="integer-unbounded"),
+        pytest.param("xs:positiveInteger", '<xs:maxInclusive value="99999999999999999999999"/>', "1", id="positive"),
+    ],
+)
+def test_restriction_within_a_built_in_bound_compiles(base: str, facets: str, value: str) -> None:
+    types = _restricts("d", base, facets)
+    assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', f"<r>{value}</r>").valid

@@ -7931,9 +7931,59 @@ static const unsigned char XSD_BOUND_RULES[RANGE_COUNT][RANGE_COUNT] = {
     [RANGE_MAX_EXCLUSIVE] = {3, 4, 3, 4},
 };
 
+/* The bound a derivation states that XSD_BOUND_RULES refuses against its base's, as an index of FACET_FIX_NAMES, or
+   -1. A bound the base type's order does not place against the base's breaks no rule. */
+static int xsd_widened_bound(const facetset *own, const facetset *facets, const facetset *base) {
+    const int own_bounds[] = {own->has_min_inclusive, own->has_max_inclusive, own->has_min_exclusive,
+                              own->has_max_exclusive};
+    const int base_bounds[] = {base->has_min_inclusive, base->has_max_inclusive, base->has_min_exclusive,
+                               base->has_max_exclusive};
+    for (int slot = 0; slot < RANGE_COUNT; slot++) {
+        for (int other = 0; own_bounds[slot] && other < RANGE_COUNT; other++) {
+            const int order = base_bounds[other] ? facet_bound_cmp(facets->base_id, facets, slot, base, other) : 2;
+            if (order != 2 && (XSD_BOUND_RULES[slot][other] >> (order + 1) & 1)) {
+                return 4 + slot;
+            }
+        }
+    }
+    return -1;
+}
+
+/* The minInclusive and maxInclusive an integer built-in type has in its {facets} (Datatypes 3.3.14-3.3.25), held in
+   `ranges` and `text`; whether it has any. A restriction keeps them until it states a narrower bound of the same name,
+   so every derivation from the type is held to them. */
+static int xsd_builtin_bounds(int id, facetset *bounds, facet_range ranges[RANGE_COUNT], Py_UCS4 text[2][24]) {
+    facetset_init(bounds, id);
+    bounds->ranges = ranges;
+    for (size_t index = 0; index < sizeof(INT_RANGES) / sizeof(INT_RANGES[0]); index++) {
+        if (INT_RANGES[index].id != id) {
+            continue;
+        }
+        const char *ends[] = {INT_RANGES[index].lo, INT_RANGES[index].hi};
+        const int slots[] = {RANGE_MIN_INCLUSIVE, RANGE_MAX_INCLUSIVE};
+        for (int side = 0; side < 2; side++) {
+            if (ends[side] == NULL) {
+                continue;
+            }
+            const Py_ssize_t len = (Py_ssize_t)strlen(ends[side]);
+            for (Py_ssize_t at = 0; at < len; at++) {
+                text[side][at] = (unsigned char)ends[side][at];
+            }
+            facet_range *range = &bounds->ranges[slots[side]];
+            range->text = (strspan){text[side], len, NULL};
+            range->valid = 1;
+            range->digits = dt_decimal_of(text[side], len);
+        }
+        bounds->has_min_inclusive = ends[0] != NULL;
+        bounds->has_max_inclusive = ends[1] != NULL;
+        return 1;
+    }
+    return 0;
+}
+
 /* The facet a derivation states that leaves the value space of its base instead of narrowing it, as an index of
    FACET_FIX_NAMES, or -1 when each narrows it (Datatypes 4.3.1.4-4.3.3.4, 4.3.6.4-4.3.12.4, length-minLength-maxLength
-   and fractionDigits-totalDigits). A bound the base type's order does not place against the base's breaks no rule. */
+   and fractionDigits-totalDigits). */
 static int xsd_widened_facet(const facetset *own, const facetset *facets, const facetset *base) {
     const facet_limits *mine = facets->limits, *theirs = base->limits;
     if (own->ws >= 0 && facets->ws < base->ws) {
@@ -7954,17 +8004,9 @@ static int xsd_widened_facet(const facetset *own, const facetset *facets, const 
                                 (base->has_length && mine->max_length < theirs->length))) {
         return 2;
     }
-    const int own_bounds[] = {own->has_min_inclusive, own->has_max_inclusive, own->has_min_exclusive,
-                              own->has_max_exclusive};
-    const int base_bounds[] = {base->has_min_inclusive, base->has_max_inclusive, base->has_min_exclusive,
-                               base->has_max_exclusive};
-    for (int slot = 0; slot < RANGE_COUNT; slot++) {
-        for (int other = 0; own_bounds[slot] && other < RANGE_COUNT; other++) {
-            const int order = base_bounds[other] ? facet_bound_cmp(facets->base_id, facets, slot, base, other) : 2;
-            if (order != 2 && (XSD_BOUND_RULES[slot][other] >> (order + 1) & 1)) {
-                return 4 + slot;
-            }
-        }
+    const int bound = xsd_widened_bound(own, facets, base);
+    if (bound >= 0) {
+        return bound;
     }
     if (own->has_total_digits && ((base->has_total_digits && mine->total_digits > theirs->total_digits) ||
                                   (base->has_fraction_digits && mine->total_digits < theirs->fraction_digits))) {
@@ -7998,7 +8040,13 @@ static int xsd_check_restrictions(th_schema *schema) {
                 return -1;
             }
         }
-        const int widened = xsd_widened_facet(entry->own, &entry->facets, base);
+        int widened = xsd_widened_facet(entry->own, &entry->facets, base);
+        facetset bounds;
+        facet_range ranges[RANGE_COUNT];
+        Py_UCS4 text[2][24];
+        if (widened < 0 && xsd_builtin_bounds(entry->facets.base_id, &bounds, ranges, text)) {
+            widened = xsd_widened_bound(entry->own, &entry->facets, &bounds);
+        }
         if (widened >= 0) {
             char subject[256];
             PyErr_Format(PyExc_ValueError, "%s gives %s a value its base type does not allow",

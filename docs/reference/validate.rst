@@ -50,6 +50,12 @@ not place against a bound fails the facet, and so does every value when the boun
 1.0 part 2 makes ``NaN`` equal to itself and unordered with every other ``xs:float`` or ``xs:double`` value, so an
 inclusive ``NaN`` bound admits only ``NaN``, and an exclusive ``NaN`` bound admits no value.
 
+A simple-type restriction may only narrow its base. Compilation raises :class:`ValueError` for a ``whiteSpace``, length,
+bound or digit facet that widens what the base allows, including the bounds of the built-in integer types, so
+``xs:byte`` with ``maxInclusive="1000"`` fails, and for a facet the base marks ``fixed`` that the restriction changes.
+Two checks are not made: an ``enumeration`` value need not be among the base's ``enumeration`` values, and a bound need
+not be a value of the base type. A bound the base's order cannot place against the base's bound is not compared.
+
 An ``xs:any`` particle matches one child element for each occurrence its ``minOccurs`` and ``maxOccurs`` allow, when the
 ``namespace`` attribute admits the element's namespace. ``processContents="strict"``, the default, requires a global
 element declaration for the matched element or an ``xsi:type`` to validate it against, ``lax`` validates it only when
