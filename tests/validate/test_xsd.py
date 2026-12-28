@@ -2421,6 +2421,13 @@ def test_restriction_keeping_a_fixed_facet_compiles(types: str, value: str) -> N
             id="large-equal-bounds",
         ),
         pytest.param(
+            "xs:double",
+            '<xs:maxInclusive value="1.5"/>',
+            '<xs:maxInclusive value="1.6"/>',
+            "maxInclusive",
+            id="double-max-inclusive-raised",
+        ),
+        pytest.param(
             "xs:decimal",
             '<xs:minInclusive value="5"/>',
             '<xs:minInclusive value="2.5"/>',
@@ -2575,6 +2582,7 @@ def test_restriction_narrowing_its_base_compiles(base: str, base_facets: str, fa
         pytest.param("xs:int", '<xs:maxInclusive value="5"/>', '<xs:maxInclusive value="x"/>', id="own-no-int"),
         pytest.param("xs:int", '<xs:maxInclusive value="x"/>', '<xs:maxInclusive value="4"/>', id="base-no-int"),
         pytest.param("xs:string", '<xs:maxInclusive value="b"/>', '<xs:maxInclusive value="c"/>', id="unordered-type"),
+        pytest.param("xs:double", '<xs:maxInclusive value="NaN"/>', '<xs:maxInclusive value="10"/>', id="nan"),
     ],
 )
 def test_restriction_of_a_bound_its_type_cannot_place_is_not_refused(base: str, base_facets: str, facets: str) -> None:
@@ -12084,15 +12092,22 @@ def test_value_constraint_needs_content_to_hold_it(declarations: str, message: s
         pytest.param('<xs:sequence minOccurs="0"><xs:element name="c"/></xs:sequence>', id="optional-sequence"),
         pytest.param('<xs:all><xs:element name="c" minOccurs="0"/></xs:all>', id="all"),
         pytest.param("", id="no-particle"),
+        pytest.param(
+            '<xs:complexContent mixed="true"><xs:restriction base="xs:anyType"><xs:sequence>'
+            '<xs:element name="c" minOccurs="0"/></xs:sequence></xs:restriction></xs:complexContent>',
+            id="restriction",
+        ),
     ],
 )
 def test_value_constraint_on_emptiable_mixed_content(content: str) -> None:
+    # two declarations of one type: the second reads the verdict the first left
     schema = XMLSchema(
         f'<xs:schema {_XS}><xs:group name="g"><xs:sequence><xs:element name="d" minOccurs="0"/></xs:sequence>'
-        f'</xs:group><xs:element name="r" default="a"><xs:complexType mixed="true">{content}</xs:complexType>'
-        "</xs:element></xs:schema>"
+        f'</xs:group><xs:complexType name="t" mixed="true">{content}</xs:complexType>'
+        '<xs:element name="r" type="t" default="a"/><xs:element name="s" type="t" fixed="a"/></xs:schema>'
     )
     assert schema.validate(parse_xml("<r/>")).valid
+    assert schema.validate(parse_xml("<s>a</s>")).valid
 
 
 @pytest.mark.parametrize(
