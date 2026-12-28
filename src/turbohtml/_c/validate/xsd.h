@@ -167,7 +167,7 @@ static int xsd_read_occurs(th_tree *tree, th_node *particle, int maximum, int *r
 }
 
 /* The significant digits of an occurs count xsd_read_occurs saturated, past its sign and leading zeros, so two such
-   counts compare by length, then digit by digit; `text` gets them, cut to its size, to name the count. */
+   counts compare by length, then digit by digit; `text` gets them to name the count, cut to its size with "...". */
 static strspan xsd_occurs_digits(th_tree *tree, th_node *particle, const char *name, char *text, size_t size) {
     const th_node_attr *attr = attr_exact(tree, particle, name, (Py_ssize_t)strlen(name));
     const Py_UCS4 *digits = attr->value;
@@ -177,11 +177,12 @@ static strspan xsd_occurs_digits(th_tree *tree, th_node *particle, const char *n
         digits++;
         len--;
     }
-    size_t index = 0;
-    for (; index + 1 < size && (Py_ssize_t)index < len; index++) {
+    const int cut = (size_t)len >= size;
+    const size_t shown = cut ? size - 4 : (size_t)len;
+    for (size_t index = 0; index < shown; index++) {
         text[index] = (char)digits[index];
     }
-    text[index] = '\0';
+    snprintf(text + shown, size - shown, "%s", cut ? "..." : "");
     return (strspan){.ptr = digits, .len = len};
 }
 

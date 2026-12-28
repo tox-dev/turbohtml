@@ -2917,6 +2917,13 @@ def test_large_choice_stays_within_document_budget() -> None:
             "<m{}/>",
             id="substitution-group-members",
         ),
+        pytest.param(
+            _repeated_schema(
+                f'<xs:sequence><xs:element name="x" minOccurs="{"9" * 60}" maxOccurs="{"9" * 59}"/></xs:sequence>'
+            ),
+            f"minOccurs {'9' * 44}... is greater than maxOccurs {'9' * 44}... on element 'x' {_OCCURS_IN_R}",
+            id="counts-too-long-to-name-in-full",
+        ),
     ],
 )
 def test_choice_of_elements_scales_linearly(work_steps: WorkSteps, branch: str, globals_: str, child: str) -> None:
