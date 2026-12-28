@@ -9344,6 +9344,14 @@ static void md_put_span_code(md_ctx *ctx, sbuf *out, const md_span_source *sourc
     }
     out->failed |= content.failed;
     sbuf_puts(out, bare ? "" : "<code>");
+    int colon = 0;
+    for (Py_ssize_t index = 0; bare && !colon && index < len; index++) {
+        TH_WORK_STEP();
+        colon = content.data[index] == ':';
+    }
+    if (colon) { /* a link destination decodes the references, so the span's backtick keeps them from naming a scheme */
+        sbuf_puts(out, "&#96;");
+    }
     for (Py_ssize_t index = 0; index < len; index++) {
         TH_WORK_STEP();
         Py_UCS4 character = content.data[index];

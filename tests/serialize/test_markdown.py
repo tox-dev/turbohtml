@@ -10036,6 +10036,34 @@ def test_converter_tag_left_open_keeps_unspanning_later_results(html: str, opene
 
 
 @pytest.mark.parametrize(
+    "html",
+    [
+        pytest.param("<p><u>u</u></p><p><b>{}</b> z</p>", id="paragraph"),
+        pytest.param("<div><u>u</u></div><div><b>{}</b></div>", id="div"),
+    ],
+)
+@pytest.mark.parametrize(
+    "link",
+    [
+        pytest.param("[l]({}`)", id="inline"),
+        pytest.param("[l](<{}`>)", id="inline-angle"),
+        pytest.param("\n\n[a]: {}`\n\n[a]", id="definition"),
+    ],
+)
+def test_converter_tag_left_open_keeps_span_code_from_naming_a_link_scheme(html: str, link: str) -> None:
+    # a reader decodes the references in a link destination, which the code would then start with a scheme
+    converters: dict[str, Converter] = {
+        "u": lambda _element, text: f'<a title="q"`{text}',
+        "b": lambda _element, text: link.format(text),
+    }
+    markdown = parse(html.format("<code>javascript:alert(1)</code>")).to_markdown(Markdown(converters=converters))
+    reader = MarkdownIt("commonmark", {"html": True})
+    reader.validateLink = lambda _url: True
+    hrefs = [element.attrs["href"] for element in parse(reader.render(markdown)).select("a[href]")]
+    assert not [href for href in hrefs if href.lower().startswith("javascript")]
+
+
+@pytest.mark.parametrize(
     ("lead", "expected"),
     [
         pytest.param("<b title='", "\\<b title='`<img src=x onerror=alert(1)>`", id="attribute-value"),
