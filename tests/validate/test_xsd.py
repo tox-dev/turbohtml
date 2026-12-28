@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import json
+import random
 import re
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the test runs a fixed command in a subprocess
 import sys
@@ -8,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from timeit import repeat
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, cast
+from typing import TYPE_CHECKING, Final, TypeAlias, cast
 
 import pytest
 from bench.ci import benchmarks
@@ -12725,6 +12727,126 @@ def test_enumeration_matches_in_the_value_space(base: str, enumeration: str, val
     )
     schema = f'<xs:schema {_XS}>{types}{_restricts("e", base, facets)}<xs:element name="r" type="e"/></xs:schema>'
     assert check(schema, f"<r>{value}</r>").valid is valid
+
+
+_ItemValue: TypeAlias = bytes | int | str | tuple[str, int | bytes]
+_INTEGER: Final[re.Pattern[str]] = re.compile(r"[+-]?[0-9]+")
+_ITEM_TYPES: Final[str] = (
+    '<xs:simpleType name="b64-list"><xs:list itemType="xs:base64Binary"/></xs:simpleType>'
+    '<xs:simpleType name="int-or-b64"><xs:union memberTypes="xs:int xs:base64Binary"/></xs:simpleType>'
+    '<xs:simpleType name="union-list"><xs:list itemType="int-or-b64"/></xs:simpleType>'
+)
+
+
+@pytest.mark.parametrize(
+    ("base", "facets", "enumeration", "value"),
+    [
+        pytest.param("b64-list", "", "QQ== Qg==", "QQBiQg==", id="two-items-against-one"),
+        pytest.param("b64-list", "", "QQBiQg==", "QQ== Qg==", id="one-item-against-two"),
+        pytest.param("b64-list", "", "AA== AA==", "AABiAA==", id="zero-octets"),
+        pytest.param("b64-list", '<xs:maxLength value="1"/>', "QQ== Qg==", "QQBiQg==", id="max-length"),
+        pytest.param("union-list", "", "QQ== Qg==", "QQBiQg==", id="union-items"),
+    ],
+)
+def test_list_enumeration_tells_items_apart_by_their_octets(
+    base: str, facets: str, enumeration: str, value: str
+) -> None:
+    # one item holding the octets 41 00 62 42 is no list of the two items 41 and 42 (Datatypes 3.2.1)
+    listed = _restricts("e", base, f'<xs:enumeration value="{enumeration}"/>')
+    narrowed = _restricts("n", "e", facets)
+    schema = f'<xs:schema {_XS}>{_ITEM_TYPES}{listed}{narrowed}<xs:element name="r" type="n"/></xs:schema>'
+    assert not check(schema, f"<r>{value}</r>").valid
+
+
+def test_list_enumeration_restating_merged_octets_is_refused() -> None:
+    listed = _restricts("e", "b64-list", '<xs:enumeration value="QQ== Qg=="/>')
+    restated = _restricts("d", "e", '<xs:enumeration value="QQBiQg=="/>')
+    with pytest.raises(ValueError, match=r"^simple type 'd' gives enumeration the value 'QQBiQg==', which its base"):
+        XMLSchema(f'<xs:schema {_XS}>{_ITEM_TYPES}{listed}{restated}<xs:element name="r" type="d"/></xs:schema>')
+
+
+def _octets(rng: random.Random) -> bytes:
+    # the octets the list keys used to close items with, and to tag them, come often
+    return bytes(rng.choice((0x00, 0x01, 0x02, 0x41, 0x42, 0x4C, 0x53, 0x62, 0xFF)) for _ in range(rng.randint(1, 4)))
+
+
+def _base64_item(rng: random.Random) -> tuple[str, _ItemValue]:
+    octets = _octets(rng)
+    return base64.b64encode(octets).decode(), octets
+
+
+def _hex_item(rng: random.Random) -> tuple[str, _ItemValue]:
+    octets = _octets(rng)
+    return "".join(rng.choice((char, char.upper())) for char in octets.hex()), octets
+
+
+def _int_item(rng: random.Random) -> tuple[str, _ItemValue]:
+    number = rng.randint(-3, 3)
+    sign = rng.choice(("+", "")) if number >= 0 else "-"
+    return f"{sign}{'0' * rng.randint(0, 2)}{abs(number)}", number
+
+
+def _token_item(rng: random.Random) -> tuple[str, _ItemValue]:
+    token = "".join(rng.choice("ab") for _ in range(rng.randint(1, 3)))
+    return token, token
+
+
+def _union_item(rng: random.Random) -> tuple[str, _ItemValue]:
+    # the first member that accepts the text gives the value: digits are an int even when they are base64 too
+    text, _ = rng.choice((_int_item, _base64_item))(rng)
+    return text, ("int", int(text)) if _INTEGER.fullmatch(text) else ("octets", base64.b64decode(text))
+
+
+@pytest.mark.parametrize(
+    ("base", "item"),
+    [
+        pytest.param("b64-list", _base64_item, id="base64Binary"),
+        pytest.param("hex-list", _hex_item, id="hexBinary"),
+        pytest.param("int-list", _int_item, id="int"),
+        pytest.param("token-list", _token_item, id="token"),
+        pytest.param("union-list", _union_item, id="union"),
+    ],
+)
+def test_list_enumeration_matches_exactly_the_equal_lists(
+    base: str, item: Callable[[random.Random], tuple[str, _ItemValue]]
+) -> None:
+    # distinct lists never match, equal ones always do, however their items are written
+    rng = random.Random(base)  # ruff:ignore[suspicious-non-cryptographic-random-usage]  # a fixed seed, not for security
+    types = (
+        f"{_ITEM_TYPES}"
+        '<xs:simpleType name="hex-list"><xs:list itemType="xs:hexBinary"/></xs:simpleType>'
+        '<xs:simpleType name="int-list"><xs:list itemType="xs:int"/></xs:simpleType>'
+        '<xs:simpleType name="token-list"><xs:list itemType="xs:token"/></xs:simpleType>'
+    )
+    pairs = [(_item_list(rng, item), _item_list(rng, item)) for _ in range(150)]
+    pairs += [(listed, listed) for listed, _ in pairs[:20]]
+    for (listed, listed_value), (written, written_value) in pairs:
+        facets = f'<xs:enumeration value="{listed}"/>'
+        schema = f'<xs:schema {_XS}>{types}{_restricts("e", base, facets)}<xs:element name="r" type="e"/></xs:schema>'
+        assert check(schema, f"<r>{written}</r>").valid is (listed_value == written_value), (listed, written)
+
+
+def _item_list(
+    rng: random.Random, item: Callable[[random.Random], tuple[str, _ItemValue]]
+) -> tuple[str, tuple[_ItemValue, ...]]:
+    items = [item(rng) for _ in range(rng.randint(1, 4))]
+    return " ".join(text for text, _ in items), tuple(value for _, value in items)
+
+
+@pytest.mark.parametrize("base", ["b64-list", "union-list"])
+def test_list_enumeration_tells_two_items_from_one_holding_both(base: str) -> None:
+    # the items join with what a list key could put between two items: an old terminator and tag, a length and tag
+    rng = random.Random(base)  # ruff:ignore[suspicious-non-cryptographic-random-usage]  # a fixed seed, not for security
+    for _ in range(100):
+        first, second = _octets(rng), _octets(rng)
+        joint = rng.choice((b"\x00b", bytes((0, 1 + len(second), 0x62)), bytes((0, 0, 0, 1 + len(second), 0x62)), b""))
+        pair = f"{base64.b64encode(first).decode()} {base64.b64encode(second).decode()}"
+        joined = base64.b64encode(first + joint + second).decode()
+        facets = f'<xs:enumeration value="{pair}"/>'
+        schema = (
+            f'<xs:schema {_XS}>{_ITEM_TYPES}{_restricts("e", base, facets)}<xs:element name="r" type="e"/></xs:schema>'
+        )
+        assert not check(schema, f"<r>{joined}</r>").valid, (pair, joined)
 
 
 @pytest.mark.parametrize(

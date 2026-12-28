@@ -2716,7 +2716,7 @@ static int xsd_check_list(valctx *ctx, th_node *node, const xfacet_entry *list, 
     th_schema *schema = ctx->schema;
     const int want_key = ctx->want_key;
     const Py_ssize_t key_start = schema->key_len;
-    /* a list's key is its items' keys, each closed by a character no XML text holds */
+    /* a list's key is its items' keys, each after its length */
     Py_UCS4 *opening = want_key || entry->levels.enum_count > 0 ? dt_key_room(schema, 1) : NULL;
     if (opening != NULL) {
         *opening = 'L';
@@ -2729,13 +2729,16 @@ static int xsd_check_list(valctx *ctx, th_node *node, const xfacet_entry *list, 
         }
         const Py_ssize_t end = xsd_name_end(value, len, at);
         ctx->want_key = opening != NULL;
+        /* the length goes in once the item's key is written, which may move the buffer */
+        const Py_ssize_t length_at = schema->key_len;
+        if (opening != NULL && dt_key_room(schema, 2) == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            ok = 0;                                              /* GCOVR_EXCL_LINE */
+            break;                                               /* GCOVR_EXCL_LINE */
+        }
         if (xsd_check_simple(ctx, node, list->members[0].builtin, list->members[0].type, value + at, end - at, 1) < 0) {
             ok = 0;
         } else if (opening != NULL) {
-            Py_UCS4 *close = dt_key_room(schema, 1);
-            if (close != NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-                *close = 0;
-            }
+            dt_key_item_length(schema->key_buffer + length_at, schema->key_len - length_at - 2);
         }
         at = end;
     }

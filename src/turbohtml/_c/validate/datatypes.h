@@ -1743,6 +1743,13 @@ static Py_UCS4 *dt_key_digits(Py_UCS4 *at, const Py_UCS4 *digits, Py_ssize_t len
     return at + len;
 }
 
+/* An item's key length, as the two characters ahead of the item's key in its list's key: an item key may hold any
+   character, a base64Binary octet of 0 among them, so the length, not a terminator, tells where each item ends. */
+static void dt_key_item_length(Py_UCS4 *at, Py_ssize_t len) {
+    at[0] = (Py_UCS4)((uint64_t)len >> 32);
+    at[1] = (Py_UCS4)((uint64_t)len & 0xffffffffU);
+}
+
 /* Past 2^53 neighboring whole seconds share a double, so such a value keys as written and equals only itself. */
 static int dt_key_exact(double number) {
     return fabs(number) < 0x1p53;
@@ -1859,21 +1866,23 @@ static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssiz
         return 0;
     } else if (dt_is_list(id)) {
         /* NMTOKENS, IDREFS and ENTITIES key as a list of strings, which a list type of the schema keys alike */
-        at = dt_key_room(schema, 1 + 2 * len);
+        at = dt_key_room(schema, 1 + 4 * len);
         if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;    /* GCOVR_EXCL_LINE */
         }
         Py_UCS4 *const start = at;
         *at++ = 'L';
         for (Py_ssize_t index = 0; index < len;) {
+            Py_UCS4 *const length = at;
+            at += 2;
             *at++ = 'S';
             while (index < len && value[index] != ' ') {
                 *at++ = value[index++];
             }
-            *at++ = 0;
+            dt_key_item_length(length, at - length - 2);
             index++;
         }
-        schema->key_len -= 1 + 2 * len - (at - start);
+        schema->key_len -= 1 + 4 * len - (at - start);
         return 0;
     }
     at = dt_key_room(schema, 1 + len);
