@@ -255,9 +255,13 @@ the converter's opens a construct too, so the text after it may show references.
 as ``<b>`` or ``</b>`` that close before the element's text, away from a line head, is left as the converter returned
 it.
 
-A line is read past its container markers the way a reader reads them: quote markers, and list markers (``-``, ``+``,
-``*``, or one to nine digits and ``.`` or ``)``) followed by a space or a tab. ``"-\t<div>"`` opens a block inside a
-list item, while ``"-<pre>"`` is a paragraph that holds an inline tag.
+To decide whether a returned line starts an HTML block, and so takes a blank line after the result, the writer reads it
+past its container markers the way a reader reads them: quote markers, and list markers (``-``, ``+``, ``*``, or one to
+nine digits and ``.`` or ``)``) followed by a space or a tab. ``"-\t<div>"`` opens a block inside a list item, while
+``"-<pre>"`` is a paragraph that holds an inline tag. The rewrite of the element's text above reads less: it finds an
+HTML block only after up to three spaces at the head of a line, so on the lines of a block that the converter opens
+after a tab or after container markers of its own, as in ``"> <div>"``, ``"- <pre>"``, ``"1. <details>"`` or
+``"-\t<div>"``, the element's text keeps its Markdown escapes, which the block shows as written.
 
 Whitespace that a returned text puts right after a list item's marker moves the column where a reader starts the item's
 content. With one to four columns after the marker, the content starts past them, and the writer indents the item's
