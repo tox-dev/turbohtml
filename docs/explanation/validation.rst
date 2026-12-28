@@ -29,34 +29,34 @@ The compiler resolves each reference up front and raises :class:`ValueError` for
 complex-type derivation, for an identity constraint the validator does not enforce, for an ``xs:all`` group outside a
 complex type's content model, for an ``xs:all`` that occurs more than once, and for an extension that adds particles to
 an ``xs:all`` content model, for an ``xs:group`` whose ``xs:all``, ``xs:sequence``, or ``xs:choice`` declares
-``minOccurs`` or ``maxOccurs``, for a particle whose ``minOccurs`` is greater than its ``maxOccurs``, for a content
-model that gives elements of one name different types, counting its groups, its extension base, and substitution group
-members (Element Declarations Consistent), and for a content model in which two particles could take the same child
-(Unique Particle Attribution). A schema with such a gap fails to compile, so it cannot accept a document it was written
-to reject. The consistency check shares one table of names per group, type and substitution group, and compares two
-tables once however many content models meet both, so its cost grows with the schema. Content models that each meet many
-tables in a mix of their own can still multiply that cost, so the check stops with a :class:`ValueError` once it has
-spent about 32 steps for each element of the schema, plus a fixed million, instead of compiling in time that grows with
-the square of the schema. The attribution check reads a content model as the Glushkov automaton of XSD 1.0 Appendix H: a
-state is the set of particles that may take the next child, and no state may hold two particles that admit one expanded
-name. It builds the states right to left in one hash table with an undo log, so a run of optional particles costs a
-probe per particle rather than one per pair, and it reads a group or an extended base once, keeping the particles it
-starts with and those it can end with for every reference. Unlike the consistency check, it gives up rather than fail,
-one content model at a time. Each group definition and complex type may spend 16 steps and 96 bytes of scratch memory
-for each particle of its own model, plus a fixed 65,536 steps and 1 MiB. Nesting and wide models use that up fast: 26
-nested optional sequences of 20 elements each (about 30 KB of schema) exhaust it, as do 20 nested ``maxOccurs="2"``
-sequences of 20, about 2,500 optional elements in one sequence, a choice of about 4,000 elements, an ``xs:all`` of about
-3,200 members, or about 1,100 optional group references in a row. Such a model compiles unchecked, and so does every
-type that uses it as a group or a base, since the check cannot tell what follows them; the check goes on with the next
-model, so a clash elsewhere in the schema still fails wherever it is defined. A model's cost follows its own particles,
-but not only them: looking a name up past eight group tables walks every table that lists the name, so it grows with the
-other groups of the schema, and what an earlier model already worked out, such as a substitution group's members or
-whether two references clash, is not paid for again. The whole check also has a backstop of 32 steps and 96 bytes for
-each element of the schema and 1 KiB for each model, plus about a million steps and 4 MiB; past it the check stops for
-the rest of the schema. Models well inside their own allowance reach it too: a clash in a type that follows 15 types of
-24 nested optional sequences of 20 elements (434 KB of schema), or 164 types of 8 such levels (1.6 MB), goes unchecked.
-Validating a document never relies on the check, so an unchecked model validates as it would without it, but it is no
-longer refused when two of its particles can take the same child.
+``minOccurs`` or ``maxOccurs``, for a named ``xs:group`` that holds none of them, for a particle whose ``minOccurs`` is
+greater than its ``maxOccurs``, for a content model that gives elements of one name different types, counting its
+groups, its extension base, and substitution group members (Element Declarations Consistent), and for a content model in
+which two particles could take the same child (Unique Particle Attribution). A schema with such a gap fails to compile,
+so it cannot accept a document it was written to reject. The consistency check shares one table of names per group, type
+and substitution group, and compares two tables once however many content models meet both, so its cost grows with the
+schema. Content models that each meet many tables in a mix of their own can still multiply that cost, so the check stops
+with a :class:`ValueError` once it has spent about 32 steps for each element of the schema, plus a fixed million,
+instead of compiling in time that grows with the square of the schema. The attribution check reads a content model as
+the Glushkov automaton of XSD 1.0 Appendix H: a state is the set of particles that may take the next child, and no state
+may hold two particles that admit one expanded name. It builds the states right to left in one hash table with an undo
+log, so a run of optional particles costs a probe per particle rather than one per pair, and it reads a group or an
+extended base once, keeping the particles it starts with and those it can end with for every reference. Unlike the
+consistency check, it gives up rather than fail, one content model at a time. Each group definition and complex type may
+spend 16 steps and 96 bytes of scratch memory for each particle of its own model, plus a fixed 65,536 steps and 1 MiB.
+Nesting and wide models use that up fast: 26 nested optional sequences of 20 elements each (about 30 KB of schema)
+exhaust it, as do 20 nested ``maxOccurs="2"`` sequences of 20, about 2,500 optional elements in one sequence, a choice
+of about 4,000 elements, an ``xs:all`` of about 3,200 members, or about 1,100 optional group references in a row. Such a
+model compiles unchecked, and so does every type that uses it as a group or a base, since the check cannot tell what
+follows them; the check goes on with the next model, so a clash elsewhere in the schema still fails wherever it is
+defined. A model's cost follows its own particles, but not only them: looking a name up past eight group tables walks
+every table that lists the name, so it grows with the other groups of the schema, and what an earlier model already
+worked out, such as a substitution group's members or whether two references clash, is not paid for again. The whole
+check also has a backstop of 32 steps and 96 bytes for each element of the schema and 1 KiB for each model, plus about a
+million steps and 4 MiB; past it the check stops for the rest of the schema. Models well inside their own allowance
+reach it too: a clash in a type that follows 15 types of 24 nested optional sequences of 20 elements (434 KB of schema),
+or 164 types of 8 such levels (1.6 MB), goes unchecked. Validating a document never relies on the check, so an unchecked
+model validates as it would without it, but it is no longer refused when two of its particles can take the same child.
 
 **RELAX NG** is a pattern algebra -- ``element``, ``attribute``, ``group``, ``choice``, ``interleave``, ``oneOrMore``,
 ``text``, ``data``, ``value``, ``list``, and ``ref`` -- and it is validated by James Clark's *derivative* algorithm

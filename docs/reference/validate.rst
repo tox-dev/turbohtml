@@ -56,8 +56,8 @@ bound or digit facet that widens what the base allows, including the bounds of t
 facet must apply to the base: ``length`` on ``xs:int``, a bound on a list, or ``whiteSpace`` on a union fails. A bound
 must be a value of the built-in type the restriction derives from, so ``maxInclusive="x"`` on ``xs:int`` fails; the
 base's own facets do not limit it, as a restriction may restate the base's ``maxExclusive``. An ``enumeration`` value
-need not be among the base's ``enumeration`` values. A bound the base's order cannot place against the base's bound,
-such as ``NaN``, is not compared.
+must be a value of the base, its facets included, so a value outside the base's own ``enumeration`` fails. A bound the
+base's order cannot place against the base's bound, such as ``NaN``, is not compared.
 
 An ``xs:any`` particle matches one child element for each occurrence its ``minOccurs`` and ``maxOccurs`` allow, when the
 ``namespace`` attribute admits the element's namespace. ``processContents="strict"``, the default, requires a global
@@ -75,13 +75,16 @@ on a ``nillable`` declaration. A nil element has no element or character childre
 value; its attributes are still checked, and it takes no ``default``. An element with no character or element children
 is validated against its declaration's ``fixed`` or ``default`` value, read by the type it has, ``xsi:type`` included.
 Mixed content under a ``fixed`` value holds no child element and, unless empty, exactly that text. A declaration cannot
-have both, and with either its type must be simple, have simple content, or have mixed content that can be empty; the
-value itself is checked only when an element takes it. ``xsi:schemaLocation`` and ``xsi:noNamespaceSchemaLocation`` are
-ignored: the validator never loads another schema. An element declared ``abstract`` is invalid wherever it appears, and
-so is an element whose type is an abstract complex type, unless ``xsi:type`` names a concrete type derived from it. A
-global element stands in for every head its ``substitutionGroup`` chain reaches, unless the head's ``block`` excludes
-substitution or a method its type derives by; a member without a type of its own takes its head's. A complex type whose
-content is empty and not mixed accepts no character data, whitespace included.
+have both, and with either its type must be simple, have simple content, or have mixed content that can be empty. A
+``default`` or ``fixed`` value on an element or attribute must be valid for its type, a QName resolved in the
+declaration's namespace scope, and ``xs:ID`` or a type derived from it takes neither. An element reference takes
+neither, an attribute cannot have both, and an attribute takes a ``default`` only with ``use="optional"``.
+``xsi:schemaLocation`` and ``xsi:noNamespaceSchemaLocation`` are ignored: the validator never loads another schema. An
+element declared ``abstract`` is invalid wherever it appears, and so is an element whose type is an abstract complex
+type, unless ``xsi:type`` names a concrete type derived from it. A global element stands in for every head its
+``substitutionGroup`` chain reaches, unless the head's ``block`` excludes substitution or a method its type derives by;
+a member without a type of its own takes its head's. A complex type whose content is empty and not mixed accepts no
+character data, whitespace included.
 
 Compiling a RELAX NG schema raises :class:`ValueError` for a grammar the RELAX NG specification forbids: a ``<ref>``
 with no ``name`` attribute (section 4.10), a reference cycle whose expansion never passes through an ``element``
