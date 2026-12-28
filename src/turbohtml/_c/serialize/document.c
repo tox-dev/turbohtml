@@ -473,7 +473,9 @@ SER_NOINLINE static int ser_xml_name_left_out(sbuf *out, th_tree *tree, th_node 
                                               const th_serialize_opts *opts) {
     int name_class = xml_element_name_class(element->text, element->text_len);
     if (name_class != TH_XML_NAME_PREFIXED) {
-        return name_class == TH_XML_NAME_INVALID;
+        return name_class == TH_XML_NAME_INVALID ||
+               (name_class == TH_XML_NAME_BARE && opts->xml_prefixes != TH_XML_PREFIXES_KEEP && !tree->xml &&
+                !ser_xml_name_unprefixed(element));
     }
     return ser_xml_prefix_unbound(out, tree, opts, NULL, element->text, ser_xml_qname_prefix_len(element->text));
 }

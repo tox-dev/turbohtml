@@ -1350,11 +1350,17 @@ def test_xlink_attribute_declares_prefix() -> None:
     )
 
 
-def test_html_element_with_xlink_prefix_declares_prefix() -> None:
-    assert parse("<xlink:m>").serialize(_XML) == (
-        '<html xmlns="http://www.w3.org/1999/xhtml"><head/><body><xlink:m '
-        'xmlns:xlink="http://www.w3.org/1999/xlink"/></body></html>'
-    )
+@pytest.mark.parametrize(
+    ("build", "expected"),
+    [
+        pytest.param(lambda: Element("xlink:m"), "", id="html"),
+        pytest.param(
+            lambda: _in_xml(Element("xlink:m")), '<xlink:m xmlns:xlink="http://www.w3.org/1999/xlink"/>', id="xml"
+        ),
+    ],
+)
+def test_xlink_prefixed_element_is_in_xlink_only_in_an_xml_tree(build: Callable[[], Element], expected: str) -> None:
+    assert build().serialize(_XML) == expected
 
 
 def test_xlink_prefixed_element_reuses_inherited_binding() -> None:
@@ -1423,13 +1429,28 @@ _XLINK_NS: Final[str] = 'xmlns:xlink="http://www.w3.org/1999/xlink"'
         ),
         pytest.param(
             "<p xml:lang='en'><svg xlink:href='x'>",
-            f'<body{_XHTML}><p xml:lang="en"><svg {_SVG_NS} {_XLINK_NS} xlink:href="x"/></p></body>',
+            f'<body{_XHTML}><p><svg {_SVG_NS} {_XLINK_NS} xlink:href="x"/></p></body>',
             id="xml-and-xlink",
         ),
         pytest.param(
             "<p xml:lang='en' foo:bar='x'><svg xlink:href='y' foo:baz='z'>",
-            f'<body{_XHTML}><p xml:lang="en"><svg {_SVG_NS} {_XLINK_NS} xlink:href="y"/></p></body>',
+            f'<body{_XHTML}><p><svg {_SVG_NS} {_XLINK_NS} xlink:href="y"/></p></body>',
             id="xml-and-xlink-beside-unbound",
+        ),
+        pytest.param(
+            "<svg xml:lang='en' xml:base='b' xlink:foo='f' xlink:href='h'>",
+            f'<body{_XHTML}><svg {_SVG_NS} {_XLINK_NS} xml:lang="en" xlink:href="h"/></body>',
+            id="xml-and-xlink-names-the-parser-leaves-in-no-namespace",
+        ),
+        pytest.param(
+            "<p xlink:href='h' xml:base='javascript:x' xml:id='i'>x",
+            f"<body{_XHTML}><p>x</p></body>",
+            id="xml-and-xlink-of-an-html-element",
+        ),
+        pytest.param(
+            "<xlink:script>alert(1)</xlink:script><xml:x>y</xml:x><svg><xlink:g><g/>",
+            f"<body{_XHTML}>alert(1)y<svg {_SVG_NS}><g/></svg></body>",
+            id="xml-and-xlink-elements",
         ),
     ],
 )
@@ -1457,11 +1478,15 @@ def test_xml_leaves_out_unbound_prefix(markup: str, expected: str) -> None:
             [
                 f"{_XHTML_CLARK}body",
                 f"{_XHTML_CLARK}p",
-                "{http://www.w3.org/XML/1998/namespace}lang",
                 "{http://www.w3.org/2000/svg}svg",
                 "{http://www.w3.org/1999/xlink}href",
             ],
             id="xml-and-xlink",
+        ),
+        pytest.param(
+            "<xlink:script xml:lang='en'>alert(1)</xlink:script><p xml:base='javascript:x' xlink:href='h'>",
+            [f"{_XHTML_CLARK}body", f"{_XHTML_CLARK}p"],
+            id="xml-and-xlink-names-of-html-elements",
         ),
     ],
 )
@@ -1555,7 +1580,8 @@ def test_xml_prefix_walk_steps_grow_linearly(
 
 
 def _in_xml(node: Element) -> Element:
-    # an XML tree reads xmlns:P attributes as declarations, also on an element built outside it
+    # an XML tree reads xmlns:P attributes as declarations and xml: and xlink: names in their namespaces, also on an
+    # element built outside it
     holder = parse_xml("<w/>").root
     assert holder is not None
     holder.append(node)
@@ -1841,20 +1867,16 @@ def test_html_xml_element_name_with_xmlns_attribute_is_left_out(name: str) -> No
 @pytest.mark.parametrize(
     ("local", "expected"),
     [
-        pytest.param("1", '<p xmlns="http://www.w3.org/1999/xhtml">kept</p>', id="digit"),
-        pytest.param("-a", '<p xmlns="http://www.w3.org/1999/xhtml">kept</p>', id="hyphen"),
-        pytest.param(".a", '<p xmlns="http://www.w3.org/1999/xhtml">kept</p>', id="period"),
-        pytest.param("\u0301a", '<p xmlns="http://www.w3.org/1999/xhtml">kept</p>', id="combining-mark"),
-        pytest.param(
-            "é1\u0301",
-            '<p xmlns="http://www.w3.org/1999/xhtml" xml:é1́="v"><xml:é1́>kept</xml:é1́></p>',
-            id="unicode-letter",
-        ),
+        pytest.param("1", "<p>kept</p>", id="digit"),
+        pytest.param("-a", "<p>kept</p>", id="hyphen"),
+        pytest.param(".a", "<p>kept</p>", id="period"),
+        pytest.param("\u0301a", "<p>kept</p>", id="combining-mark"),
+        pytest.param("é1\u0301", '<p xml:é1́="v"><xml:é1́>kept</xml:é1́></p>', id="unicode-letter"),
     ],
 )
 def test_xml_qualified_names_require_a_local_name_start(local: str, expected: str) -> None:
     tag = f"xml:{local}"
-    out = _fragment(f'<p {tag}="v"><{tag}>kept</{tag}></p>', "p").serialize(_XML)
+    out = _in_xml(_fragment(f'<p {tag}="v"><{tag}>kept</{tag}></p>', "p")).serialize(_XML)
     assert out == expected
     assert parse_xml(out).serialize(_XML) == out
 
