@@ -373,19 +373,21 @@ static th_node *xsd_group_target(th_schema *schema, th_node *group_ref) {
     return xsd_xnode(schema, schema_node_qname(schema, group_ref))->reference;
 }
 
-/* The model group of a group ref particle, found by scanning the group's children. The compile walks ask before the
+/* The model group child of a group definition, found by scanning its children: the compile walks ask before the
    child entries are sorted, so they cannot use xsd_group_model. */
-static th_node *xsd_scan_group_model(th_schema *schema, th_node *group_ref) {
-    th_node *group = xsd_group_target(schema, group_ref);
-    if (group == NULL) {
-        return NULL;
-    }
+static th_node *xsd_scan_model(th_schema *schema, th_node *group) {
     for (th_node *child = group->first_child; child != NULL; child = child->next_sibling) {
         if (xsd_is_particle(schema, child, XSD_MODEL_GROUPS, 3)) {
             return child;
         }
     } /* GCOVR_EXCL_LINE: llvm miscredits this loop-exit brace when the group has no model group */
     return NULL;
+}
+
+/* The model group of a group ref particle, or NULL for a group without ref. */
+static th_node *xsd_scan_group_model(th_schema *schema, th_node *group_ref) {
+    th_node *group = xsd_group_target(schema, group_ref);
+    return group == NULL ? NULL : xsd_scan_model(schema, group);
 }
 
 /* Resolve a group ref particle to the group's model-group child (sequence/choice/all). */
@@ -1785,6 +1787,11 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
         /* a group defined at the top level or in xs:redefine, or written in annotation content, needs no ref */
         const int particle = !xsd_is_definition(schema, node) && !xsd_in_annotation(schema, node);
         if (xsd_require_ref(schema, node, &schema->groups, "group", particle) < 0) {
+            return -1;
+        }
+        /* the schema for schemas gives a named group the content (annotation?, (all | choice | sequence)) */
+        if (xsd_is_definition(schema, node) && xsd_scan_model(schema, node) == NULL) {
+            PyErr_SetString(PyExc_ValueError, "a named xs:group must hold an xs:all, xs:choice or xs:sequence");
             return -1;
         }
         if (xsd_check_all_slot(schema, node) < 0) {

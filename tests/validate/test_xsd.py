@@ -6887,15 +6887,28 @@ def test_datatype_more_invalid(type_name: str, value: str) -> None:
     assert not xsd_ok(schema, f"<v>{value}</v>")
 
 
-def test_xsd_empty_group_and_annotation() -> None:
+@pytest.mark.parametrize(
+    "definition",
+    [
+        pytest.param('<xs:group name="g"></xs:group>', id="empty"),
+        pytest.param(
+            '<xs:group name="g"><xs:annotation><xs:documentation>doc</xs:documentation></xs:annotation></xs:group>',
+            id="annotation-only",
+        ),
+        pytest.param(
+            '<xs:redefine schemaLocation="o.xsd"><xs:group name="g"><xs:annotation/></xs:group></xs:redefine>',
+            id="redefine",
+        ),
+    ],
+)
+def test_xsd_named_group_without_model_group_raises(definition: str) -> None:
+    # Structures 3.7.2 and the schema for schemas: a named group holds one xs:all, xs:choice or xs:sequence
     schema = (
-        f"<xs:schema {_XS}>"
-        "<xs:annotation><xs:documentation>docs</xs:documentation></xs:annotation>"
-        '<xs:group name="g"></xs:group>'
-        '<xs:complexType name="t"><xs:group ref="g"/></xs:complexType>'
+        f'<xs:schema {_XS}>{definition}<xs:complexType name="t"><xs:group ref="g"/></xs:complexType>'
         '<xs:element name="r" type="t"/></xs:schema>'
     )
-    assert not xsd_ok(schema, "<r><x/></r>")
+    with pytest.raises(ValueError, match=r"^a named xs:group must hold an xs:all, xs:choice or xs:sequence$"):
+        XMLSchema(schema)
 
 
 @pytest.mark.parametrize("kind", ["complexContent", "simpleContent"])
@@ -7581,20 +7594,6 @@ def test_xsd_nested_attribute_group_without_ref_raises(definitions: str) -> None
 )
 def test_xsd_attribute_group_without_ref_compiles_at_top_level_or_in_annotation(definitions: str) -> None:
     assert xsd_ok(f'<xs:schema {_XS}>{definitions}<xs:element name="r"/></xs:schema>', "<r/>")
-
-
-@pytest.mark.parametrize("xml", ["<r><e/></r>", "<r><e><a/></e></r>"])
-def test_xsd_group_ref_without_model_group_matches_nothing_beside_a_group_all(xml: str) -> None:
-    # the group ref to an xs:all makes validation resolve every group ref content model, the empty one included
-    schema = (
-        f'<xs:schema {_XS}><xs:group name="members"><xs:all><xs:element name="a"/></xs:all></xs:group>'
-        '<xs:group name="empty"><xs:annotation/></xs:group>'
-        '<xs:element name="r"><xs:complexType><xs:sequence>'
-        '<xs:element name="h" minOccurs="0"><xs:complexType><xs:group ref="members"/></xs:complexType></xs:element>'
-        '<xs:element name="e"><xs:complexType><xs:group ref="empty"/></xs:complexType></xs:element>'
-        "</xs:sequence></xs:complexType></xs:element></xs:schema>"
-    )
-    assert not xsd_ok(schema, xml)
 
 
 @pytest.mark.parametrize(
@@ -12085,12 +12084,6 @@ def test_fixed_value_of_mixed_content(declaration: str, document: str, messages:
             "</xs:extension></xs:complexContent></xs:complexType></xs:element>",
             "element 'r' has a default or fixed value, but its type's mixed content cannot be empty",
             id="mixed-extension-required-child",
-        ),
-        pytest.param(
-            '<xs:group name="g"/><xs:element name="r" default="a"><xs:complexType mixed="true"><xs:group ref="g"/>'
-            "</xs:complexType></xs:element>",
-            "element 'r' has a default or fixed value, but its type's mixed content cannot be empty",
-            id="mixed-group-without-model-group",
         ),
         pytest.param(
             '<xs:element name="r" default="a"><xs:complexType mixed="true"><xs:sequence><xs:any/></xs:sequence>'
