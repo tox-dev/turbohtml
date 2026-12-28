@@ -469,7 +469,21 @@ def test_c14n_prefixed_start_tag_allocation_failure_raises_memory_error(alloc_sw
     # the name outgrows the start tag buffer's first allocation, so a failure can leave the tag cut short
     name = f"p:{'n' * 300}"
     markup = f'<r xmlns:p="urn:p"><{name}></{name}></r>'
-    assert set(alloc_sweep(lambda document: document.canonicalize(), lambda: parse(markup))) == {"MemoryError"}
+    assert set(alloc_sweep(lambda document: document.canonicalize(), lambda: _moved_into_xml(markup))) == {
+        "MemoryError"
+    }
+
+
+def _moved_into_xml(markup: str) -> turbohtml.Document:
+    # an HTML parse's xmlns:P attributes declare nothing, but an XML tree the elements move into reads them as
+    # declarations
+    document = parse_xml("<w/>")
+    body = parse(markup).select_one("body")
+    assert document.root is not None
+    assert body is not None
+    for child in list(body.children):
+        document.root.append(child)
+    return document
 
 
 if TYPE_CHECKING:

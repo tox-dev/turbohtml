@@ -174,7 +174,7 @@ def test_xml_prefixed_href_checks_url_when_declaration_dropped() -> None:
         tags=frozenset({"svg", "a"}), attributes={"svg": frozenset({"*"}), "a": frozenset({"y:href"})}, xml=True
     )
     source = f'<svg xmlns:y="{_XLINK}"><a y:href="javascript:x" xmlns:y="urn:test">x</a></svg>'
-    assert sanitize(source, policy) == f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:y="{_XLINK}"><a>x</a></svg>'
+    assert sanitize(parse_xml(source), policy) == f'<svg xmlns:y="{_XLINK}"><a>x</a></svg>'
 
 
 def test_prefixed_href_checks_url_in_html_mode_tree() -> None:
@@ -186,9 +186,15 @@ def test_prefixed_href_checks_url_in_html_mode_tree() -> None:
 def test_xml_prefixed_href_keeps_allowed_url_and_declaration() -> None:
     policy = Policy(tags=frozenset({"svg", "a"}), attributes={"*": frozenset({"*"})}, xml=True)
     source = '<svg xmlns:href="custom:ns" xmlns:y="urn:test"><a y:href="https://example.com/">x</a></svg>'
+    assert sanitize(parse_xml(source), policy) == source
+
+
+def test_xml_html_xmlns_attribute_declares_nothing() -> None:
+    policy = Policy(tags=frozenset({"svg", "a"}), attributes={"*": frozenset({"*"})}, xml=True)
+    source = '<svg xmlns:y="urn:test"><a y:href="https://example.com/">x</a><h:script xmlns:h="http://www.w3.org/1999/xhtml">s</h:script></svg>'
     assert sanitize(source, policy) == (
-        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:href="custom:ns" xmlns:y="urn:test">'
-        '<a y:href="https://example.com/">x</a></svg>'
+        '<svg xmlns="http://www.w3.org/2000/svg"><a>x</a>'
+        '&lt;h:script xmlns:h="http://www.w3.org/1999/xhtml"&gt;s&lt;/h:script&gt;</svg>'
     )
 
 

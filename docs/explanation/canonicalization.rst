@@ -70,12 +70,13 @@ renders the default namespace node on the apex and wherever it changes, so ``<p>
 xmlns="http://www.w3.org/1999/xhtml">``, the same bytes as canonicalizing the ``Html(xml=True)`` output reparsed with
 :func:`~turbohtml.parse_xml`. Both ``canonicalize()`` and :class:`~turbohtml.Html` with ``xml=True`` derive these
 bindings from the tree. For example, ``<p xmlns="urn:o">`` still produces an element in the XHTML namespace, and
-``xmlns:xlink="urn:other"`` on an SVG element cannot change the namespace of its ``xlink:href``.
+``xmlns:xlink="urn:other"`` on an SVG element cannot change the namespace of its ``xlink:href``. An ``xmlns:p``
+attribute declares nothing either, so both leave it out, together with the ``p:`` names it would have bound.
 
-Inclusive canonicalization retains other valid prefix declarations, even when no element or attribute uses them.
-Exclusive canonicalization renders a prefix where a name uses it or where ``inclusive_ns_prefixes`` requests it. A
-relative URI in a rendered declaration raises :class:`ValueError`. Both serializers leave out names whose prefix is
-unbound.
+In an XML tree, inclusive canonicalization retains other valid prefix declarations, even when no element or attribute
+uses them. Exclusive canonicalization renders a prefix where a name uses it or where ``inclusive_ns_prefixes`` requests
+it. A relative URI in a rendered declaration raises :class:`ValueError`. Both serializers leave out names whose prefix
+is unbound.
 
 ***********************
  Conformance validated

@@ -106,10 +106,18 @@ their namespaces: each one gets the declarations the left-out element made, and 
 :exc:`ValueError` when these copies would outgrow the rest of the output. ``canonicalize()`` leaves the same elements
 out. The output of ``serialize(Html(xml=True))`` then re-parses with :func:`~turbohtml.parse_xml`.
 
-A prefix is declared when it is ``xml``, when it is ``xlink``, which the writer declares itself, or when an ``xmlns:``
-attribute with a non-empty value names it on the element or on an ancestor, written or left out. ``xmlns`` is never an
-element's prefix. Serializing part of an HTML tree copies no declaration from above that part, so there a prefix only an
-ancestor declares counts as undeclared; part of a parsed XML tree keeps the bindings it has in the document.
+In an HTML tree the only declared prefixes are ``xml`` and ``xlink``, which the writer declares itself. An ``xmlns`` or
+``xmlns:`` attribute there is an ordinary attribute in no namespace: DOM Parsing's XML serialization treats only
+attributes in the XMLNS namespace as declarations, and rejects one in no namespace named ``xmlns`` or holding a colon
+when the output must be well-formed. ``xml=True`` leaves such an attribute out and treats every other prefix as
+undeclared, so an HTML parse of ``<h:script xmlns:h="http://www.w3.org/1999/xhtml">alert(1)</h:script>`` writes
+``alert(1)``, not a script an XML reader would run. ``canonicalize()`` does the same. In a :func:`~turbohtml.parse_xml`
+tree, an ``xmlns:`` attribute with a non-empty value declares its prefix on the element and its descendants, written or
+left out, and part of the tree keeps the bindings it has in the document. ``xmlns`` is never an element's prefix.
+
+Elements an HTML parse or :class:`~turbohtml.Element` made keep their ``xmlns:`` attributes when they move into a
+:func:`~turbohtml.parse_xml` tree, and that tree's writers read them as declarations. XPath reads them only when the
+tree also holds a declaration of its own, so the two can disagree about such an element's namespace.
 
 **********************
  Minifying JavaScript

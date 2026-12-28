@@ -11,7 +11,7 @@ from xml.etree import (  # ruff:ignore[suspicious-xml-etree-import]  # parsing t
 import pytest
 from bench.operations import INPUTS
 
-from turbohtml import Canonical, CData, Element, Html, ProcessingInstruction, Text, parse, parse_xml
+from turbohtml import Canonical, CData, Comment, Element, Html, ProcessingInstruction, Text, parse, parse_xml
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -33,6 +33,24 @@ def test_returns_utf8_bytes() -> None:
 
 def _one(markup: str, selector: str) -> Element:
     node = parse(markup).select_one(selector)
+    assert node is not None
+    return node
+
+
+def _moved_tree(markup: str) -> Document:
+    # an HTML parse's xmlns:P attributes declare nothing, but an XML tree the elements move into reads them as
+    # declarations
+    holder = parse_xml("<w/>")
+    body = parse(markup).select_one("body")
+    assert holder.root is not None
+    assert body is not None
+    for child in list(body.children):
+        holder.root.append(child)
+    return holder
+
+
+def _moved(markup: str, selector: str) -> Element:
+    node = _moved_tree(markup).select_one(selector)
     assert node is not None
     return node
 
@@ -269,9 +287,12 @@ def test_html_canonicalize_drops_invalid_attribute_names(options: Canonical) -> 
     "options",
     [pytest.param(Canonical(), id="inclusive"), pytest.param(Canonical(exclusive=True), id="exclusive")],
 )
-def test_html_canonicalize_drops_invalid_use_of_declared_prefix(options: Canonical) -> None:
-    node = _one('<p xmlns:q="urn:q" q:a:b="x" lang="en">t</p>', "p")
-    clean = _one('<p xmlns:q="urn:q" lang="en">t</p>', "p")
+@pytest.mark.parametrize("build", [pytest.param(_one, id="html"), pytest.param(_moved, id="moved-html")])
+def test_html_canonicalize_drops_invalid_use_of_declared_prefix(
+    build: Callable[[str, str], Element], options: Canonical
+) -> None:
+    node = build('<p xmlns:q="urn:q" q:a:b="x" lang="en">t</p>', "p")
+    clean = build('<p xmlns:q="urn:q" lang="en">t</p>', "p")
     assert node.canonicalize(options) == clean.canonicalize(options)
 
 
@@ -543,83 +564,96 @@ def test_html_namespace_declarations_canonicalize_across_xml_reparse(source: str
 
 
 @pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param('<p xmlns:foo="urn:foo"></p>', id="unused-prefix"),
+        pytest.param('<p xmlns:foo:bar="urn:foo"></p>', id="invalid-prefix"),
+        pytest.param('<p xmlns:p="http://www.w3.org/XML/1998/namespace"></p>', id="reserved-uri"),
+    ],
+)
+def test_moved_html_prefix_declarations_canonicalize_across_xml_reparse(source: str) -> None:
+    document = _moved_tree(source)
+    assert document.canonicalize() == parse_xml(document.serialize(Html(xml=True))).canonicalize()
+
+
+@pytest.mark.parametrize(
     ("source", "selector", "options", "expected"),
     [
         pytest.param(
             '<p xmlns:p="urn:p"><p:x></p:x></p>',
             "p",
             Canonical(),
-            b'<p xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"><p:x></p:x></p>',
+            b'<p xmlns:p="urn:p"><p:x></p:x></p>',
             id="root-inclusive",
         ),
         pytest.param(
             '<p xmlns:p="urn:p"><p:x></p:x></p>',
             "p",
             Canonical(exclusive=True),
-            b'<p xmlns="http://www.w3.org/1999/xhtml"><p:x xmlns:p="urn:p"></p:x></p>',
+            b'<p><p:x xmlns:p="urn:p"></p:x></p>',
             id="root-exclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:p"><p:a></p:a></r>',
             "r",
             Canonical(),
-            b'<r xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"><p:a></p:a></r>',
+            b'<r xmlns:p="urn:p"><p:a></p:a></r>',
             id="descendant-inclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:p"><a><p:b></p:b></a></r>',
             "a",
             Canonical(),
-            b'<a xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"><p:b></p:b></a>',
+            b'<a xmlns:p="urn:p"><p:b></p:b></a>',
             id="ancestor-inclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:p"><a><p:b></p:b></a></r>',
             "a",
             Canonical(exclusive=True),
-            b'<a xmlns="http://www.w3.org/1999/xhtml"><p:b xmlns:p="urn:p"></p:b></a>',
+            b'<a><p:b xmlns:p="urn:p"></p:b></a>',
             id="ancestor-exclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:old"><a xmlns:p="urn:new"><p:b></p:b></a></r>',
             "r",
             Canonical(),
-            b'<r xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:old"><a xmlns:p="urn:new"><p:b></p:b></a></r>',
+            b'<r xmlns:p="urn:old"><a xmlns:p="urn:new"><p:b></p:b></a></r>',
             id="redeclared-inclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:old"><a xmlns:p="urn:new"><p:b></p:b></a></r>',
             "r",
             Canonical(exclusive=True),
-            b'<r xmlns="http://www.w3.org/1999/xhtml"><a><p:b xmlns:p="urn:new"></p:b></a></r>',
+            b'<r><a><p:b xmlns:p="urn:new"></p:b></a></r>',
             id="redeclared-exclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:p"><a xmlns:p="urn:p"><p:b></p:b></a></r>',
             "r",
             Canonical(),
-            b'<r xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"><a><p:b></p:b></a></r>',
+            b'<r xmlns:p="urn:p"><a><p:b></p:b></a></r>',
             id="same-uri-redeclared-inclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:p"><p:a><p:b></p:b></p:a></r>',
             "r",
             Canonical(exclusive=True),
-            b'<r xmlns="http://www.w3.org/1999/xhtml"><p:a xmlns:p="urn:p"><p:b></p:b></p:a></r>',
+            b'<r><p:a xmlns:p="urn:p"><p:b></p:b></p:a></r>',
             id="nested-use-renders-once-exclusive",
         ),
         pytest.param(
             '<p xmlns:p="urn:p" p:a="v"></p>',
             "p",
             Canonical(),
-            b'<p xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p" p:a="v"></p>',
+            b'<p xmlns:p="urn:p" p:a="v"></p>',
             id="attribute-inclusive",
         ),
         pytest.param(
             '<p xmlns:p="urn:p" p:a="v"></p>',
             "p",
             Canonical(exclusive=True),
-            b'<p xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p" p:a="v"></p>',
+            b'<p xmlns:p="urn:p" p:a="v"></p>',
             id="attribute-exclusive",
         ),
         pytest.param(
@@ -640,49 +674,49 @@ def test_html_namespace_declarations_canonicalize_across_xml_reparse(source: str
             '<r xmlns:p="urn:p"><a><b></b></a></r>',
             "a",
             Canonical(),
-            b'<a xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"><b></b></a>',
+            b'<a xmlns:p="urn:p"><b></b></a>',
             id="unused-ancestor-inclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:p"><a><b></b></a></r>',
             "a",
             Canonical(exclusive=True),
-            b'<a xmlns="http://www.w3.org/1999/xhtml"><b></b></a>',
+            b"<a><b></b></a>",
             id="unused-ancestor-exclusive",
         ),
         pytest.param(
             '<r><a xmlns:p="urn:p"></a><c><p:d></p:d></c></r>',
             "r",
             Canonical(),
-            b'<r xmlns="http://www.w3.org/1999/xhtml"><a xmlns:p="urn:p"></a><c></c></r>',
+            b'<r><a xmlns:p="urn:p"></a><c></c></r>',
             id="sibling-declaration-inclusive",
         ),
         pytest.param(
             '<r><a xmlns:p="urn:p"></a><c><p:d></p:d></c></r>',
             "r",
             Canonical(exclusive=True),
-            b'<r xmlns="http://www.w3.org/1999/xhtml"><a></a><c></c></r>',
+            b"<r><a></a><c></c></r>",
             id="sibling-declaration-exclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:p"><a><b></b></a></r>',
             "a",
             Canonical(exclusive=True, inclusive_ns_prefixes=("p",)),
-            b'<a xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"><b></b></a>',
+            b'<a xmlns:p="urn:p"><b></b></a>',
             id="forced-ancestor-exclusive",
         ),
         pytest.param(
             '<r><a xmlns:p="urn:p"><b></b></a></r>',
             "r",
             Canonical(exclusive=True, inclusive_ns_prefixes=("p",)),
-            b'<r xmlns="http://www.w3.org/1999/xhtml"><a xmlns:p="urn:p"><b></b></a></r>',
+            b'<r><a xmlns:p="urn:p"><b></b></a></r>',
             id="forced-descendant-exclusive",
         ),
         pytest.param(
             '<p xmlns:p="urn:p"><p:x></p:x></p>',
             "p",
             Canonical(exclusive=True, inclusive_ns_prefixes=("p",)),
-            b'<p xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"><p:x></p:x></p>',
+            b'<p xmlns:p="urn:p"><p:x></p:x></p>',
             id="forced-used-root-exclusive",
         ),
         pytest.param(
@@ -697,10 +731,10 @@ def test_html_namespace_declarations_canonicalize_across_xml_reparse(source: str
         ),
     ],
 )
-def test_html_c14n_renders_prefixed_declaration_where_used(
+def test_moved_html_c14n_renders_prefixed_declaration_where_used(
     source: str, selector: str, options: Canonical, expected: bytes
 ) -> None:
-    assert _one(source, selector).canonicalize(options) == expected
+    assert _moved(source, selector).canonicalize(options) == expected
 
 
 @pytest.mark.parametrize(
@@ -710,87 +744,84 @@ def test_html_c14n_renders_prefixed_declaration_where_used(
             '<r xmlns:p="urn:p"><a>text<p:b></p:b></a></r>',
             "a",
             Canonical(),
-            b'<a xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p">text<p:b></p:b></a>',
+            b'<a xmlns:p="urn:p">text<p:b></p:b></a>',
             id="text-in-subtree-inclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:p"><a>text<p:b></p:b></a></r>',
             "a",
             Canonical(exclusive=True),
-            b'<a xmlns="http://www.w3.org/1999/xhtml">text<p:b xmlns:p="urn:p"></p:b></a>',
+            b'<a>text<p:b xmlns:p="urn:p"></p:b></a>',
             id="text-in-subtree-exclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:p" class="x"><a><p:b></p:b></a></r>',
             "a",
             Canonical(),
-            b'<a xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"><p:b></p:b></a>',
+            b'<a xmlns:p="urn:p"><p:b></p:b></a>',
             id="plain-attribute-on-ancestor",
         ),
         pytest.param(
             '<r xmlns:p="urn:old"><a xmlns:p="urn:new"><p:b></p:b></a></r>',
             "a",
             Canonical(),
-            b'<a xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:new"><p:b></p:b></a>',
+            b'<a xmlns:p="urn:new"><p:b></p:b></a>',
             id="redeclared-above-apex-inclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:old"><a xmlns:p="urn:new"><p:b></p:b></a></r>',
             "a",
             Canonical(exclusive=True),
-            b'<a xmlns="http://www.w3.org/1999/xhtml"><p:b xmlns:p="urn:new"></p:b></a>',
+            b'<a><p:b xmlns:p="urn:new"></p:b></a>',
             id="redeclared-above-apex-exclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:old"><a xmlns:p="urn:new"><c><p:b></p:b></c></a></r>',
             "c",
             Canonical(),
-            b'<c xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:new"><p:b></p:b></c>',
+            b'<c xmlns:p="urn:new"><p:b></p:b></c>',
             id="nearest-redeclaration-above-apex-inclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:old"><a xmlns:p="urn:new"><c><p:b></p:b></c></a></r>',
             "c",
             Canonical(exclusive=True),
-            b'<c xmlns="http://www.w3.org/1999/xhtml"><p:b xmlns:p="urn:new"></p:b></c>',
+            b'<c><p:b xmlns:p="urn:new"></p:b></c>',
             id="nearest-redeclaration-above-apex-exclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:p"><p:a p:b="v"></p:a></r>',
             "r",
             Canonical(exclusive=True),
-            b'<r xmlns="http://www.w3.org/1999/xhtml"><p:a xmlns:p="urn:p" p:b="v"></p:a></r>',
+            b'<r><p:a xmlns:p="urn:p" p:b="v"></p:a></r>',
             id="tag-and-attribute-use-one-prefix-exclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:p"><p:a plain="v"></p:a></r>',
             "r",
             Canonical(exclusive=True),
-            b'<r xmlns="http://www.w3.org/1999/xhtml"><p:a xmlns:p="urn:p" plain="v"></p:a></r>',
+            b'<r><p:a xmlns:p="urn:p" plain="v"></p:a></r>',
             id="plain-attribute-exclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:old"><p:a><x xmlns:p="urn:new"><p:b></p:b></x></p:a></r>',
             "r",
             Canonical(exclusive=True),
-            (
-                b'<r xmlns="http://www.w3.org/1999/xhtml"><p:a xmlns:p="urn:old"><x><p:b xmlns:p="urn:new"></p:b></x>'
-                b"</p:a></r>"
-            ),
+            (b'<r><p:a xmlns:p="urn:old"><x><p:b xmlns:p="urn:new"></p:b></x></p:a></r>'),
             id="nested-redeclared-use-exclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:a"><a xmlns:p="urn:bb"><p:b></p:b></a></r>',
             "r",
             Canonical(),
-            b'<r xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:a"><a xmlns:p="urn:bb"><p:b></p:b></a></r>',
+            b'<r xmlns:p="urn:a"><a xmlns:p="urn:bb"><p:b></p:b></a></r>',
             id="redeclared-with-longer-uri-inclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:p"><a><b></b></a></r>',
             "a",
             Canonical(exclusive=True, inclusive_ns_prefixes=("pq",)),
-            b'<a xmlns="http://www.w3.org/1999/xhtml"><b></b></a>',
+            b"<a><b></b></a>",
             id="inclusive-list-entry-extends-prefix",
         ),
         pytest.param(
@@ -799,7 +830,7 @@ def test_html_c14n_renders_prefixed_declaration_where_used(
             "r",
             Canonical(),
             (
-                b'<r xmlns="http://www.w3.org/1999/xhtml" xmlns:abc="urn:a" xmlns:hello="urn:h" '
+                b'<r xmlns:abc="urn:a" xmlns:hello="urn:h" '
                 b'xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="v" abc:x="1" hello:y="2"></r>'
             ),
             id="reserved-and-short-or-long-prefixes",
@@ -808,15 +839,22 @@ def test_html_c14n_renders_prefixed_declaration_where_used(
             '<p xmlns:p=""></p>',
             "p",
             Canonical(),
-            b'<p xmlns="http://www.w3.org/1999/xhtml"></p>',
+            b"<p></p>",
             id="empty-declaration-value",
+        ),
+        pytest.param(
+            '<div id=t><a:x xmlns:a="">y</a:x></div>',
+            "#t",
+            Canonical(),
+            b'<div id="t">y</div>',
+            id="empty-own-declaration-of-tag-prefix",
         ),
     ],
 )
-def test_html_c14n_prefixed_declaration_edge_shapes(
+def test_moved_html_c14n_prefixed_declaration_edge_shapes(
     source: str, selector: str, options: Canonical, expected: bytes
 ) -> None:
-    assert _one(source, selector).canonicalize(options) == expected
+    assert _moved(source, selector).canonicalize(options) == expected
 
 
 @pytest.mark.parametrize(
@@ -826,14 +864,14 @@ def test_html_c14n_prefixed_declaration_edge_shapes(
             '<r xmlns:p="urn:p"><a><!--c--><p:b></p:b></a></r>',
             "a",
             Canonical(with_comments=True),
-            b'<a xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"><!--c--><p:b></p:b></a>',
+            b'<a xmlns:p="urn:p"><!--c--><p:b></p:b></a>',
             id="comment-kept-in-subtree",
         ),
         pytest.param(
             '<r xmlns:p="urn:p"><a><!--c--><p:b></p:b></a></r>',
             "a",
             Canonical(),
-            b'<a xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"><p:b></p:b></a>',
+            b'<a xmlns:p="urn:p"><p:b></p:b></a>',
             id="comment-dropped-in-subtree",
         ),
         pytest.param(
@@ -841,7 +879,7 @@ def test_html_c14n_prefixed_declaration_edge_shapes(
             "r",
             Canonical(),
             (
-                b'<r xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"><svg xmlns="http://www.w3.org/2000/svg" '
+                b'<r xmlns:p="urn:p"><svg xmlns="http://www.w3.org/2000/svg" '
                 b'xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="v"><g></g></svg><p:c></p:c></r>'
             ),
             id="xlink-binding-closes-inside-tree",
@@ -860,7 +898,7 @@ def test_html_c14n_prefixed_declaration_edge_shapes(
             '<r xmlns:p="urn:p"><template><p:x></p:x></template></r>',
             "r",
             Canonical(),
-            b'<r xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"><template><p:x></p:x></template></r>',
+            b'<r xmlns:p="urn:p"><template><p:x></p:x></template></r>',
             id="template-content-container",
         ),
         pytest.param(
@@ -874,68 +912,85 @@ def test_html_c14n_prefixed_declaration_edge_shapes(
             '<r xmlns:p="urn:p"><a><b></b></a></r>',
             "a",
             Canonical(exclusive=True, inclusive_ns_prefixes=("a", "p")),
-            b'<a xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"><b></b></a>',
+            b'<a xmlns:p="urn:p"><b></b></a>',
             id="inclusive-list-matches-a-later-entry",
         ),
         pytest.param(
             '<r xmlns:p="urn:p"><a><b></b></a></r>',
             "a",
             Canonical(exclusive=True, inclusive_ns_prefixes=("p", "extra")),
-            b'<a xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"><b></b></a>',
+            b'<a xmlns:p="urn:p"><b></b></a>',
             id="inclusive-list-matches-an-earlier-entry",
         ),
         pytest.param(
             '<r xmlns:p="urn:p"><a><b></b></a></r>',
             "a",
             Canonical(exclusive=True, inclusive_ns_prefixes=("q",)),
-            b'<a xmlns="http://www.w3.org/1999/xhtml"><b></b></a>',
+            b"<a><b></b></a>",
             id="inclusive-list-without-the-prefix",
         ),
         pytest.param(
             '<p xmlns:p="urn:p"></p>',
             "p",
             Canonical(),
-            b'<p xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"></p>',
+            b'<p xmlns:p="urn:p"></p>',
             id="unused-declaration-on-root",
         ),
     ],
 )
-def test_html_c14n_prefixed_tree_walk_shapes(source: str, selector: str, options: Canonical, expected: bytes) -> None:
-    assert _one(source, selector).canonicalize(options) == expected
+def test_moved_html_c14n_prefixed_tree_walk_shapes(
+    source: str, selector: str, options: Canonical, expected: bytes
+) -> None:
+    assert _moved(source, selector).canonicalize(options) == expected
 
 
-def test_html_c14n_prefixed_element_keeps_processing_instructions() -> None:
-    node = Element("p", {"xmlns:p": "urn:p"}, children=[ProcessingInstruction("pi", "d"), Element("p:x")])
-    assert node.canonicalize() == b'<p xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p"><?pi d?><p:x></p:x></p>'
+def test_moved_html_c14n_prefixed_element_keeps_processing_instructions() -> None:
+    node = _in_xml(Element("p", {"xmlns:p": "urn:p"}, children=[ProcessingInstruction("pi", "d"), Element("p:x")]))
+    assert node.canonicalize() == b'<p xmlns:p="urn:p"><?pi d?><p:x></p:x></p>'
 
 
-def test_html_c14n_prefixed_doctype_apex_is_empty() -> None:
-    doc = parse('<!doctype html><p xmlns:p="urn:p"></p>')
+def _in_xml(node: Element) -> Element:
+    holder = parse_xml("<w/>").root
+    assert holder is not None
+    holder.append(node)
+    moved = holder.children[0]
+    assert isinstance(moved, Element)
+    return moved
+
+
+def test_moved_html_c14n_prefixed_doctype_apex_is_empty() -> None:
+    doc = parse_xml("<!DOCTYPE w><w/>")
+    assert doc.root is not None
+    doc.root.append(_one('<p xmlns:p="urn:p"></p>', "p"))
     assert doc.children[0].canonicalize() == b""
 
 
-def test_html_c14n_prefixed_document_drops_comments_by_default() -> None:
-    assert parse('<!--lead--><p xmlns:p="urn:p"><p:x></p:x></p>').canonicalize() == (
-        b'<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p xmlns:p="urn:p"><p:x></p:x></p></body>'
-        b"</html>"
-    )
+def test_moved_html_c14n_prefixed_document_drops_comments_by_default() -> None:
+    assert _moved_document("<!--lead-->").canonicalize() == b'<w><p xmlns:p="urn:p"><p:x></p:x></p></w>'
 
 
-def test_html_c14n_prefixed_document_brackets_root_with_comments_and_processing_instructions() -> None:
-    doc = parse('<!--lead--><p xmlns:p="urn:p"><p:x></p:x></p>')
-    root = doc.select_one("html")
-    assert root is not None
-    root.insert_before(ProcessingInstruction("pi", "lead"))
-    root.insert_after(ProcessingInstruction("pi", "tail"))
+def _moved_document(lead: str) -> Document:
+    doc = parse_xml(f"{lead}<w/>")
+    assert doc.root is not None
+    doc.root.append(_one('<p xmlns:p="urn:p"><p:x></p:x></p>', "p"))
+    return doc
+
+
+def test_moved_html_c14n_prefixed_document_brackets_root_with_comments_and_processing_instructions() -> None:
+    doc = _moved_document("<!--lead-->")
+    assert doc.root is not None
+    doc.root.insert_before(ProcessingInstruction("pi", "lead"))
+    doc.root.insert_after(ProcessingInstruction("pi", "tail"))
     assert doc.canonicalize(Canonical(with_comments=True)) == (
-        b'<!--lead-->\n<?pi lead?>\n<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p xmlns:p="urn:p">'
-        b"<p:x></p:x></p></body></html>\n<?pi tail?>"
+        b'<!--lead-->\n<?pi lead?>\n<w><p xmlns:p="urn:p"><p:x></p:x></p></w>\n<?pi tail?>'
     )
 
 
-def test_html_c14n_prefixed_document_keeps_trailing_comment_after_root() -> None:
-    doc = parse('<!doctype html><html xmlns:p="urn:p"><p:x></p:x></html><!--after-->')
-    assert doc.canonicalize(Canonical(with_comments=True)).endswith(b"</html>\n<!--after-->")
+def test_moved_html_c14n_prefixed_document_keeps_trailing_comment_after_root() -> None:
+    doc = _moved_document("")
+    assert doc.root is not None
+    doc.root.insert_after(Comment("after"))
+    assert doc.canonicalize(Canonical(with_comments=True)).endswith(b"</w>\n<!--after-->")
 
 
 @pytest.mark.parametrize(
@@ -943,35 +998,35 @@ def test_html_c14n_prefixed_document_keeps_trailing_comment_after_root() -> None
     [
         pytest.param(
             '<p xmlns:p="urn:p"><p:x></p:x></p>',
-            f'<p{_XHTML} xmlns:p="urn:p"><p:x></p:x></p>',
+            '<p xmlns:p="urn:p"><p:x></p:x></p>',
             "p",
             Canonical(),
             id="root-inclusive",
         ),
         pytest.param(
             '<p xmlns:p="urn:p"><p:x></p:x></p>',
-            f'<p{_XHTML} xmlns:p="urn:p"><p:x></p:x></p>',
+            '<p xmlns:p="urn:p"><p:x></p:x></p>',
             "p",
             Canonical(exclusive=True),
             id="root-exclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:p"><a><p:b></p:b></a></r>',
-            f'<r{_XHTML} xmlns:p="urn:p"><a><p:b></p:b></a></r>',
+            '<r xmlns:p="urn:p"><a><p:b></p:b></a></r>',
             "a",
             Canonical(exclusive=True),
             id="ancestor-exclusive",
         ),
         pytest.param(
             '<r xmlns:p="urn:old"><a xmlns:p="urn:new"><p:b></p:b></a></r>',
-            f'<r{_XHTML} xmlns:p="urn:old"><a xmlns:p="urn:new"><p:b></p:b></a></r>',
+            '<r xmlns:p="urn:old"><a xmlns:p="urn:new"><p:b></p:b></a></r>',
             "r",
             Canonical(exclusive=True),
             id="redeclared-exclusive",
         ),
         pytest.param(
             '<p xmlns:p="urn:p" p:a="v"></p>',
-            f'<p{_XHTML} xmlns:p="urn:p" p:a="v"></p>',
+            '<p xmlns:p="urn:p" p:a="v"></p>',
             "p",
             Canonical(),
             id="attribute-inclusive",
@@ -983,12 +1038,19 @@ def test_html_c14n_prefixed_document_keeps_trailing_comment_after_root() -> None
             Canonical(),
             id="beside-default-inclusive",
         ),
+        pytest.param(
+            '<div id=t><a:x xmlns:b="urn:b" xmlns:a="urn:a"><b:y></b:y></a:x></div>',
+            '<div id="t"><a:x xmlns:b="urn:b" xmlns:a="urn:a"><b:y></b:y></a:x></div>',
+            "#t",
+            Canonical(),
+            id="own-declaration-of-another-prefix-first",
+        ),
     ],
 )
-def test_html_c14n_reparses_to_the_xml_canonical_form(
+def test_moved_html_c14n_reparses_to_the_xml_canonical_form(
     html_source: str, xml_source: str, selector: str, options: Canonical
 ) -> None:
-    output = _one(html_source, selector).canonicalize(options)
+    output = _moved(html_source, selector).canonicalize(options)
     xml_node = parse_xml(xml_source).select_one(selector)
     assert xml_node is not None
     assert output == xml_node.canonicalize(options)
@@ -1016,8 +1078,11 @@ def test_html_c14n_reparses_to_the_xml_canonical_form(
         pytest.param(Canonical(exclusive=True, inclusive_ns_prefixes=("#default",)), id="forced-default"),
     ],
 )
-def test_prefixed_element_matches_reparsed_xml_serialization(source: str, options: Canonical) -> None:
-    tree: Final[Document] = parse(source)
+@pytest.mark.parametrize("build", [pytest.param(parse, id="html"), pytest.param(_moved_tree, id="moved-html")])
+def test_prefixed_element_matches_reparsed_xml_serialization(
+    build: Callable[[str], Document], source: str, options: Canonical
+) -> None:
+    tree: Final[Document] = build(source)
     assert tree.canonicalize(options) == parse_xml(tree.serialize(Html(xml=True))).canonicalize(options)
 
 
@@ -1063,14 +1128,14 @@ def test_exclusive_forced_xlink_on_apex_covers_tag_child() -> None:
         ),
     ],
 )
-def test_html_c14n_rejects_rendered_relative_namespace(source: str, selector: str, options: Canonical) -> None:
+def test_moved_html_c14n_rejects_rendered_relative_namespace(source: str, selector: str, options: Canonical) -> None:
     with pytest.raises(ValueError, match="relative namespace URI cannot be canonicalized"):
-        _one(source, selector).canonicalize(options)
+        _moved(source, selector).canonicalize(options)
 
 
-def test_exclusive_html_c14n_drops_unused_relative_namespace() -> None:
-    node = _one('<p xmlns:p="relative"><x></x></p>', "p")
-    assert node.canonicalize(Canonical(exclusive=True)) == b'<p xmlns="http://www.w3.org/1999/xhtml"><x></x></p>'
+def test_exclusive_moved_html_c14n_drops_unused_relative_namespace() -> None:
+    node = _moved('<p xmlns:p="relative"><x></x></p>', "p")
+    assert node.canonicalize(Canonical(exclusive=True)) == b"<p><x></x></p>"
 
 
 @pytest.mark.parametrize(
@@ -1078,16 +1143,11 @@ def test_exclusive_html_c14n_drops_unused_relative_namespace() -> None:
     [pytest.param("é", id="two-bytes"), pytest.param("中", id="three-bytes"), pytest.param("𐐀", id="four-bytes")],
 )
 @pytest.mark.parametrize(
-    ("options", "declared"),
-    [
-        pytest.param(Canonical(), _XHTML, id="inclusive"),
-        # the exclusive form renders no default namespace for an element whose prefixed name does not use it
-        pytest.param(Canonical(exclusive=True), "", id="exclusive"),
-    ],
+    "options", [pytest.param(Canonical(), id="inclusive"), pytest.param(Canonical(exclusive=True), id="exclusive")]
 )
-def test_html_c14n_declares_non_ascii_prefix(prefix: str, options: Canonical, declared: str) -> None:
-    node = Element(f"{prefix}:x", {f"xmlns:{prefix}": "urn:x"})
-    assert node.canonicalize(options) == f'<{prefix}:x{declared} xmlns:{prefix}="urn:x"></{prefix}:x>'.encode()
+def test_moved_html_c14n_declares_non_ascii_prefix(prefix: str, options: Canonical) -> None:
+    node = _in_xml(Element(f"{prefix}:x", {f"xmlns:{prefix}": "urn:x"}))
+    assert node.canonicalize(options) == f'<{prefix}:x xmlns:{prefix}="urn:x"></{prefix}:x>'.encode()
 
 
 @pytest.mark.parametrize(
@@ -1118,11 +1178,11 @@ def test_html_c14n_declares_non_ascii_prefix(prefix: str, options: Canonical, de
         ),
     ],
 )
-def test_html_c14n_orders_attributes_by_expanded_name(source: str, attributes: bytes, options: Canonical) -> None:
-    doc = parse(source)
-    expected = parse_xml(doc.serialize(Html(xml=True))).canonicalize(options)
+def test_moved_html_c14n_orders_attributes_by_expanded_name(source: str, attributes: bytes, options: Canonical) -> None:
+    node = _moved(source, "w > *")
+    expected = parse_xml(node.serialize(Html(xml=True))).canonicalize(options)
     assert attributes in expected
-    assert doc.canonicalize(options) == expected
+    assert node.canonicalize(options) == expected
 
 
 _SVG_ELEMENT: Final[bytes] = b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'
@@ -1166,8 +1226,8 @@ _SVG_ELEMENT: Final[bytes] = b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'
         ),
         pytest.param(
             "<q:r xmlns:o='urn:o'><o:p>x",
-            b'<body xmlns="http://www.w3.org/1999/xhtml"><o:p xmlns:o="urn:o">x</o:p></body>',
-            id="declared-on-left-out-ancestor",
+            b'<body xmlns="http://www.w3.org/1999/xhtml">x</body>',
+            id="xmlns-attribute-on-left-out-ancestor",
         ),
         pytest.param(
             "<p xml:lang='en' xlink:href='x'><xlink:m>",
@@ -1203,8 +1263,9 @@ def test_html_c14n_leaves_out_unbound_prefix(markup: str, options: Canonical, ex
         "<div><b xmlns:o='urn:o'></b><i o:a='1'>x",
     ],
 )
-def test_html_c14n_unbound_prefix_matches_reparsed_xml(markup: str) -> None:
-    document = parse(markup)
+@pytest.mark.parametrize("build", [pytest.param(parse, id="html"), pytest.param(_moved_tree, id="moved-html")])
+def test_html_c14n_unbound_prefix_matches_reparsed_xml(build: Callable[[str], Document], markup: str) -> None:
+    document = build(markup)
     assert document.canonicalize() == parse_xml(document.serialize(Html(xml=True))).canonicalize()
 
 
@@ -1247,15 +1308,15 @@ def test_xml_c14n_leaves_out_inserted_unbound_prefix(options: Canonical, expecte
             "<div xmlns:o='urn:o'><p><o:m o:a='1'>x",
             "p",
             Canonical(),
-            b'<p xmlns="http://www.w3.org/1999/xhtml" xmlns:o="urn:o"><o:m o:a="1">x</o:m></p>',
-            id="bound-above-inclusive",
+            b'<p xmlns="http://www.w3.org/1999/xhtml">x</p>',
+            id="xmlns-attribute-above-inclusive",
         ),
         pytest.param(
             "<div xmlns:o='urn:o'><p><o:m o:a='1'>x",
             "p",
             Canonical(exclusive=True),
-            b'<p xmlns="http://www.w3.org/1999/xhtml"><o:m xmlns:o="urn:o" o:a="1">x</o:m></p>',
-            id="bound-above-exclusive",
+            b'<p xmlns="http://www.w3.org/1999/xhtml">x</p>',
+            id="xmlns-attribute-above-exclusive",
         ),
         pytest.param(
             "<div><p><o:m o:a='1'>x",
@@ -1289,14 +1350,33 @@ def test_html_c14n_subtree_unbound_prefix(markup: str, selector: str, options: C
     [
         pytest.param(
             "<div xmlns:o='urn:o'><o:p xlink:href=x><svg id=a>",
-            b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:o="urn:o"'
-            b' xmlns:xlink="http://www.w3.org/1999/xlink" id="a"></svg>',
-            id="bound-ancestor-binds-xlink",
+            b'<svg xmlns="http://www.w3.org/2000/svg" id="a"></svg>',
+            id="xmlns-attribute-ancestor-left-out",
         ),
         pytest.param(
             "<o:p xlink:href=x><svg id=a>",
             b'<svg xmlns="http://www.w3.org/2000/svg" id="a"></svg>',
             id="unbound-ancestor-left-out",
+        ),
+        pytest.param(
+            "<div xmlns:o='urn:o'><a:b:c xlink:href=x><svg id=a>",
+            b'<svg xmlns="http://www.w3.org/2000/svg" id="a"></svg>',
+            id="invalid-ancestor-left-out",
+        ),
+    ],
+)
+def test_html_c14n_subtree_xlink_from_prefixed_ancestor(markup: str, expected: bytes) -> None:
+    assert _one(markup, "#a").canonicalize() == expected
+
+
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        pytest.param(
+            "<div xmlns:o='urn:o'><o:p xlink:href=x><svg id=a>",
+            b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:o="urn:o"'
+            b' xmlns:xlink="http://www.w3.org/1999/xlink" id="a"></svg>',
+            id="bound-ancestor-binds-xlink",
         ),
         pytest.param(
             "<div xmlns:o='urn:o'><q:p xlink:href=x><svg id=a>",
@@ -1310,14 +1390,14 @@ def test_html_c14n_subtree_unbound_prefix(markup: str, selector: str, options: C
         ),
     ],
 )
-def test_html_c14n_subtree_xlink_from_prefixed_ancestor(markup: str, expected: bytes) -> None:
-    assert _one(markup, "#a").canonicalize() == expected
+def test_moved_html_c14n_subtree_xlink_from_prefixed_ancestor(markup: str, expected: bytes) -> None:
+    assert _moved(markup, "#a").canonicalize() == expected
 
 
-def test_html_c14n_prefixed_declaration_steps_grow_linearly(work_steps: WorkSteps) -> None:
+def test_moved_html_c14n_prefixed_declaration_steps_grow_linearly(work_steps: WorkSteps) -> None:
     options: Final[Canonical] = Canonical(exclusive=True)
     work_steps.assert_linear(
-        lambda count: partial(_one(_prefixed_siblings(count), "r").canonicalize, options), (500, 2000)
+        lambda count: partial(_moved(_prefixed_siblings(count), "r").canonicalize, options), (500, 2000)
     )
 
 
@@ -2826,24 +2906,24 @@ def _xml_left_out_run() -> Node:
             _xml_left_out_run, Canonical(exclusive=True, inclusive_ns_prefixes=("p",)), id="xml-left-out-forced"
         ),
         pytest.param(
-            lambda: _one(f'<div xmlns:p="{_LONG_URI}">{"<p:a></p:a>" * 64}</div>', "div"),
+            lambda: _moved(f'<div xmlns:p="{_LONG_URI}">{"<p:a></p:a>" * 64}</div>', "div"),
             Canonical(exclusive=True),
-            id="html-prefix-unused-on-root",
+            id="moved-html-prefix-unused-on-root",
         ),
         pytest.param(
-            lambda: _one(f'<div xmlns:z="{_LONG_URI}">{"<z:a></z:a>" * 64}</div>', "div"),
+            lambda: _moved(f'<div xmlns:z="{_LONG_URI}">{"<z:a></z:a>" * 64}</div>', "div"),
             Canonical(exclusive=True),
-            id="html-prefix-after-xlink",
+            id="moved-html-prefix-after-xlink",
         ),
         pytest.param(
-            lambda: _one(f'<div><x@y xmlns:p="{_LONG_URI}"><p:z></p:z>{"<a></a>" * 64}</x@y></div>', "div"),
+            lambda: _moved(f'<div><x@y xmlns:p="{_LONG_URI}"><p:z></p:z>{"<a></a>" * 64}</x@y></div>', "div"),
             Canonical(),
-            id="html-left-out-inclusive",
+            id="moved-html-left-out-inclusive",
         ),
         pytest.param(
-            lambda: _one(f'<div><x@y xmlns:p="{_LONG_URI}">{"<a></a>" * 64}</x@y></div>', "div"),
+            lambda: _moved(f'<div><x@y xmlns:p="{_LONG_URI}">{"<a></a>" * 64}</x@y></div>', "div"),
             Canonical(exclusive=True, inclusive_ns_prefixes=("p",)),
-            id="html-left-out-forced",
+            id="moved-html-left-out-forced",
         ),
     ],
 )
@@ -2856,19 +2936,17 @@ def test_c14n_repeated_namespace_declarations_out_of_proportion_raise(
 
 
 @pytest.mark.parametrize(
-    ("build", "declared"),
+    "build",
     [
-        pytest.param(parse_xml, "", id="xml"),
-        pytest.param(lambda source: _one(source, "root"), _XHTML, id="html"),
+        pytest.param(parse_xml, id="xml"),
+        pytest.param(lambda source: _moved(source, "root"), id="moved-html"),
     ],
 )
-def test_c14n_repeated_namespace_declarations_in_proportion_are_kept(
-    build: Callable[[str], Node], declared: str
-) -> None:
+def test_c14n_repeated_namespace_declarations_in_proportion_are_kept(build: Callable[[str], Node]) -> None:
     name: Final[str] = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     node: Final[Node] = build(f'<root xmlns:r="{name}">{"<r:id></r:id>" * 4000}</root>')
     repeated: Final[str] = f'<r:id xmlns:r="{name}"></r:id>' * 4000
-    assert node.canonicalize(Canonical(exclusive=True)) == f"<root{declared}>{repeated}</root>".encode()
+    assert node.canonicalize(Canonical(exclusive=True)) == f"<root>{repeated}</root>".encode()
 
 
 def test_c14n_long_repeated_namespace_declaration_fits_a_short_document() -> None:
@@ -2958,11 +3036,8 @@ def test_writable_apex_keeps_inherited_xml_attribute_once(version: Literal["1.0"
 
 
 def test_scoped_apex_inherits_xml_attribute() -> None:
-    parent = parse('<div xmlns:p="urn:p" xml:lang="en"><p:a>x</p:a></div>').select_one("div")
-    assert parent is not None
-    assert parent.children[0].canonicalize() == (
-        b'<p:a xmlns="http://www.w3.org/1999/xhtml" xmlns:p="urn:p" xml:lang="en">x</p:a>'
-    )
+    parent = _moved('<div xmlns:p="urn:p" xml:lang="en"><p:a>x</p:a></div>', "div")
+    assert parent.children[0].canonicalize() == b'<p:a xmlns:p="urn:p" xml:lang="en">x</p:a>'
 
 
 def _xml_left_out_apex(ancestor: str, child: dict[str, str]) -> Element:
@@ -2981,7 +3056,7 @@ def test_xml_left_out_apex_inherited_xml_attribute_allowance(version: Literal["1
 
 
 def test_scoped_left_out_apex_inherited_xml_attribute_allowance() -> None:
-    content = _one(f'<x"y id=content xmlns:p="urn:p" xml:lang="{"a" * 4000}">{"<p:a></p:a>" * 300}', "#content")
+    content = _moved(f'<x"y id=content xmlns:p="urn:p" xml:lang="{"a" * 4000}">{"<p:a></p:a>" * 300}', "#content")
     with pytest.raises(ValueError, match="namespace declarations repeated"):
         content.canonicalize()
 
@@ -3050,9 +3125,9 @@ _LONG_LANGUAGE: Final[str] = "a" * (70 * 1024)
             id="html",
         ),
         pytest.param(
-            lambda: _one(f'<div xmlns:p="urn:p" xml:lang="{_LONG_LANGUAGE}"><p:a id=t>x</p:a></div>', "#t"),
-            f'<p:a{_XHTML} xmlns:p="urn:p" id="t" xml:lang="{_LONG_LANGUAGE}">x</p:a>',
-            id="html-scoped",
+            lambda: _moved(f'<div xmlns:p="urn:p" xml:lang="{_LONG_LANGUAGE}"><p:a id=t>x</p:a></div>', "#t"),
+            f'<p:a xmlns:p="urn:p" id="t" xml:lang="{_LONG_LANGUAGE}">x</p:a>',
+            id="moved-html-scoped",
         ),
         pytest.param(
             lambda: _xml_root(f'<r xmlns:p="urn:p" xml:lang="{_LONG_LANGUAGE}"><p:x/></r>').children[0],
@@ -3068,13 +3143,13 @@ def test_apex_writes_long_inherited_xml_attribute_once(build: Callable[[], Node]
 def test_scoped_escaped_namespace_copy_has_allowance() -> None:
     source = f'<x@y xmlns:q="urn:{"&amp;" * 1000}">{"<p q:z=1>" * 2500}'
     with pytest.raises(ValueError, match="namespace declarations repeated"):
-        parse(source).canonicalize()
+        _moved(source, "w").canonicalize()
 
 
 def test_cloned_attributes_and_namespace_copies_share_allowance() -> None:
     source = f'<x@y xmlns:q="urn:{"u" * 800}"><p q:z><b class="{"c" * 800}">x{"<p>x" * 300}'
     with pytest.raises(ValueError, match="allowance"):
-        parse(source).canonicalize()
+        _moved(source, "w").canonicalize()
 
 
 def test_left_out_namespace_scheme_is_checked_once(work_steps: WorkSteps) -> None:
