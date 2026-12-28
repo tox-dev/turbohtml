@@ -380,7 +380,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: 🧪 Build and run the suite on OmniOS
-        uses: vmactions/omnios-vm@aeee92416495d9685b2997d954f6b063ae5b832d # v1.3.8
+        uses: vmactions/omnios-vm@v1.3.8
         with:
           usesh: true
           mem: 12288

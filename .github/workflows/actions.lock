@@ -13,6 +13,7 @@ workflows:
         - 'astral-sh/setup-uv@v10.4.2'
         - 'themrmilchmann/setup-msvc-dev@v4.1.1'
         - 'tox-dev/github-workflows@6.9.0'
+        - 'vmactions/omnios-vm@v1.3.8'
     '.github/workflows/codeql.yaml':
         - 'actions/checkout@v7.0.1'
         - 'astral-sh/setup-uv@v10.4.2'
@@ -126,3 +127,8 @@ dependencies:
         commit: 'sha1-b9f1edf8ded87a4b7cf02bf504b23b3deac0309f'
         owner_id: 20345659
         repo_id: 1426182029
+    'vmactions/omnios-vm@v1.3.8':
+        ref: 'v1.3.8'
+        commit: 'sha1-aeee92416495d9685b2997d954f6b063ae5b832d'
+        owner_id: 71690866
+        repo_id: 727424989
