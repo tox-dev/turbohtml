@@ -89,12 +89,12 @@ implicit namespaces, so writing them so an XML reader gets the same names means 
 serialization algorithm does: the root of the written subtree gets the default ``xmlns`` for its namespace, and so does
 each element whose namespace differs from its parent's, such as the root of a foreign subtree or an HTML element inside
 ``foreignObject``. ``inner_xml`` writes the children as a fragment that stands alone, so each top-level child element
-declares its namespace. An element whose tag name or attribute name carries the ``xlink:`` prefix gets that prefix
-declared on itself. Declaring the prefix on the element that uses it (rather than tracking which ancestor already
-declared it) keeps any subtree well-formed on its own, at the cost of a redundant-but-legal redeclaration on a nested
-user. The result parses with any XML reader, which is the whole point: an HTML tree becomes input for an XSLT or XPath
-2.0 pipeline that would reject HTML's unclosed tags. A :class:`~turbohtml.Minify` layout is inherently HTML (its
-optional-tag and unquoted-attribute rules are HTML-parser rules), so it stays HTML even under ``xml=True``.
+declares its namespace. An element with an attribute in the XLink namespace gets the ``xlink`` prefix declared on
+itself. Declaring the prefix on the element that uses it (rather than tracking which ancestor already declared it) keeps
+any subtree well-formed on its own, at the cost of a redundant-but-legal redeclaration on a nested user. The result
+parses with any XML reader, which is the whole point: an HTML tree becomes input for an XSLT or XPath 2.0 pipeline that
+would reject HTML's unclosed tags. A :class:`~turbohtml.Minify` layout is inherently HTML (its optional-tag and
+unquoted-attribute rules are HTML-parser rules), so it stays HTML even under ``xml=True``.
 
 The fifth is content XML cannot represent. The XML 1.0 ``Char`` production excludes the C0 controls other than tab,
 newline and carriage return, the surrogate block, and the noncharacters U+FFFE/U+FFFF; a comment cannot contain ``--``
@@ -106,10 +106,23 @@ their namespaces: each one gets the declarations the left-out element made, and 
 :exc:`ValueError` when these copies would outgrow the rest of the output. ``canonicalize()`` leaves the same elements
 out. The output of ``serialize(Html(xml=True))`` then re-parses with :func:`~turbohtml.parse_xml`.
 
-A prefix is declared when it is ``xml``, when it is ``xlink``, which the writer declares itself, or when an ``xmlns:``
-attribute with a non-empty value names it on the element or on an ancestor, written or left out. ``xmlns`` is never an
-element's prefix. Serializing part of an HTML tree copies no declaration from above that part, so there a prefix only an
-ancestor declares counts as undeclared; part of a parsed XML tree keeps the bindings it has in the document.
+An HTML tree has no prefixes. The parser puts only a few attributes of SVG and MathML elements in a namespace:
+``xlink:href`` and the other XLink attributes, ``xml:lang`` and ``xml:space``, which the writer spells with the
+``xlink`` and ``xml`` prefixes. Any other name with a colon, ``xmlns:h``, ``xml:base`` or ``xlink:href`` on an HTML
+element, the element name ``xlink:script`` included, is a local name in no namespace or in the element's own. DOM
+Parsing's XML serialization treats only attributes in the XMLNS namespace as declarations, and rejects a local name
+holding a colon when the output must be well-formed. ``xml=True`` leaves such an attribute out and writes the children
+of such an element in its place, so an HTML parse of ``<h:script
+xmlns:h="http://www.w3.org/1999/xhtml">alert(1)</h:script>`` or of ``<xlink:script>alert(1)</xlink:script>`` writes
+``alert(1)``, not an element an XML reader would put in a namespace the tree does not. ``canonicalize()`` does the same.
+In a :func:`~turbohtml.parse_xml` tree, an ``xmlns:`` attribute with a non-empty value declares its prefix on the
+element and its descendants, written or left out, and part of the tree keeps the bindings it has in the document.
+``xmlns`` is never an element's prefix.
+
+Elements an HTML parse or :class:`~turbohtml.Element` made keep their names when they move into a
+:func:`~turbohtml.parse_xml` tree, and that tree's writers read each prefix as XML does: ``xmlns:`` attributes as
+declarations, ``xml:`` and ``xlink:`` names in the XML and XLink namespaces. XPath reads them only when the tree also
+holds a declaration of its own, so the two can disagree about such an element's namespace.
 
 **********************
  Minifying JavaScript

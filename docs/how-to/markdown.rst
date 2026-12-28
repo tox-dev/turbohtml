@@ -220,10 +220,11 @@ its text, including through :meth:`~turbohtml.Element.normalize` or an in-place 
     Watch [a clip](/clip.mp4) and MD (Markdown).
 
 Return ``""`` to drop an element, or return ``content`` unchanged to unwrap it. A registered block-level tag is laid out
-on its own line; any other tag flows inline. ``content`` arrives trimmed, and whitespace at the element's edges lands
-outside the returned text, the way it moves outside a ``**`` marker: ``x<u> t </u>y`` with a converter returning
-``f"<u>{content}</u>"`` gives ``x <u>t</u> y``. The callable runs inside the same per-tree lock the walk holds, so it
-may read the element's attributes and subtree freely.
+on its own line; any other tag flows inline. Link text, a heading and a table cell hold one line, so there a block-level
+tag flows inline too, with a space at each edge, as the element does without a converter. ``content`` arrives trimmed,
+and whitespace at the element's edges lands outside the returned text, the way it moves outside a ``**`` marker: ``x<u>
+t </u>y`` with a converter returning ``f"<u>{content}</u>"`` gives ``x <u>t</u> y``. The callable runs inside the same
+per-tree lock the walk holds, so it may read the element's attributes and subtree freely.
 
 A returned line that starts a CommonMark HTML block, such as ``<div>``, ``<pre>``, ``<!--`` or a lone custom element tag
 like ``<x-card>``, is followed by a blank line, so the text after the element stays Markdown instead of joining the raw
@@ -234,9 +235,41 @@ a line of its own: ``"<!--"`` comes out as ``<!--`` then ``-->``, and ``"<script
 Appending keeps a result that closes its own blocks exactly as returned; escaping the opener instead would rewrite the
 converter's markup.
 
-A line is read past its container markers the way a reader reads them: quote markers, and list markers (``-``, ``+``,
-``*``, or one to nine digits and ``.`` or ``)``) followed by a space or a tab. ``"-\t<div>"`` opens a block inside a
-list item, while ``"-<pre>"`` is a paragraph that holds an inline tag.
+The element's own text can land in raw HTML that the converter's text opens, as with ``"<div>\n" + text`` or ``"<a
+title='" + text + "'>"``. A reader passes raw HTML on as written, where a backslash escape is literal, so the writer
+writes its text there with character references. In an HTML block that the converter's text starts (start conditions 1
+to 7, read at a line head after up to three spaces, condition 7 even where it could not interrupt a paragraph), its
+``<``, escaped or in code, becomes ``&#60;``, and its escaped ``&`` and ``>`` become ``&#38;`` and ``&#62;``. A block of
+conditions 1 to 5 holds the lines up to the one with its end marker, and the others hold the lines up to a blank line,
+so text after ``"<div>\n\n"`` keeps its escapes. Inside a tag, comment, processing instruction, declaration, CDATA
+section or raw text element that a ``<`` of the converter's opens, up to where both an HTML tokenizer and a reader end
+it (a reader waits for ``?>``, ``-->`` or ``]]>`` where a browser stops at a ``>``) or its paragraph ends, its ``>``
+becomes ``&#62;`` too, and outside a raw text element so do its quotes and ``=``, so only the converter's text ends a
+value or adds an attribute; in a tag, outside a quoted value, its whitespace becomes ``&#32;`` as well. The writer reads
+the result once, front to back, so a construct that a reader drops as text where its paragraph ends still has references
+in the text before that point, which render as the characters they stand for outside code spans; a table cell holds no
+block. Markup the writer put in that text, such as a ``<pre>`` it wrote for a code block, shows as text there. A code
+span the writer rewrites once the result is placed, as HTML or as its code's character references alone, stays as
+written, and so does the quote, ``>`` or end tag it puts before the references to end a tag. A ``<`` in a code span of
+the converter's opens a construct too, so the text after it may show references. A result whose ``<`` all open tags such
+as ``<b>`` or ``</b>`` that close before the element's text, away from a line head, is left as the converter returned
+it.
+
+To decide whether a returned line starts an HTML block, and so takes a blank line after the result, the writer reads it
+past its container markers the way a reader reads them: quote markers, and list markers (``-``, ``+``, ``*``, or one to
+nine digits and ``.`` or ``)``) followed by a space or a tab. ``"-\t<div>"`` opens a block inside a list item, while
+``"-<pre>"`` is a paragraph that holds an inline tag. The rewrite of the element's text above reads less: it finds an
+HTML block only after up to three spaces at the head of a line, so on the lines of a block that the converter opens
+after a tab or after container markers of its own, as in ``"> <div>"``, ``"- <pre>"``, ``"1. <details>"`` or
+``"-\t<div>"``, the element's text is not rewritten: the block passes it on as raw HTML, where its backslash escapes do
+nothing, so an escaped ``<img onerror=...>`` there becomes live markup. A converter must not open an HTML block that way
+around the element's text, or must escape that text itself.
+
+Whitespace that a returned text puts right after a list item's marker moves the column where a reader starts the item's
+content. With one to four columns after the marker, the content starts past them, and the writer indents the item's
+later lines to that column: a converter returning ``" " + content`` keeps the item's next paragraph inside the item.
+Five or more columns start the item with an indented code block, and a first line of whitespace alone starts it with a
+blank line. In both cases the content starts one column past the marker, where the writer already indents.
 
 The lines of an HTML block reach the page as written, so a tag that a returned block leaves open would take in the text
 after it: ``"<div title='"`` followed by the element text ``x' onclick=alert(1) y='`` puts an ``onclick`` attribute on
@@ -269,9 +302,16 @@ blocks: a line ending next to a heading, a code fence, a thematic break or a lin
 before it, like a blank line, while one before a quote, list item or table row may not, so a ``<`` open there is
 escaped. A code fence or HTML block that opens inside a quote or list item ends with that container, as a reader ends
 it, at a lazy, blank or outdented line. Once the result has opened such a container, a line the writer cannot place for
-certain is read as text, so a ``<`` there is escaped even where a reader shows it as code. A result in a table cell,
-which the writer puts on one line, is read with its line endings as the spaces they become. A NUL character in a result
-is read as the U+FFFD a reader replaces it with, so an attribute value that holds one still leaves the tag open.
+certain is read as text, so a ``<`` there is escaped even where a reader shows it as code. A result in link text, a
+heading or a table cell, which hold one line, has its line endings written as spaces, so ``"a\n# b"`` in an ``<h1>``
+gives ``# a # b`` rather than two headings. A hard break from a ``<br>`` in link text stays one when the result holds
+``content`` unchanged; a converter that changes ``content`` turns that break into spaces too. A code block or an HTML
+comment, processing instruction, declaration or CDATA section that a line of the result would open in link text or a
+heading shows its text as written or not at all, so from that line on each ASCII punctuation character outside a code
+span gets a backslash, and the text stays text. An indented line right after a line of text continues it and opens no
+code block. The writer may still take a line for code that a reader continues, and then escapes it, which can turn a
+converter's image or link into text. A NUL character in a result is read as the U+FFFD a reader replaces it with, so an
+attribute value that holds one still leaves the tag open.
 
 Inline Markdown that a result leaves unfinished cannot take in the text after it in the same paragraph. After a result
 that contains ``](``, the writer escapes each ``)`` that would end that link in the rest of the paragraph, so ``"[a]("``
@@ -295,10 +335,26 @@ code span the writer fenced gets an empty ``<!---->`` comment before it, which k
 writer put in a converted element becomes ``<code>`` HTML too, its code as character references, when the converters'
 text may break it: a backtick of theirs before it or right after it, or an unpaired backslash right before it. A code
 block written as such a span, in a heading, a table cell or link text, shows its line breaks as ``<br>``. A span after a
-run of three backticks or tildes that may open a code fence stays a span, since without its backticks the run might open
-one, and so do the spans inside such a fence. So does a span after a ``<`` in a converter's result, which may have
-opened raw HTML that the ``>`` of ``<code>`` would end. Only a run on the line the result ends on keeps a span, so a
-code block the writer fenced earlier in the document does not.
+run of three tildes, or of three backticks with no backtick after it on its line, stays a span, since the run opens a
+code fence, and so do the spans inside such a fence. Where the run would open one only once the spans' backticks leave
+its line, as with three backticks right before the text, the spans are written as HTML and an HTML comment holding one
+backtick goes right after the run, which keeps the fence shut. A span also stays one inside raw HTML that a converter's
+``<`` opened and left open there, a tag, comment, processing instruction, declaration, CDATA section or the text of a
+raw text element such as ``<script>``, which the ``>`` of ``<code>`` would end: it is open until both a browser and a
+Markdown reader end it, so a comment runs to ``-->`` and a processing instruction to ``?>``. A reader may still take the
+``<`` for text, so where a backtick or backslash of the converters' would break such a span, its code goes as character
+references alone, without ``<code>``, and a backtick run right before it gets an escaped backtick in place of the
+comment. In a tag, where a browser decodes the references in an attribute value and reads letters as a tag or attribute
+name, the tag ends first, with the quote of a quoted value and a ``>``, and the end tag of a raw text element after it:
+a converter returning ``"<img src=x onerror=" + text + "`>"`` for the code ``alert(1)`` writes ``<img src=x
+onerror=>alert&#40;1&#41;`>``. Once a result leaves raw HTML open, the spans of every later result that the converters'
+text breaks go as references too, and code holding a colon starts with a ``&#96;``, since a reader decodes references in
+a link destination, where the code would otherwise name a scheme such as ``javascript:``. A ``<`` that a reader takes
+for text, as a ``<`` before a space, ``<http:``, ``\<`` or one in a code span of the converters', opens nothing. Nor
+does one whose tag or comment a blank line cuts short, unless it may start an HTML block, opens the text of a raw text
+element such as ``<script>`` or holds another ``<`` that may open raw HTML, since a browser reads on past the blank line
+in those. Raw HTML closed before the span, in the same result or an earlier one, holds no span. Only a run on the line
+the result ends on keeps a span, so a code block the writer fenced earlier in the document does not.
 
 A ``)`` that a later result returns would end such a destination and take the document text between the two results into
 the URL. The writer escapes the ``[`` and ``]`` of the link that opened it when both results end up inside one top-level
