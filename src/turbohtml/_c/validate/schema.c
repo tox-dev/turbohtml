@@ -1813,6 +1813,7 @@ static TH_NOINLINE PyObject *schema_compile(PyObject *module, PyObject *args) {
     schema->sqrefs = NULL;
     /* a pattern that exceeds the regex limits sets a ValueError */
     ok = ok && regex_cache_schema(schema, schema->root) == 0;
+    ok = ok && (kind != 0 || xsd_check_values(schema) == 0);
     schema->tree_ns = NULL;
     /* a build that lost an arena allocation is partial, so an error it raised is a symptom of that loss */
     if (schema->mem.no_memory) { /* GCOVR_EXCL_BR_LINE: arena OOM */

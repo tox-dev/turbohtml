@@ -8068,6 +8068,111 @@ static unsigned xsd_applicable_facets(const xfacet_entry *entry) {
     }
 }
 
+/* Checks of values the schema writes -- enumeration values, default and fixed values -- against their simple type, made
+   once the types are folded. They run in one schema session, as validation does, opened on the first check. */
+typedef struct {
+    th_schema session;
+    valctx ctx;
+    int open;
+} xsd_value_check;
+
+static void xsd_value_check_close(xsd_value_check *check) {
+    if (check->open) {
+        arena_free(&check->session.mem);
+    }
+}
+
+/* The primitive a simple type reaches: its own for a built-in, else the one its atomic chain folds to; -1 for a list
+   or union. */
+static int xsd_value_primitive(const th_schema *schema, int builtin, th_node *simple) {
+    int id = builtin;
+    if (simple != NULL) {
+        const xfacet_entry *entry = xsd_facet_entry(schema, simple);
+        if (entry->root != NULL) {
+            return -1;
+        }
+        id = entry->facets.base_id;
+    }
+    while (id != DT_ANY_SIMPLE_TYPE && XSD_BUILTIN_BASES[id] != DT_ANY_SIMPLE_TYPE) {
+        id = XSD_BUILTIN_BASES[id];
+    }
+    return id;
+}
+
+/* Whether `value`, written on the schema element `at`, is a value of a simple type: the simpleType or simpleContent
+   `simple` of the schema, or else the built-in `builtin`. A QName or NOTATION value's prefix must be bound where the
+   value is written (Datatypes 3.2.18). A check that runs out of pattern steps cannot tell, and counts as valid; -1 when
+   memory runs out. */
+static int xsd_value_valid(xsd_value_check *check, th_schema *schema, th_node *at, int builtin, th_node *simple,
+                           const Py_UCS4 *value, Py_ssize_t len) {
+    th_schema *session = &check->session;
+    if (!check->open) {
+        schema_session(session, schema);
+        check->ctx = (valctx){NULL, schema->tree, session, {NULL, 0, 0}, 0, 0, 0};
+        check->open = 1;
+    }
+    if (session->regex_scratch != NULL) {
+        session->regex_scratch->budget = RX_BUDGET_BASE;
+    }
+    check->ctx.error_count = 0;
+    xsd_check_simple(&check->ctx, at, builtin, simple, value, len, 0);
+    if (session->mem.no_memory) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        PyErr_NoMemory();         /* GCOVR_EXCL_LINE */
+        return -1;                /* GCOVR_EXCL_LINE */
+    }
+    if (regex_exhausted(session) || session->stack_exhausted) {
+        session->stack_exhausted = 0;
+        return 1;
+    }
+    if (check->ctx.error_count > 0) {
+        return 0;
+    }
+    const int primitive = xsd_value_primitive(schema, builtin, simple);
+    if (primitive != DT_QNAME && primitive != DT_NOTATION) {
+        return 1;
+    }
+    dt_trim_bound(&value, &len);
+    const Py_UCS4 *local, *prefix;
+    Py_ssize_t local_len = 0, prefix_len = 0;
+    split_prefix(value, len, &local, &local_len, &prefix, &prefix_len);
+    if (prefix_len == 0) {
+        return 1;
+    }
+    const Py_ssize_t mark = session->ns.undo_count;
+    ns_scope_enter_ancestors(session, schema->tree, at);
+    ns_scope_enter(session, schema->tree, at);
+    const qname name = node_qname_scoped(session, value, len, 0);
+    ns_scope_leave(session, mark);
+    return name.uri != NULL;
+}
+
+/* The enumeration value of a derivation that is no value of its base, the base's own facets included (Datatypes
+   4.3.5.4 enumeration valid restriction), or NULL. The base is the inline type a derivation narrows, else its named
+   base, else the built-in its base attribute names. *status is -1 when memory runs out. */
+static th_node *xsd_stray_enumeration(xsd_value_check *check, th_schema *schema, const xfacet_entry *entry,
+                                      int *status) {
+    th_node *simple = entry->inner != NULL ? entry->inner->node : entry->base != NULL ? entry->base->node : NULL;
+    /* xsd_gather_facets reads the facets of an extension as well */
+    th_node *derivation = first_schema_child(schema, entry->node, XSD_NS, "restriction");
+    if (derivation == NULL) {
+        derivation = first_schema_child(schema, entry->node, XSD_NS, "extension");
+    }
+    for (th_node *facet = derivation->first_child; facet != NULL; facet = facet->next_sibling) {
+        Py_ssize_t len = 0;
+        const Py_UCS4 *value =
+            is_schema_el(schema, facet, XSD_NS, "enumeration") ? xsd_attr(schema->tree, facet, "value", &len) : NULL;
+        if (value == NULL) {
+            continue;
+        }
+        const int valid = xsd_value_valid(check, schema, facet, entry->base_id, simple, value, len);
+        if (valid <= 0) {
+            *status = valid;
+            return facet;
+        }
+    }
+    return NULL;
+}
+
 /* The bound a derivation states that is no value of the built-in type it derives from (Datatypes 4.3.7.2-4.3.10.2), as
    an index of FACET_FIX_NAMES, or -1. The base's own facets do not count: a restriction may restate the base's
    maxExclusive, which is no value of the base. */
@@ -8149,6 +8254,40 @@ static int xsd_check_restrictions(th_schema *schema) {
         }
     }
     return 0;
+}
+
+/* The enumeration values of every derivation against its base (Datatypes 4.3.5.4). */
+static int xsd_check_enumerations(th_schema *schema, xsd_value_check *check) {
+    for (size_t index = 0; index < schema->facet_count; index++) {
+        const xfacet_entry *entry = &schema->facet_entries[index];
+        if (entry->own == NULL || entry->own->enum_count == 0) {
+            continue;
+        }
+        int status = 0;
+        th_node *listed = xsd_stray_enumeration(check, schema, entry, &status);
+        if (status < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;    /* GCOVR_EXCL_LINE */
+        }
+        if (listed != NULL) {
+            char subject[256], value[256];
+            Py_ssize_t len = 0;
+            const Py_UCS4 *text = xsd_attr(schema->tree, listed, "value", &len);
+            PyErr_Format(PyExc_ValueError, "%s gives enumeration the value '%s', which its base type does not allow",
+                         xsd_facet_subject(schema, entry->node, subject, sizeof(subject)),
+                         name_utf8(text, len, value, sizeof(value)));
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* The values a schema writes, checked against their types once xsd_compile has run and regex_cache_schema has compiled
+   the patterns those types may hold. */
+static int xsd_check_values(th_schema *schema) {
+    xsd_value_check check = {.open = 0};
+    const int status = xsd_check_enumerations(schema, &check);
+    xsd_value_check_close(&check);
+    return status;
 }
 
 /* Validation follows item and member types by C recursion, so a definition that leads back to itself, nests too deep

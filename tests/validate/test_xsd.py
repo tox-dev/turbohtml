@@ -12267,3 +12267,75 @@ def test_value_is_one_of_every_enumeration_level(value: str, *, valid: bool) -> 
     assert (
         check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', f"<r>{value}</r>").valid is valid
     )
+
+
+_ENUM_BASES: Final[str] = (
+    _restricts("letters", "xs:string", '<xs:enumeration value="a"/><xs:enumeration value="b"/>')
+    + _restricts("short", "xs:string", '<xs:maxLength value="2"/><xs:pattern value="[a-c]+"/>')
+    + _restricts("digits", "xs:decimal", '<xs:totalDigits value="2"/>')
+    + _LIST_OF_INT
+    + _INT_OR_DATE
+)
+
+
+@pytest.mark.parametrize(
+    ("base", "value"),
+    [
+        pytest.param("xs:int", "x", id="letters-on-int"),
+        pytest.param("letters", "z", id="outside-the-base-enumeration"),
+        pytest.param("short", "abc", id="past-the-base-max-length"),
+        pytest.param("short", "z", id="past-the-base-pattern"),
+        pytest.param("digits", "123", id="past-the-base-total-digits"),
+        pytest.param("xs:QName", "q:a", id="unbound-prefix"),
+        pytest.param("l", "1 x", id="list-item"),
+        pytest.param("u", "x", id="no-union-member"),
+    ],
+)
+def test_enumeration_value_outside_its_base_is_refused(base: str, value: str) -> None:
+    # Datatypes 4.3.5.4 enumeration valid restriction: each value is in the base's value space, its facets included
+    types = _ENUM_BASES + _restricts("d", base, f'<xs:enumeration value="{value}"/>')
+    message = f"^simple type 'd' gives enumeration the value '{value}', which its base type does not allow$"
+    with pytest.raises(ValueError, match=message):
+        XMLSchema(f'<xs:schema {_XS} xmlns:p="urn:p">{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    "enumeration",
+    [
+        pytest.param('base="xs:int"><xs:enumeration value=" 1 "/>', id="collapsed"),
+        pytest.param('base="letters"><xs:enumeration value="a"/>', id="inside-the-base-enumeration"),
+        pytest.param('base="xs:QName"><xs:enumeration value="p:a"/>', id="prefix-bound-on-the-schema"),
+        pytest.param('base="xs:QName"><xs:enumeration xmlns:q="urn:q" value="q:a"/>', id="prefix-bound-locally"),
+        pytest.param('base="xs:QName"><xs:enumeration value="a"/>', id="no-prefix"),
+        pytest.param('base="l"><xs:enumeration value="1 2"/>', id="list"),
+        pytest.param('base="u"><xs:enumeration value="2000-01-01"/>', id="union-member"),
+        pytest.param('base="xs:token"><xs:enumeration value=" a  b "/>', id="token"),
+    ],
+)
+def test_enumeration_value_of_its_base_compiles(enumeration: str) -> None:
+    types = f'{_ENUM_BASES}<xs:simpleType name="d"><xs:restriction {enumeration}</xs:restriction></xs:simpleType>'
+    assert XMLSchema(f'<xs:schema {_XS} xmlns:p="urn:p">{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    ("types", "subject"),
+    [
+        pytest.param(
+            '<xs:simpleType name="d"><xs:restriction><xs:simpleType><xs:restriction base="xs:int">'
+            '<xs:maxInclusive value="5"/></xs:restriction></xs:simpleType><xs:enumeration value="7"/></xs:restriction>'
+            "</xs:simpleType>",
+            "simple type 'd'",
+            id="inline-base",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:simpleContent><xs:extension base="xs:int"/></xs:simpleContent>'
+            '</xs:complexType><xs:complexType name="d"><xs:simpleContent><xs:restriction base="c">'
+            '<xs:enumeration value="7x"/></xs:restriction></xs:simpleContent></xs:complexType>',
+            "the simple content of complex type 'd'",
+            id="simple-content",
+        ),
+    ],
+)
+def test_enumeration_checked_against_every_kind_of_base(types: str, subject: str) -> None:
+    with pytest.raises(ValueError, match=f"^{subject} gives enumeration the value '7x?', which its base type"):
+        XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
