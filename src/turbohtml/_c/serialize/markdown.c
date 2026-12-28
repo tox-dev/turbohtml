@@ -439,6 +439,7 @@ typedef struct {
     int interrupt_blank;
     int block_ended;
     int item_marker;
+    int item_widen;
     int tight;
     int list_depth;
     int g_bold;
@@ -586,6 +587,7 @@ typedef struct {
     int block_ended;         /* a block in an inline element closed: next content opens a block */
     int interrupt_blank;     /* the next block cannot interrupt the paragraph before it, so a blank line ends it */
     int item_marker;         /* the line holds a list marker alone, so the item's first block takes no blank line */
+    int item_widen;          /* a result put whitespace alone after a list item's marker (md_widen_item) */
     int para_start;          /* the line was started as a block's, not as a hard or wrap break's continuation */
     md_label_span label;     /* a code span that may end a link's label, until its line ends */
     md_label_walk code_walk; /* md_code_ends_label's last walk */
@@ -1394,6 +1396,7 @@ static inline int md_folded(const md_marker *marker) {
 }
 
 static Py_ssize_t md_head_start(const Py_UCS4 *out, Py_ssize_t at);
+static void md_widen_item(md_ctx *ctx, PyObject *result);
 
 /* Emit the deferred opening markers from outermost to innermost (skipping any
    already written), so nested emphasis opens in source order. */
@@ -1478,6 +1481,10 @@ static void md_before_visible(md_ctx *ctx) {
         md_block_line(ctx, 1);
     }
     md_flush_space(ctx);
+    if (TH_UNLIKELY(ctx->item_widen)) {
+        ctx->item_widen = 0;
+        md_widen_item(ctx, NULL);
+    }
     if (ctx->pending != NULL && !ctx->pending->emitted) {
         md_emit_pending(ctx);
     }
@@ -5047,6 +5054,7 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
         .interrupt_blank = ctx->interrupt_blank,
         .block_ended = ctx->block_ended,
         .item_marker = ctx->item_marker,
+        .item_widen = ctx->item_widen,
         .tight = ctx->tight,
         .list_depth = ctx->list_depth,
         .g_bold = ctx->g_bold,
@@ -5104,6 +5112,7 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->suppress_break = 0;
     ctx->interrupt_blank = 0;
     ctx->block_ended = 0;
+    ctx->item_widen = 0;
     ctx->tight = 0;
     ctx->list_depth = 0;
     ctx->g_bold = 0;
@@ -8504,8 +8513,8 @@ static int md_writer_paragraph(const md_ctx *ctx, int marked) {
 
 /* Whether data, a result the writer puts on an output line of its own container markers alone, starts with whitespace
    after a list item marker, the last of them unless the line ends in a block quote marker: the whitespace moves the
-   column the item's content starts at from the writer's continuation prefix, so the lines after it may leave the item
-   (CommonMark 5.2). */
+   column the item's content starts at past the writer's continuation prefix, which md_widen_item widens to it only as
+   the result is written (CommonMark 5.2). */
 static int md_item_widened(const md_ctx *ctx, const Py_UCS4 *data) {
     if (data[0] != ' ' && data[0] != '\t') {
         return 0;
@@ -8516,6 +8525,68 @@ static int md_item_widened(const md_ctx *ctx, const Py_UCS4 *data) {
         at--;
     }
     return at > 0 && ctx->out.data[at - 1] != '>' && ctx->out.data[at - 1] != '\n';
+}
+
+/* Widen the continuation prefix to the column the content of the list item starts at, where the output's line holds the
+   writer's marker for the item the prefix ends with and whitespace alone after it, and then result, unless NULL for
+   the writer's own text, goes on. One to four columns of whitespace after the marker put the content past them, five
+   or more start it with indented code one column past the marker, where the prefix ends (CommonMark 5.2 rules 1 and
+   2), and a first line of whitespace alone starts the item with a blank line, past which the content goes there too
+   (rule 3). A result of whitespace alone leaves that to the text put on the line after it, if any (item_widen). */
+static void md_widen_item(md_ctx *ctx, PyObject *result) {
+    const Py_UCS4 *out = ctx->out.data;
+    /* five whitespace characters after the marker take five columns or more, and output of whitespace alone has none */
+    Py_ssize_t floor = ctx->out.len > 5 ? ctx->out.len - 5 : 0;
+    Py_ssize_t marker = ctx->out.len;
+    while (marker > floor && (out[marker - 1] == ' ' || out[marker - 1] == '\t')) {
+        TH_WORK_STEP();
+        marker--;
+    }
+    if (marker == floor) {
+        return;
+    }
+    Py_UCS4 last = out[marker - 1];
+    if (last != '-' && last != '+' && last != '*' && last != '.' && last != ')') {
+        return;
+    }
+    /* a marker line that holds no content yet holds container markers and whitespace alone, which md_head_start reads
+       back over, stopping at the first other character */
+    Py_ssize_t line = md_head_start(out, marker);
+    /* every line opens with the prefix but the marker's, where the marker and one space take its last columns; the
+       prefix holds spaces and `>` alone, a column each */
+    Py_ssize_t content = ctx->prefix.len;
+    if (line < 0 || md_columns(out, line, marker) + 1 != content) {
+        return;
+    }
+    Py_ssize_t column = md_columns(out, line, ctx->out.len);
+    if (result != NULL) {
+        Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+        Py_ssize_t index = 0;
+        Py_UCS4 character = 0;
+        for (; index < len; index++) {
+            TH_WORK_STEP();
+            character = PyUnicode_READ_CHAR(result, index);
+            if (character != ' ' && character != '\t') {
+                break;
+            }
+            column = character == '\t' ? column + 4 - column % 4 : column + 1;
+            if (column - content >= 4) {
+                return;
+            }
+        }
+        if (index == len) {
+            ctx->item_widen = 1;
+            return;
+        }
+        if (character == '\n') {
+            return;
+        }
+    }
+    if (column - content < 4) {
+        for (; column > content; content++) {
+            sbuf_putc(&ctx->prefix, ' ');
+        }
+    }
 }
 
 /* Whether the lines of out back to a line of whitespace alone or its start hold no `<` past the indentation and
@@ -9878,6 +9949,7 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     ctx->block_ended = saved->block_ended;
     /* the result goes on the list marker's line, which the children's lines did not */
     ctx->item_marker = saved->item_marker;
+    ctx->item_widen = saved->item_widen;
     ctx->tight = saved->tight;
     ctx->list_depth = saved->list_depth;
     ctx->g_bold = saved->g_bold;
@@ -10032,7 +10104,10 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     int unmatched = 0;
     /* a result that starts with `(` right after a `]` opens a link destination as one holding `](` does */
     int after_bracket = len > 0 && PyUnicode_READ_CHAR(result, 0) == '(' && md_after_bracket(ctx);
+    /* the result, not the writer's text after it, goes on where an earlier result left whitespace alone */
+    int widen = ctx->item_widen;
     if (len > 0) {
+        ctx->item_widen = 0;
         md_place_converted(ctx, node, result);
     }
     /* only a result that holds the text it was handed holds a code block the writer fenced, which marks tell. The code
@@ -10163,6 +10238,11 @@ static void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             ctx->failed = 1;                          /* GCOVR_EXCL_LINE: allocation-failure path */
             return;                                   /* GCOVR_EXCL_LINE: allocation-failure path */
         }
+    }
+    Py_UCS4 lead = len > 0 ? PyUnicode_READ_CHAR(result, 0) : 0;
+    /* a list item's marker line is the only one the writer starts short of its prefix, which a top-level one lacks */
+    if (len > 0 && ctx->prefix.len > 0 && (widen || lead == ' ' || lead == '\t')) {
+        md_widen_item(ctx, result);
     }
     Py_ssize_t emitted = ctx->out.len;
     md_emit_converted(ctx, node, result, blank, open, open_count, traced ? marks : NULL, traced ? mark_count : 0);

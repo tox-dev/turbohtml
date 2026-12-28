@@ -238,6 +238,12 @@ A line is read past its container markers the way a reader reads them: quote mar
 ``*``, or one to nine digits and ``.`` or ``)``) followed by a space or a tab. ``"-\t<div>"`` opens a block inside a
 list item, while ``"-<pre>"`` is a paragraph that holds an inline tag.
 
+Whitespace that a returned text puts right after a list item's marker moves the column where a reader starts the item's
+content. With one to four columns after the marker, the content starts past them, and the writer indents the item's
+later lines to that column: a converter returning ``" " + content`` keeps the item's next paragraph inside the item.
+Five or more columns start the item with an indented code block, and a first line of whitespace alone starts it with a
+blank line. In both cases the content starts one column past the marker, where the writer already indents.
+
 The lines of an HTML block reach the page as written, so a tag that a returned block leaves open would take in the text
 after it: ``"<div title='"`` followed by the element text ``x' onclick=alert(1) y='`` puts an ``onclick`` attribute on
 the ``<div>``. The writer reads the block's lines as an HTML tokenizer does and closes such a tag at the end of the
