@@ -9355,7 +9355,8 @@ def test_converter_text_that_cannot_break_a_code_span_keeps_it(wrap: str, expect
 
 
 _SPAN_IMG: Final[str] = "<code>&lt;img src=x onerror=alert(1)&gt;</code>"
-_CODED_SPAN_IMG: Final[str] = "<code>&#60;img&#32;src&#61;x&#32;onerror&#61;alert&#40;1&#41;&#62;</code>"
+_BARE_SPAN_IMG: Final[str] = "&#60;img&#32;src&#61;x&#32;onerror&#61;alert&#40;1&#41;&#62;"
+_CODED_SPAN_IMG: Final[str] = f"<code>{_BARE_SPAN_IMG}</code>"
 
 
 @pytest.mark.parametrize(
@@ -9499,35 +9500,184 @@ def test_converter_raw_html_an_earlier_result_closed_writes_a_span(lead: str, wr
         pytest.param(
             f"<p><i>a</i></p><p><u>{_SPAN_IMG}</u></p>",
             {"i": lambda _element, text: f"{text}<script>", "u": lambda _element, text: f"`{text}"},
-            "a<script>\n\n``<img src=x onerror=alert(1)>`",
+            f"a<script>\n\n`{_BARE_SPAN_IMG}",
             id="raw-text-in-an-earlier-result",
         ),
         pytest.param(
             f"<p><i>a</i></p><p><u>{_SPAN_IMG}</u></p><p><i>b</i></p>",
             {"i": lambda _element, text: f"{text}<script>", "u": lambda _element, text: f"`{text}"},
-            "a<script>\n\n``<img src=x onerror=alert(1)>`\n\nb<script>",
+            f"a<script>\n\n`{_BARE_SPAN_IMG}\n\nb<script>",
             id="raw-text-in-an-earlier-result-and-a-later-one",
         ),
         pytest.param(
             f"<p><u>a {_SPAN_IMG}</u></p>",
             {"u": lambda _element, text: f"<b title='`{text}'>"},
-            "<b title='`a `<img src=x onerror=alert(1)>`'>",
+            f"<b title='`a {_BARE_SPAN_IMG}'>",
             id="attribute-value",
         ),
         pytest.param(
             "<p><u>a <code>x</code></u></p>",
             {"u": lambda _element, text: f"<?x> `{text} ?>"},
-            "<?x> `a `x` ?>",
+            "<?x> `a x ?>",
             id="processing-instruction-a-reader-ends-later",
+        ),
+        pytest.param(
+            f"<p><u>{_SPAN_IMG}</u></p>",
+            {"u": lambda _element, text: f"<b title='\n```{text}'>"},
+            f"<b title='\n```\\`{_BARE_SPAN_IMG}'>",
+            id="fence-run-in-an-attribute-value",
+        ),
+        *[
+            pytest.param(
+                f"<p><u>{_SPAN_IMG}</u></p>",
+                {"u": lambda _element, text, lead=lead, tail=tail: f"{lead}{text}{tail}"},
+                f"{lead}{_BARE_SPAN_IMG}{tail}",
+                id=name,
+            )
+            for name, lead, tail in (
+                ("run-joining-the-span", "<x a```", ""),
+                ("tick-pairing-with-the-span", "<x ` a", ""),
+                ("run-joining-the-span-end", "<x ", "`` z"),
+                ("comment-run-joining-the-span", "<!-- a```", " -->"),
+            )
+        ],
+        pytest.param(
+            f"<p><u>{_SPAN_IMG}</u></p>",
+            {"u": lambda _element, text: f"<x a\\{text}"},
+            f"<x a\\\\{_BARE_SPAN_IMG}",
+            id="backslash-before-the-span",
+        ),
+        pytest.param(
+            f"<p><u>{_SPAN_IMG}</u></p>",
+            {"u": lambda _element, text: f"<script>\n\n```{text}"},
+            f"<script>\n\n```\\`{_BARE_SPAN_IMG}\n</script>",
+            id="raw-text-past-a-blank-line",
+        ),
+        pytest.param(
+            f"<p><u>{_SPAN_IMG}</u></p>",
+            {"u": lambda _element, text: f"<div title='\n\n```{text}"},
+            f"<div title=''>\n\n```\\`{_BARE_SPAN_IMG}",
+            id="html-block-past-a-blank-line",
+        ),
+        pytest.param(
+            f"<p><u>{_SPAN_IMG}</u></p>",
+            {"u": lambda _element, text: f"<x title='<i>\n\n```{text}"},
+            f"<x title='<i>\n\n```\\`{_BARE_SPAN_IMG}",
+            id="tag-in-a-tag-past-a-blank-line",
+        ),
+        pytest.param(
+            "<h2><u><pre>a\nb</pre></u></h2>",
+            {"u": lambda _element, text: f"<x a`{text}"},
+            "## <x a`a&#10;b",
+            id="code-block-in-a-heading",
         ),
     ],
 )
-def test_converter_raw_html_open_at_a_span_keeps_it_as_main_writes_it(
+def test_converter_raw_html_open_at_a_broken_span_writes_its_code_as_references(
     html: str, converters: dict[str, Converter], expected: str
 ) -> None:
-    # the span sits in raw HTML the converter opened and had not closed, whose text the span's HTML would end early
+    # the span sits in raw HTML the converter opened and had not closed, whose text the `>` of the span's HTML would end
+    # early, but a reader may take the `<` for text, where the converter's backtick or backslash breaks the span: its
+    # code as references alone holds no `>` and no backtick, and a run before it keeps an escaped one
     markdown = parse(html).to_markdown(Markdown(converters=converters))
     assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
+    ("lead", "expected"),
+    [
+        pytest.param("<b title='", "\\<b title='`<img src=x onerror=alert(1)>`", id="attribute-value"),
+        pytest.param("<!-- a ", "<!-- a `<img src=x onerror=alert(1)>`\n-->", id="comment"),
+    ],
+)
+def test_converter_raw_html_open_at_an_unbroken_span_keeps_it(lead: str, expected: str) -> None:
+    # no backtick or backslash of the converter's touches the span, so it reads as a span where the `<` is text
+    converters: dict[str, Converter] = {"u": lambda _element, text: f"{lead}{text}"}
+    markdown = parse(f"<p><u>{_SPAN_IMG}</u></p>").to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
+    ("html", "converters", "expected"),
+    [
+        pytest.param(
+            f"<p><u>{_SPAN_IMG}</u></p>",
+            {"u": lambda _element, text: f"<x\n\n```{text}"},
+            f"<x\n\n```<!--`-->{_CODED_SPAN_IMG}",
+            id="tag-cut-by-a-blank-line",
+        ),
+        pytest.param(
+            f"<p><u>{_SPAN_IMG}</u></p>",
+            {"u": lambda _element, text: f"a <!-- a\n \n```{text}"},
+            f"a <!-- a\n \n```<!--`-->{_CODED_SPAN_IMG}",
+            id="comment-cut-by-a-blank-line",
+        ),
+        pytest.param(
+            f"<p><u>{_SPAN_IMG}</u></p>",
+            {"u": lambda _element, text: f"a\n\t<x\n\t\n```{text}"},
+            f"a\n\t<x\n\t\n```<!--`-->{_CODED_SPAN_IMG}",
+            id="indented-tag-cut-by-a-blank-line",
+        ),
+        pytest.param(
+            f"<p><u>{_SPAN_IMG}</u></p>",
+            {"u": lambda _element, text: f"<x title='</ \\<b\n\n```{text}"},
+            f"<x title='</ \\<b\n\n```<!--`-->{_CODED_SPAN_IMG}",
+            id="text-lt-in-a-tag-cut-by-a-blank-line",
+        ),
+        *[
+            pytest.param(
+                f"<p><i>a</i></p><p><u>{_SPAN_IMG}</u></p>",
+                {"i": lambda _element, text, tail=tail: f"{text}{tail}", "u": lambda _element, text: f"```{text}"},
+                f"a{tail}\n\n```<!--`-->{_CODED_SPAN_IMG}",
+                id=name,
+            )
+            for name, tail in (
+                ("raw-text-in-a-code-span", "`<script>`"),
+                ("comment-in-a-code-span", "`<!--`"),
+                ("code-span-past-a-blank-line", "`a`\n\n`b` `<script>`"),
+                ("code-span-closed-past-a-shorter-run", "``<script>` ``"),
+                ("code-span-over-a-line-ending", "`<script>\n`"),
+            )
+        ],
+        pytest.param(
+            f"<p><u>{_SPAN_IMG}</u></p>",
+            {"u": lambda _element, text: f"`<script>` ```{text}"},
+            f"`<script>` ```{_CODED_SPAN_IMG}",
+            id="raw-text-in-a-code-span-of-the-same-result",
+        ),
+    ],
+)
+def test_converter_lt_a_reader_takes_for_text_writes_the_span(
+    html: str, converters: dict[str, Converter], expected: str
+) -> None:
+    # a blank line ends the paragraph, which leaves a `<` with its raw HTML unfinished as text, and a reader reads a `<`
+    # in a code span of the converter's as code, so neither holds the span, whose HTML goes after the run's comment
+    markdown = parse(html).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param("`<script>", id="unclosed-code-span"),
+        pytest.param("`<script>``", id="closing-run-too-long"),
+        pytest.param(f"{'`' * 17}<script>{'`' * 17}", id="run-too-long-to-pair"),
+        pytest.param("<http://a`b> <script> `", id="tick-in-an-autolink"),
+        pytest.param("`<script>\n\n`", id="closing-run-past-a-blank-line"),
+        pytest.param("<x '\n ", id="tag-open-at-the-end"),
+    ],
+)
+def test_converter_lt_left_open_in_an_earlier_result_keeps_later_spans_from_html(tail: str) -> None:
+    # the `<`, outside a code span, opens raw HTML that a browser may stay in, so the span's code goes as references
+    converters: dict[str, Converter] = {
+        "i": lambda _element, text: f"{text}{tail}",
+        "u": lambda _element, text: f"```{text}",
+    }
+    markdown = parse(f"<p><i>a</i></p><p><u>{_SPAN_IMG}</u></p>").to_markdown(Markdown(converters=converters))
+    assert markdown.endswith(f"```\\`{_BARE_SPAN_IMG}")
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 
 
@@ -9632,18 +9782,18 @@ def test_converter_comment_around_a_backtick_run_and_a_span_keeps_the_text_in_it
         pytest.param(
             "<h2><code>x</code> {}</h2>",
             {"h2": lambda _element, text: f"<?`{text}"},
-            "<?``x` \\<img src=x onerror=alert(1)>\n?>",
+            "<?`x \\<img src=x onerror=alert(1)>\n?>",
             id="processing-instruction",
         ),
         pytest.param(
             "<p><code>x</code> {}</p>",
             {"p": lambda _element, text: f"<!X `{text}"},
-            "<!X ``x` \\<img src=x onerror=alert(1)>",
+            "<!X `x \\<img src=x onerror=alert(1)>",
             id="declaration",
         ),
     ],
 )
-def test_converter_raw_html_before_a_span_keeps_the_span(
+def test_converter_raw_html_before_a_span_writes_its_code_as_references(
     html: str, converters: dict[str, Converter], expected: str
 ) -> None:
     # a browser ends a processing instruction or a declaration at the first `>`, which the span's HTML would hold, and

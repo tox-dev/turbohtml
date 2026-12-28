@@ -301,10 +301,13 @@ its line, as with three backticks right before the text, the spans are written a
 backtick goes right after the run, which keeps the fence shut. A span also stays one inside raw HTML that a converter's
 ``<`` opened and left open there, a tag, comment, processing instruction, declaration, CDATA section or the text of a
 raw text element such as ``<script>``, which the ``>`` of ``<code>`` would end: it is open until both a browser and a
-Markdown reader end it, so a comment runs to ``-->`` and a processing instruction to ``?>``. A ``<`` that a reader takes
-for text, as a ``<`` before a space, ``<http:`` or ``\<``, opens nothing, and raw HTML closed before the span, in the
-same result or an earlier one, holds no span. Only a run on the line the result ends on keeps a span, so a code block
-the writer fenced earlier in the document does not.
+Markdown reader end it, so a comment runs to ``-->`` and a processing instruction to ``?>``. A reader may still take the
+``<`` for text, so where a backtick or backslash of the converters' would break such a span, its code goes as character
+references alone, without ``<code>``, and a backtick run right before it gets an escaped backtick in place of the
+comment. A ``<`` that a reader takes for text, as a ``<`` before a space, ``<http:``, ``\<``, one in a code span of the
+converters' or one whose tag or comment a blank line cuts short, opens nothing, and raw HTML closed before the span, in
+the same result or an earlier one, holds no span. Only a run on the line the result ends on keeps a span, so a code
+block the writer fenced earlier in the document does not.
 
 A ``)`` that a later result returns would end such a destination and take the document text between the two results into
 the URL. The writer escapes the ``[`` and ``]`` of the link that opened it when both results end up inside one top-level
