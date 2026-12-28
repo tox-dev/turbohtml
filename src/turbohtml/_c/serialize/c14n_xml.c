@@ -491,7 +491,8 @@ static int c14n_xml_uri_equal(c14n_xml_uris *uris, const c14n_xml_ns *left, cons
         return c14n_xml_uri_rank(uris, left->uri) == c14n_xml_uri_rank(uris, right->uri);
     }
     TH_WORK_STEPS_ADD(left->uri_len);
-    return memcmp(left->uri, right->uri, (size_t)left->uri_len * sizeof(Py_UCS4)) == 0;
+    /* an empty attribute value may have no storage, and memcmp takes no NULL even for no bytes */
+    return left->uri_len == 0 || memcmp(left->uri, right->uri, (size_t)left->uri_len * sizeof(Py_UCS4)) == 0;
 }
 
 /* Whether an element declares `namespace`. `has_ancestor` says an output ancestor answers for the

@@ -1150,6 +1150,21 @@ def test_moved_html_c14n_rejects_rendered_relative_namespace(source: str, select
         _moved(source, selector).canonicalize(options)
 
 
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        pytest.param(Canonical(), b'<r xmlns:z="urn:z"><div><svg></svg></div></r>', id="inclusive"),
+        pytest.param(Canonical(exclusive=True), b"<r><div><svg></svg></div></r>", id="exclusive"),
+    ],
+)
+def test_moved_html_c14n_compares_empty_declarations_of_one_prefix(options: Canonical, expected: bytes) -> None:
+    # the two empty values have no storage to compare, which an undefined-behaviour sanitizer reported
+    document = parse_xml('<r xmlns:z="urn:z"/>')
+    assert document.root is not None
+    document.root.append(_one('<div xmlns:p=""><svg xmlns:p=""></svg></div>', "div"))
+    assert document.canonicalize(options) == expected
+
+
 def test_exclusive_moved_html_c14n_drops_unused_relative_namespace() -> None:
     node = _moved('<p xmlns:p="relative"><x></x></p>', "p")
     assert node.canonicalize(Canonical(exclusive=True)) == b"<p><x></x></p>"
