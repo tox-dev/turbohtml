@@ -276,9 +276,6 @@ def test_builtin_date_calendar_day(type_name: str, value: str, *, valid: bool) -
         ),
         pytest.param('<xs:totalDigits value="6"/>', "xs:decimal", "123456.0", True, id="totalDigits-zero"),
         pytest.param('<xs:fractionDigits value="2"/>', "xs:decimal", "1.500", True, id="fractionDigits-zero"),
-        pytest.param('<xs:totalDigits value="1"/>', "xs:string", "", True, id="empty-string"),
-        pytest.param('<xs:totalDigits value="2"/>', "xs:string", "abcd", True, id="totalDigits-string-letters"),
-        pytest.param('<xs:fractionDigits value="1"/>', "xs:float", "1.25", False, id="fractionDigits-float"),
         pytest.param('<xs:totalDigits value="3"/>', "xs:decimal", "1234", False, id="totalDigits-bad"),
         pytest.param('<xs:fractionDigits value="1"/>', "xs:decimal", "1.23", False, id="fractionDigits-bad"),
         pytest.param('<xs:fractionDigits value="2"/>', "xs:decimal", "1.2", True, id="fractionDigits-ok"),
@@ -2581,7 +2578,6 @@ def test_restriction_narrowing_its_base_compiles(base: str, base_facets: str, fa
     [
         pytest.param("xs:int", '<xs:maxInclusive value="5"/>', '<xs:maxInclusive value="x"/>', id="own-no-int"),
         pytest.param("xs:int", '<xs:maxInclusive value="x"/>', '<xs:maxInclusive value="4"/>', id="base-no-int"),
-        pytest.param("xs:string", '<xs:maxInclusive value="b"/>', '<xs:maxInclusive value="c"/>', id="unordered-type"),
         pytest.param("xs:double", '<xs:maxInclusive value="NaN"/>', '<xs:maxInclusive value="10"/>', id="nan"),
     ],
 )
@@ -12152,4 +12148,51 @@ def test_restriction_past_a_built_in_bound_is_refused(chain: str, facet: str) ->
 )
 def test_restriction_within_a_built_in_bound_compiles(base: str, facets: str, value: str) -> None:
     types = _restricts("d", base, facets)
+    assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', f"<r>{value}</r>").valid
+
+
+_LIST_OF_INT: Final[str] = '<xs:simpleType name="l"><xs:list itemType="xs:int"/></xs:simpleType>'
+_INT_OR_DATE: Final[str] = '<xs:simpleType name="u"><xs:union memberTypes="xs:int xs:date"/></xs:simpleType>'
+
+
+@pytest.mark.parametrize(
+    ("base", "facet", "name"),
+    [
+        pytest.param("xs:int", '<xs:length value="1"/>', "length", id="length-on-int"),
+        pytest.param("xs:string", '<xs:totalDigits value="1"/>', "totalDigits", id="digits-on-string"),
+        pytest.param("xs:string", '<xs:maxInclusive value="b"/>', "maxInclusive", id="bound-on-string"),
+        pytest.param("xs:float", '<xs:fractionDigits value="1"/>', "fractionDigits", id="digits-on-float"),
+        pytest.param("xs:date", '<xs:minLength value="1"/>', "minLength", id="length-on-date"),
+        pytest.param("xs:boolean", '<xs:enumeration value="true"/>', "enumeration", id="enumeration-on-boolean"),
+        pytest.param("xs:NMTOKENS", '<xs:maxInclusive value="1"/>', "maxInclusive", id="bound-on-built-in-list"),
+        pytest.param("l", '<xs:minExclusive value="1"/>', "minExclusive", id="bound-on-list"),
+        pytest.param("u", '<xs:length value="1"/>', "length", id="length-on-union"),
+        pytest.param("u", '<xs:whiteSpace value="collapse"/>', "whiteSpace", id="whitespace-on-union"),
+        pytest.param("m", '<xs:totalDigits value="1"/>', "totalDigits", id="through-a-restriction"),
+    ],
+)
+def test_facet_that_does_not_apply_is_refused(base: str, facet: str, name: str) -> None:
+    # Datatypes 4.1.5 cos-applicable-facets: a restriction states only facets its base's primitive, list or union has
+    types = _LIST_OF_INT + _INT_OR_DATE + _restricts("m", "xs:string", '<xs:maxLength value="9"/>')
+    types += _restricts("d", base, facet)
+    with pytest.raises(ValueError, match=f"^simple type 'd' states {name}, which does not apply to its base type$"):
+        XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    ("base", "facet", "value"),
+    [
+        pytest.param("xs:boolean", '<xs:pattern value="true"/>', "true", id="pattern-on-boolean"),
+        pytest.param("xs:integer", '<xs:totalDigits value="3"/>', "123", id="digits-on-integer"),
+        pytest.param("xs:NMTOKENS", '<xs:minLength value="1"/>', "a b", id="length-on-built-in-list"),
+        pytest.param("l", '<xs:length value="2"/>', "1 2", id="length-on-list"),
+        pytest.param("l", '<xs:whiteSpace value="collapse"/>', "1", id="whitespace-on-list"),
+        pytest.param("u", '<xs:enumeration value="1"/>', "1", id="enumeration-on-union"),
+        pytest.param("u", '<xs:pattern value="1"/>', "1", id="pattern-on-union"),
+        pytest.param("xs:anyURI", '<xs:maxLength value="9"/>', "a", id="length-on-any-uri"),
+        pytest.param("xs:anySimpleType", '<xs:length value="1"/>', "a", id="any-simple-type-unchecked"),
+    ],
+)
+def test_facet_that_applies_compiles(base: str, facet: str, value: str) -> None:
+    types = _LIST_OF_INT + _INT_OR_DATE + _restricts("d", base, facet)
     assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', f"<r>{value}</r>").valid

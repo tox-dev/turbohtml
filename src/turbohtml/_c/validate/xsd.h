@@ -8028,12 +8028,68 @@ static int xsd_widened_facet(const facetset *own, const facetset *facets, const 
     return -1;
 }
 
-/* A derivation keeps each facet its base fixes at the base's value (Datatypes 4.3.1-4.3.12, {fixed}) and narrows the
-   rest. Runs once the facets are folded, so each side reads as its whole chain does. */
+/* The FACET_FIX_ bits of the facets that apply to a derivation's base, with XSD_FACET_ENUMERATION for enumeration
+   (Datatypes 4.1.5 cos-applicable-facets, the {facets} each primitive lists in section 3.2, 4.1.2.2 for a list and
+   4.1.2.3 for a union). pattern applies to every simple type. xs:anySimpleType, which has none, is not checked. */
+enum { XSD_FACET_ENUMERATION = 1 << 10 };
+
+static unsigned xsd_applicable_facets(const xfacet_entry *entry) {
+    const unsigned lengths = FACET_FIX_LENGTH | FACET_FIX_MIN_LENGTH | FACET_FIX_MAX_LENGTH;
+    const unsigned bounds =
+        FACET_FIX_MIN_INCLUSIVE | FACET_FIX_MAX_INCLUSIVE | FACET_FIX_MIN_EXCLUSIVE | FACET_FIX_MAX_EXCLUSIVE;
+    const unsigned common = FACET_FIX_WHITE_SPACE | XSD_FACET_ENUMERATION;
+    const int variety = entry->root != NULL ? entry->root->variety : XSD_ATOMIC;
+    if (variety == XSD_UNION) {
+        return XSD_FACET_ENUMERATION;
+    }
+    int id = entry->facets.base_id;
+    if (variety == XSD_LIST || id == DT_NMTOKENS || id == DT_IDREFS || id == DT_ENTITIES) {
+        return common | lengths;
+    }
+    while (id != DT_ANY_SIMPLE_TYPE && XSD_BUILTIN_BASES[id] != DT_ANY_SIMPLE_TYPE) {
+        id = XSD_BUILTIN_BASES[id];
+    }
+    switch (id) {
+    case DT_ANY_SIMPLE_TYPE:
+        return ~0U;
+    case DT_BOOLEAN:
+        return FACET_FIX_WHITE_SPACE;
+    case DT_DECIMAL:
+        return common | bounds | FACET_FIX_TOTAL_DIGITS | FACET_FIX_FRACTION_DIGITS;
+    case DT_STRING:
+    case DT_ANY_URI:
+    case DT_QNAME:
+    case DT_NOTATION:
+    case DT_HEX_BINARY:
+    case DT_BASE64_BINARY:
+        return common | lengths;
+    default: /* float, double, duration and the date and time types */
+        return common | bounds;
+    }
+}
+
+/* A derivation states only facets that apply to its base, keeps each facet its base fixes at the base's value
+   (Datatypes 4.3.1-4.3.12, {fixed}) and narrows the rest. Runs once the facets are folded, so each side reads as its
+   whole chain does. */
 static int xsd_check_restrictions(th_schema *schema) {
     for (size_t index = 0; index < schema->facet_count; index++) {
         const xfacet_entry *entry = &schema->facet_entries[index];
         const unsigned stated = entry->own != NULL ? facet_stated(entry->own) : 0;
+        if (entry->own != NULL) {
+            const unsigned given = stated | (entry->own->enum_count > 0 ? XSD_FACET_ENUMERATION : 0);
+            const unsigned stray = given & ~xsd_applicable_facets(entry);
+            if (stray != 0) {
+                int facet = 0;
+                while (!(stray >> facet & 1)) {
+                    facet++;
+                }
+                char subject[256];
+                PyErr_Format(PyExc_ValueError, "%s states %s, which does not apply to its base type",
+                             xsd_facet_subject(schema, entry->node, subject, sizeof(subject)),
+                             stray == XSD_FACET_ENUMERATION ? "enumeration" : FACET_FIX_NAMES[facet]);
+                return -1;
+            }
+        }
         facetset builtin;
         facet_limits limits;
         const facetset *base = stated != 0 ? xsd_restricted(entry, &builtin, &limits) : NULL;
