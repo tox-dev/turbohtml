@@ -40,6 +40,9 @@ typedef struct {
     /* the parent of the node an outer serialization writes, NULL for a whole tree: a reparse reads the output on its
        own, so no ancestor of that node decides how it reads */
     const struct th_node *written_parent;
+    /* XML output of an HTML tree: the node the first elements written are children of, whose namespace they do not
+       inherit because its tag is not written */
+    const struct th_node *xml_unwritten;
     /* ancestors the raw-text check climbed without its memo, held below the output written so the climbs stay linear */
     Py_ssize_t rawtext_climbed;
     /* the last parent that climb found under HTML elements alone, so its other raw-text children skip the climb */

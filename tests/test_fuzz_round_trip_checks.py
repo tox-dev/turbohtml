@@ -2255,7 +2255,7 @@ def test_atheris_reference_rendered_text() -> None:
         "one **two**",
         "one two",
         "one two",
-        b"<html><head></head><body><p>one <b>two</b></p></body></html>",
+        b'<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>one <b>two</b></p></body></html>',
     )
 
 
@@ -2265,7 +2265,7 @@ def test_atheris_reference_annotation_text() -> None:
         "[one](/x)",
         "one",
         "<link>one</link>",
-        b'<html><head></head><body><p><a href="/x">one</a></p></body></html>',
+        b'<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p><a href="/x">one</a></p></body></html>',
     )
 
 

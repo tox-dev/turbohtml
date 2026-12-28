@@ -3376,7 +3376,7 @@ static const th_serialize_opts ser_xml_opts = {TH_FMT_WHATWG, 0,    0,    NULL, 
 /* The children of node as XML. A non-NULL spend has each child of an XML tree carry the namespace declarations it
    inherits, charged to that account; NULL leaves them out. */
 static Py_UCS4 *inner_xml(th_tree *tree, th_node *node, th_xml_ns_spend *spend, Py_ssize_t *out_len) {
-    sbuf out = {0};
+    sbuf out = {.xml_unwritten = node};
     th_serialize_opts opts = ser_xml_opts;
     th_xml_xlink_walk xlink = {NULL, NULL};
     th_xml_ns_scope scope;
@@ -3440,7 +3440,9 @@ static void serialize_layout(sbuf *out, th_tree *tree, th_node *node, const th_s
 
 Py_UCS4 *th_node_serialize(th_tree *tree, th_node *node, const th_serialize_opts *opts, const th_indent_opts *indent,
                            Py_ssize_t *out_len) {
-    sbuf out = {.context_root = opts->inner ? node : NULL, .written_parent = opts->inner ? NULL : node->parent};
+    sbuf out = {.context_root = opts->inner ? node : NULL,
+                .written_parent = opts->inner ? NULL : node->parent,
+                .xml_unwritten = opts->inner || node->type != TH_NODE_ELEMENT ? node : node->parent};
     sbuf_presize_for_markup(&out, tree, node, opts->formatter);
     if (opts->xml) {
         th_serialize_opts context = *opts;
@@ -3486,7 +3488,8 @@ Py_UCS4 *th_node_serialize_chunk(th_tree *tree, th_node *root, const th_serializ
                 .clone_copied = cursor->clone_copied,
                 .text_only_seen = cursor->text_only_seen,
                 .context_root = opts->inner ? root : NULL,
-                .written_parent = opts->inner ? NULL : root->parent};
+                .written_parent = opts->inner ? NULL : root->parent,
+                .xml_unwritten = opts->inner || root->type != TH_NODE_ELEMENT ? root : root->parent};
     th_serialize_opts context = *opts;
     th_xml_ns_scope scope;
     ser_xml_ns_scope_init(&scope, opts->inner ? root : root->parent);

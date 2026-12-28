@@ -353,9 +353,10 @@ serialize surface stays available on what you build:
     <ul><li class="item">one</li><li class="item">two</li></ul>
 
 Where lxml reaches for ``tostring(el, method="xml")`` (or ``"xhtml"``) to emit well-formed XML, pass
-:class:`~turbohtml.Html` with ``xml=True``. Empty elements self-close, foreign SVG and MathML subtrees carry their
-namespace declarations, and text and attribute values follow the XML escaping rules -- the HTML void-element and
-raw-text special casing does not apply:
+:class:`~turbohtml.Html` with ``xml=True``. Empty elements self-close, the root declares the XHTML namespace HTML
+elements are in, where an ``lxml.html`` element has none to declare, foreign SVG and MathML subtrees declare theirs, and
+text and attribute values follow the XML escaping rules -- the HTML void-element and raw-text special casing does not
+apply:
 
 .. testcode::
 
@@ -366,13 +367,14 @@ raw-text special casing does not apply:
 
 .. testoutput::
 
-    <p>a &amp; b<br/><svg xmlns="http://www.w3.org/2000/svg"><rect/></svg></p>
+    <p xmlns="http://www.w3.org/1999/xhtml">a &amp; b<br/><svg xmlns="http://www.w3.org/2000/svg"><rect/></svg></p>
 
 Where lxml signs a document with ``etree.tostring(el, method="c14n")`` or ``ElementTree.write_c14n``, pass
 :class:`~turbohtml.Canonical` to :meth:`~turbohtml.Node.canonicalize`. It emits the same Canonical XML infoset -- sorted
 attributes, minimized namespaces, empty elements as start-end pairs, normalized character references -- as UTF-8 bytes,
 and takes the same ``exclusive``, ``with_comments``, and ``inclusive_ns_prefixes`` knobs (plus a ``version`` for c14n
-1.0 vs 1.1):
+1.0 vs 1.1). The apex declares the XHTML namespace of an HTML element, which an ``lxml.html`` tree does not have, so a
+signature over the same HTML differs from lxml's by that declaration:
 
 .. testcode::
 
@@ -384,8 +386,8 @@ and takes the same ``exclusive``, ``with_comments``, and ``inclusive_ns_prefixes
 
 .. testoutput::
 
-    b'<p a="2" z="1">x &amp; y</p>'
-    b'<p a="2" z="1">x &amp; y</p>'
+    b'<p xmlns="http://www.w3.org/1999/xhtml" a="2" z="1">x &amp; y</p>'
+    b'<p xmlns="http://www.w3.org/1999/xhtml" a="2" z="1">x &amp; y</p>'
 
 **********************
  Gotchas and pitfalls

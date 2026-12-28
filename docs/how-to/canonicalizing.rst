@@ -25,7 +25,7 @@ same content canonicalize to the same bytes regardless of source attribute order
 
 .. testoutput::
 
-    b'<p a="2" z="1">x &amp; y</p>'
+    b'<p xmlns="http://www.w3.org/1999/xhtml" a="2" z="1">x &amp; y</p>'
     True
 
 ******************************
@@ -76,7 +76,7 @@ any comment or processing instruction outside it, each set off with a newline:
 
 .. testoutput::
 
-    b'<!--sig-->\n<html><head></head><body><p>body</p></body></html>'
+    b'<!--sig-->\n<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>body</p></body></html>'
 
 The bytes are UTF-8, so a non-ASCII character stays a literal multi-byte sequence rather than a numeric reference --
 only ``&``, ``<``, ``>`` and the whitespace controls take character references. Hash the result directly; there is no

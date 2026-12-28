@@ -117,7 +117,9 @@ def test_xml_builder_preserves_names_when_editing() -> None:
 
 
 def test_html_builder_still_folds_names_when_serializing_xml() -> None:
-    assert E.Invoice({"Code": "1", "code": "2"}).serialize(Html(xml=True)) == '<invoice code="1"/>'
+    assert E.Invoice({"Code": "1", "code": "2"}).serialize(Html(xml=True)) == (
+        '<invoice xmlns="http://www.w3.org/1999/xhtml" code="1"/>'
+    )
 
 
 @pytest.mark.parametrize(

@@ -167,7 +167,10 @@ def test_transform_native_mutator() -> None:
 def test_transform_copy_before_mutating() -> None:
     root: Final[Element] = parse_fragment("<b>  a  </b><!--x-->")
     result: Final[Element] = assert_type(transform_node(root, sanitize_node, collapse_whitespace_node), Element)
-    assert (root.inner_html, result.inner_xml) == ("<b>  a  </b><!--x-->", "<b> a </b>")
+    assert (root.inner_html, result.inner_xml) == (
+        "<b>  a  </b><!--x-->",
+        '<b xmlns="http://www.w3.org/1999/xhtml"> a </b>',
+    )
 
 
 def test_transform_order() -> None:

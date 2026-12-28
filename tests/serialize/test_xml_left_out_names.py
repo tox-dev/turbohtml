@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
     from turbohtml import Node
 
+_XHTML: Final[str] = "{http://www.w3.org/1999/xhtml}"
 _SVG: Final[str] = "{http://www.w3.org/2000/svg}"
 _MATHML: Final[str] = "{http://www.w3.org/1998/Math/MathML}"
 _XLINK_HREF: Final[str] = "{http://www.w3.org/1999/xlink}href"
@@ -62,47 +63,47 @@ def _left_out_in_xml(left_out: Element) -> Node:
 _HTML_CASES: Final[tuple[pytest.ParameterSet, ...]] = (
     pytest.param(
         lambda: _body("<svg><foreignObject><d<>x<b>y</b></d<></foreignObject></svg>"),
-        [("body", []), (f"{_SVG}svg", []), (f"{_SVG}foreignObject", []), ("b", [])],
+        [(f"{_XHTML}body", []), (f"{_SVG}svg", []), (f"{_SVG}foreignObject", []), (f"{_XHTML}b", [])],
         id="html-under-foreign-object",
     ),
     pytest.param(
         lambda: _body("<svg><foreignObject><d<><a\x01b><b>y</b></a\x01b></d<></foreignObject></svg>"),
-        [("body", []), (f"{_SVG}svg", []), (f"{_SVG}foreignObject", []), ("b", [])],
+        [(f"{_XHTML}body", []), (f"{_SVG}svg", []), (f"{_SVG}foreignObject", []), (f"{_XHTML}b", [])],
         id="nested-left-out-run",
     ),
     pytest.param(
         lambda: _body("<svg><foreignObject><d< xmlns='urn:x'><b>y</b></d<></foreignObject></svg>"),
-        [("body", []), (f"{_SVG}svg", []), (f"{_SVG}foreignObject", []), ("b", [])],
+        [(f"{_XHTML}body", []), (f"{_SVG}svg", []), (f"{_SVG}foreignObject", []), (f"{_XHTML}b", [])],
         id="default-declaration-on-left-out-element",
     ),
     pytest.param(
         lambda: _body("<svg><a\x01b><g>y</g></a\x01b><d<></d<><g/></svg>"),
-        [("body", []), (f"{_SVG}svg", []), (f"{_SVG}g", []), (f"{_SVG}g", [])],
+        [(f"{_XHTML}body", []), (f"{_SVG}svg", []), (f"{_SVG}g", []), (f"{_SVG}g", [])],
         id="svg-under-svg",
     ),
     pytest.param(
         lambda: _body("<math><d<><mi>y</mi></d<></math>"),
-        [("body", []), (f"{_MATHML}math", []), (f"{_MATHML}mi", [])],
+        [(f"{_XHTML}body", []), (f"{_MATHML}math", []), (f"{_MATHML}mi", [])],
         id="mathml-under-mathml",
     ),
     pytest.param(
         lambda: _body("<d<><x-y>t</x-y></d<>"),
-        [("body", []), ("x-y", [])],
+        [(f"{_XHTML}body", []), (f"{_XHTML}x-y", [])],
         id="custom-element-under-left-out-element",
     ),
     pytest.param(
         lambda: _body("<svg><d< xmlns:xlink='urn:other'><a xlink:href='u'>t</a></d<></svg>"),
-        [("body", []), (f"{_SVG}svg", []), (f"{_SVG}a", [_XLINK_HREF])],
+        [(f"{_XHTML}body", []), (f"{_SVG}svg", []), (f"{_SVG}a", [_XLINK_HREF])],
         id="xlink-under-left-out-element",
     ),
     pytest.param(
         lambda: _body(f"<svg>{'<d<>' * 10}<g/></svg>"),
-        [("body", []), (f"{_SVG}svg", []), (f"{_SVG}g", [])],
+        [(f"{_XHTML}body", []), (f"{_SVG}svg", []), (f"{_SVG}g", [])],
         id="deep-left-out-run",
     ),
     pytest.param(
         lambda: _first_in_body("<d<><svg><g/></svg><b>y</b></d<>"),
-        [(f"{_SVG}svg", []), (f"{_SVG}g", []), ("b", [])],
+        [(f"{_SVG}svg", []), (f"{_SVG}g", []), (f"{_XHTML}b", [])],
         id="left-out-root",
     ),
 )
@@ -183,30 +184,36 @@ def _names(output: str) -> list[tuple[str, list[str]]]:
     [
         pytest.param(
             "<a\x01b xmlns:p='urn:p' xmlns:e='' class='c'><p:x>t</p:x><p:y xmlns:p='urn:own'/></a\x01b>",
-            [("body", []), ("{urn:p}x", []), ("{urn:own}y", [])],
+            [(f"{_XHTML}body", []), ("{urn:p}x", []), ("{urn:own}y", [])],
             id="prefix",
         ),
         pytest.param(
             "<svg><foreignObject><d< xmlns:p='urn:p'><b xmlns='urn:own' xmlns:e=''><p:i></p:i></b></d<>"
             "</foreignObject></svg>",
-            [("body", []), (f"{_SVG}svg", []), (f"{_SVG}foreignObject", []), ("b", []), ("{urn:p}i", [])],
+            [
+                (f"{_XHTML}body", []),
+                (f"{_SVG}svg", []),
+                (f"{_SVG}foreignObject", []),
+                (f"{_XHTML}b", []),
+                ("{urn:p}i", []),
+            ],
             id="child-declarations-not-written",
         ),
         pytest.param(
             "<svg><d< xmlns:xlink='urn:other' xmlns:p='urn:p' xmlns:abcde='urn:e'><a xlink:href='u'><p:i/></a></d<>"
             "</svg>",
-            [("body", []), (f"{_SVG}svg", []), (f"{_SVG}a", [_XLINK_HREF]), ("{urn:p}i", [])],
+            [(f"{_XHTML}body", []), (f"{_SVG}svg", []), (f"{_SVG}a", [_XLINK_HREF]), ("{urn:p}i", [])],
             id="xlink-bound-by-the-child",
         ),
         pytest.param(
             "<div xmlns:p='urn:p'><a\x01b xmlns:p='urn:outer'><c\x01d xmlns:p='urn:inner'><p:x></p:x></c\x01d>"
             "<p:y></p:y></a\x01b><e\x01f xmlns:p='urn:leaf'></e\x01f><p:z></p:z></div>",
-            [("body", []), ("div", []), ("{urn:inner}x", []), ("{urn:outer}y", []), ("{urn:p}z", [])],
+            [(f"{_XHTML}body", []), (f"{_XHTML}div", []), ("{urn:inner}x", []), ("{urn:outer}y", []), ("{urn:p}z", [])],
             id="nested-run-redeclares",
         ),
         pytest.param(
             "<div xmlns:p='urn:p'><a\x01b xmlns:p='urn:p'><p:x></p:x></a\x01b></div>",
-            [("body", []), ("div", []), ("{urn:p}x", [])],
+            [(f"{_XHTML}body", []), (f"{_XHTML}div", []), ("{urn:p}x", [])],
             id="run-repeats-the-binding-in-scope",
         ),
     ],
@@ -233,7 +240,7 @@ def _xml_left_out() -> tuple[Node, Element]:
 @pytest.mark.parametrize(
     ("build", "kept"),
     [
-        pytest.param(_html_left_out, [("body", []), ("b", [])], id="html-tree"),
+        pytest.param(_html_left_out, [(f"{_XHTML}body", []), (f"{_XHTML}b", [])], id="html-tree"),
         pytest.param(_xml_left_out, [("{urn:a}r", []), ("{urn:a}s", []), ("{urn:a}b", [])], id="xml-tree"),
     ],
 )
@@ -354,7 +361,10 @@ def test_minify_xml_writes_prefixed_markup_inside_raw_text() -> None:
 
 
 def test_escaped_declaration_copies_count_toward_allowance() -> None:
+    # each child's text funds less than its escaped copies add and more than the unescaped estimate leaves out, so the
+    # allowance runs out between the estimate and the escaped count
     declarations = " ".join(f'xmlns:n{index}="{"&amp;" * 300}"' for index in range(5))
-    page = parse(f"<a\x01b {declarations}>{'<i></i>' * 32}</a\x01b>")
+    child = f"<i>{'x' * 50}</i>"
+    page = parse(f"<a\x01b {declarations}>{child * 32}</a\x01b>")
     with pytest.raises(ValueError, match="elements left out for their names exceed the allowance"):
         page.serialize(Html(xml=True))

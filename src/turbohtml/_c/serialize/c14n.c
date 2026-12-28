@@ -9,8 +9,8 @@
    turbohtml canonicalizes a complete subtree (a node and every descendant), never a
    filtered node-set, so c14n 1.1 fixes the apex's inherited xml:base and excludes
    xml:id and arbitrary xml: attributes from simple inheritance. The namespace
-   axis this walks is turbohtml's HTML infoset -- HTML elements carry no namespace,
-   SVG and MathML carry their default namespace, and an xlink: attribute binds the
+   axis this walks is turbohtml's HTML infoset -- HTML elements carry the XHTML
+   default namespace, SVG and MathML theirs, and an xlink: attribute binds the
    xlink prefix on the element that uses it -- which is exactly what the XML
    serialization emits, so the output matches lxml/libxml2 reparsing that form. */
 
@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+static const char C14N_XHTML[] = "http://www.w3.org/1999/xhtml";
 static const char C14N_SVG[] = "http://www.w3.org/2000/svg";
 static const char C14N_MATHML[] = "http://www.w3.org/1998/Math/MathML";
 static const char C14N_XLINK[] = "http://www.w3.org/1999/xlink";
@@ -94,13 +95,15 @@ static void c14n_put_attr(sbuf *out, const Py_UCS4 *text, Py_ssize_t len) {
     }
 }
 
-/* The default-namespace URI an element declares by virtue of its namespace, keyed by
-   the th_ns enum: SVG and MathML their own, an HTML element none (the empty string,
-   which undeclares an inherited default). A branchless table keeps coverage exact
-   when the compiler inlines this into the start-tag writer. */
-static const char *c14n_default_uri(uint8_t ns) {
-    static const char *const URIS[] = {"", C14N_SVG, C14N_MATHML};
-    return URIS[ns];
+/* The default namespace above the subset: none is in scope there, so the apex renders its own. */
+#define C14N_NS_NONE 3
+
+/* The default-namespace URI an element declares by virtue of its namespace, keyed by the th_ns enum: SVG and MathML
+   their own, an HTML element XHTML's in an HTML tree, whose parser puts it there, and none in an XML tree, whose
+   TH_NS_HTML enum is no namespace (the empty string undeclares an inherited default). */
+static const char *c14n_default_uri(const th_tree *tree, uint8_t ns) {
+    static const char *const URIS[] = {C14N_XHTML, C14N_SVG, C14N_MATHML};
+    return ns == TH_NS_HTML && tree->xml ? "" : URIS[ns];
 }
 
 static int c14n_name_is_xlink(const char *name, Py_ssize_t len) {
@@ -285,16 +288,27 @@ static int c14n_is_apex(const th_node *node, const th_node *apex, const c14n_lef
     return node == apex || (left_out != NULL && left_out->apex);
 }
 
-/* The default namespace of node's output parent: the empty default above the subset for an apex, else that of the
-   left-out element's tag node stands in for, else its parent's. */
-static uint8_t c14n_parent_ns(const th_node *node, int is_apex, const c14n_left_out *left_out) {
+/* The default namespace node's written parent renders, node being no apex: none for a child of an apex that is no
+   element, such as a template's contents canonicalized on their own, and the template's for a child of its contents
+   below it, as the XML serialization passes it on there. */
+static uint8_t c14n_written_parent_ns(const th_node *node, const th_node *apex) {
+    const th_node *parent = node->parent;
+    if (parent == apex) {
+        return parent->type == TH_NODE_ELEMENT ? parent->c14n_default_ns : C14N_NS_NONE;
+    }
+    return parent->type == TH_NODE_CONTENT ? parent->parent->c14n_default_ns : parent->c14n_default_ns;
+}
+
+/* The default namespace of node's output parent: none above the subset for an apex, else that of the left-out
+   element's tag node stands in for, else its written parent's. */
+static uint8_t c14n_parent_ns(const th_node *node, const th_node *apex, int is_apex, const c14n_left_out *left_out) {
     if (is_apex) {
-        return TH_NS_HTML;
+        return C14N_NS_NONE;
     }
     if (left_out != NULL) {
         return left_out->ns;
     }
-    return node->parent->type == TH_NODE_ELEMENT ? node->parent->c14n_default_ns : TH_NS_HTML;
+    return c14n_written_parent_ns(node, apex);
 }
 
 static Py_ssize_t c14n_tag_prefix_len(const th_node *node) {
@@ -327,13 +341,16 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
     sbuf_putc(out, '<');
     sbuf_put_ucs4(out, node->text, node->text_len);
 
+    if (parent_ns == C14N_NS_NONE && tree->xml) {
+        parent_ns = TH_NS_HTML; /* an XML tree's no-namespace enum is what is in scope above the subset */
+    }
     uint8_t default_ns = node->ns;
     if (default_ns != parent_ns) {
         if (opts->exclusive && !opts->default_forced && node->atom == TH_TAG_UNKNOWN && c14n_tag_prefix_len(node) > 0) {
             default_ns = parent_ns;
         } else {
             sbuf_puts(out, " xmlns=\"");
-            sbuf_puts(out, c14n_default_uri(default_ns));
+            sbuf_puts(out, c14n_default_uri(tree, default_ns));
             sbuf_putc(out, '"');
         }
     }
@@ -494,14 +511,11 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
     sbuf_putc(out, '>');
 }
 
-/* The start tag of node in a subtree without left-out elements, an apex rendering against the empty default above
-   the subset. */
+/* The start tag of node in a subtree without left-out elements, an apex rendering against no default above the
+   subset. */
 static void c14n_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_node *apex, const th_c14n_opts *opts,
                           const th_node **xlink_binding) {
-    uint8_t parent_ns = TH_NS_HTML;
-    if (node != apex && node->parent->type == TH_NODE_ELEMENT) {
-        parent_ns = node->parent->c14n_default_ns;
-    }
+    uint8_t parent_ns = node == apex ? C14N_NS_NONE : c14n_written_parent_ns(node, apex);
     c14n_open_tag_as(out, tree, node, apex, node == apex, parent_ns, opts, xlink_binding, NULL, 0);
 }
 
@@ -512,8 +526,8 @@ static C14N_NOINLINE void c14n_left_out_open_tag(sbuf *out, th_tree *tree, th_no
                                                  const c14n_left_out *left_out, const th_c14n_opts *opts,
                                                  const th_node **xlink_binding) {
     int is_apex = c14n_is_apex(node, apex, left_out);
-    c14n_open_tag_as(out, tree, node, apex, is_apex, c14n_parent_ns(node, is_apex, left_out), opts, xlink_binding, NULL,
-                     0);
+    c14n_open_tag_as(out, tree, node, apex, is_apex, c14n_parent_ns(node, apex, is_apex, left_out), opts, xlink_binding,
+                     NULL, 0);
 }
 
 static void c14n_close_tag(sbuf *out, const th_node *node) {
@@ -542,7 +556,7 @@ static void c14n_put_pi(sbuf *out, const th_node *node) {
 static int c14n_left_out_push(c14n_left_outs *left_outs, const th_node *node, const th_node *apex,
                               const c14n_left_out *left_out, Py_ssize_t run) {
     int is_apex = c14n_is_apex(node, apex, left_out);
-    uint8_t ns = c14n_parent_ns(node, is_apex, left_out);
+    uint8_t ns = c14n_parent_ns(node, apex, is_apex, left_out);
     c14n_left_out *items = ser_reserve(left_outs->items, left_outs->len, &left_outs->cap, sizeof(*items));
     if (items == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
