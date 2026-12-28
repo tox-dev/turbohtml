@@ -7645,7 +7645,7 @@ def test_compiled_facet_type_lookup(facet_schema: Callable[[str], XMLSchema], co
 
 @pytest.mark.parametrize(
     "count",
-    [pytest.param(40, id="forty"), pytest.param(42, id="past-the-old-cutoff"), pytest.param(101, id="at-the-limit")],
+    [pytest.param(40, id="forty"), pytest.param(42, id="past-the-old-cutoff"), pytest.param(1000, id="long-chain")],
 )
 @pytest.mark.parametrize(
     ("declaration", "markup"),
@@ -7971,10 +7971,10 @@ def test_types_derived_from_one_base_compile_in_linear_steps(work_steps: WorkSte
 
 
 def test_long_derivation_chain_validates_in_linear_steps(work_steps: WorkSteps) -> None:
-    # the longest chain the base-type limit allows, against a growing document
+    # every level's patterns apply to each value, so the chain stays put while the document grows
     schema = XMLSchema(
-        f"<xs:schema {_XS}>{_enumerated_chain(101)}"
-        '<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="value" type="t100" '
+        f"<xs:schema {_XS}>{_enumerated_chain(150)}"
+        '<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="value" type="t149" '
         'maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element></xs:schema>'
     )
 
@@ -8291,7 +8291,7 @@ def test_builtin_list_types(declarations: str, type_name: str, value: str, *, ex
     "count",
     [
         pytest.param(60, id="beyond-the-old-depth-cutoff"),
-        pytest.param(100, id="at-the-base-type-limit"),
+        pytest.param(150, id="long-chain"),
     ],
 )
 def test_restriction_chain_of_a_list_checks_items(facet_schema: Callable[[str], XMLSchema], count: int) -> None:
@@ -12584,7 +12584,7 @@ def test_schema_checks_skip_annotation_content(content: str, holder: str) -> Non
     assert check(schema, "<r>5</r>").valid
 
 
-@pytest.mark.parametrize("depth", [41, 60, 100])
+@pytest.mark.parametrize("depth", [41, 1000])
 def test_long_simple_type_chain_folds_to_its_built_in(depth: int) -> None:
     schema = XMLSchema(_int_chain(depth, '<xs:maxInclusive value="5"/>'))
     assert [schema.is_valid(parse_xml(f"<r>{value}</r>")) for value in ("5", "6", "abc")] == [True, False, False]
@@ -12600,10 +12600,26 @@ def _int_chain(depth: int, facet: str) -> str:
     )
 
 
-def test_simple_type_chain_past_the_limit_is_refused() -> None:
-    message = r"^simple type 'd' derives through more than 100 base types; flatten the schema or shorten the chain$"
-    with pytest.raises(ValueError, match=message):
-        XMLSchema(_int_chain(101, ""))
+def test_long_simple_type_chain_compiles_in_linear_steps(work_steps: WorkSteps) -> None:
+    # each type takes its base's fold whole, where it used to fold the chain below it again
+    def text(count: int) -> str:
+        listed = _restricts("t0", "xs:int", '<xs:enumeration value="5"/><xs:enumeration value="7"/>')
+        links = "".join(
+            _restricts(
+                f"t{index}", f"t{index - 1}", f'<xs:maxInclusive value="{10**6 - index}"/><xs:pattern value="[0-9]+"/>'
+            )
+            for index in range(1, count)
+        )
+        return f'<xs:schema {_XS}>{listed}{links}<xs:element name="r" type="t{count - 1}"/></xs:schema>'
+
+    work_steps.assert_linear(lambda count: partial(XMLSchema, text(count)), (250, 1000))
+    schema = XMLSchema(text(1000))
+    assert [schema.is_valid(parse_xml(f"<r>{value}</r>")) for value in ("5", "05", "6", "abc")] == [
+        True,
+        True,
+        False,
+        False,
+    ]
 
 
 @pytest.mark.parametrize(

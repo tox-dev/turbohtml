@@ -1297,15 +1297,10 @@ static void xsd_all_missing(valctx *ctx, xsd_frame *frame) {
 
 /* ---- simple types ---- */
 
-/* Validation follows group, attributeGroup and type refs by C recursion (xsd_collect_edecls, xsd_match_once,
-   xsd_effective_model, xsd_collect_attrs). Well above any real schema (xmlschema already fails below 200 hops) and far
-   below the smallest supported thread stack. */
-#define TH_XSD_MAX_REF_DEPTH TH_DEPTH_LIMIT(100)
-
-/* How many bases and inline types a simple type's facets are gathered through, counted from that type: the named bases
-   xsd_check_base_hops allows and inline types as deep as the schema tree nests, so every chain it lets through is
-   folded to its end. It also ends a circular chain, which xsd_number_types refuses. */
-#define XSD_MAX_BASE_DEPTH (TH_XSD_MAX_REF_DEPTH + TH_VALIDATE_MAX_DEPTH)
+/* How many named bases a simple type's facets are gathered through when its schema derives a type from itself, which
+   xsd_number_types refuses once the types are built; past it the base reads as a plain string. Every other chain is
+   folded to its end. */
+#define XSD_MAX_BASE_DEPTH 40
 
 static int xsd_builtin_id(const Py_UCS4 *local, Py_ssize_t local_len) {
     const int builtin = dt_lookup(local, local_len);
@@ -1329,20 +1324,17 @@ typedef struct xfacet_entry {
     Py_ssize_t member_count, member_cap;
     const struct xfacet_entry *root; /* the list or union the chain of restrictions ends in; NULL for an atomic type */
     unsigned char root_state;        /* 0 unsettled, 1 on the walk that settles it, 2 settled */
-    unsigned char hop_state;         /* the same for `hops` */
-    int hops;                        /* the named bases below it, its inline types' included */
+    Py_ssize_t checks;               /* what checking a value against its enumerations and patterns costs; see
+                                        xsd_check_varieties */
     facetset *own; /* the derivation's own facets; NULL for a list or union, which reads as its base */
     /* the named type the base attribute resolves to, and the inline simpleType a derivation without a base, or a
        simpleContent restriction beside its base, narrows; xsd_link_facets resolves both to entries */
     th_node *base_node, *inner_node;
     struct xfacet_entry *base, *inner;
-    int base_id;  /* what a base attribute gives when no named type is followed; -1 without a base attribute */
-    int keeps_ws; /* an extension keeps the whiteSpace rule of its named base */
-    /* the built-in type, whiteSpace rule and scalar facets the chain folds to, and the patterns of the one derivation
-       that states them, shared with it */
-    facetset facets;
-    /* the derivations that state enumerations, and the patterns stated on several, in the order they were folded */
-    facet_levels levels;
+    int base_id;         /* what a base attribute gives when no named type is followed; -1 without a base attribute */
+    int keeps_ws;        /* an extension keeps the whiteSpace rule of its named base */
+    facetset facets;     /* the built-in type, whiteSpace rule and scalar facets the chain folds to */
+    facet_levels levels; /* the derivations of the chain that state enumerations and patterns */
 } xfacet_entry;
 
 static int xsd_member_push(th_schema *schema, xfacet_entry *entry, th_node *type, int builtin) {
@@ -2364,17 +2356,42 @@ static int xsd_fold_own(arena *mem, const xfacet_entry *entry, int base_id, int 
     return base_id;
 }
 
+/* `facets` as `folded` holds them, with copies of the parts facet_inherit writes in place. */
+static int xsd_take_folded(arena *mem, facetset *facets, const facetset *folded) {
+    *facets = *folded;
+    if (folded->ranges != NULL) {
+        facets->ranges = arena_alloc(mem, RANGE_COUNT * sizeof(facet_range));
+        if (facets->ranges == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;                /* GCOVR_EXCL_LINE */
+        }
+        memcpy(facets->ranges, folded->ranges, RANGE_COUNT * sizeof(facet_range));
+    }
+    if (folded->limits != NULL) {
+        facets->limits = arena_alloc(mem, sizeof(facet_limits));
+        if (facets->limits == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;                /* GCOVR_EXCL_LINE */
+        }
+        *facets->limits = *folded->limits;
+    }
+    return 0;
+}
+
 /* Fold `root` into `facets`: each derivation's named base first, then its inline type, then its own facets. A later
    scalar facet replaces an earlier one, and every enumeration and pattern on the way applies, so only a pointer to each
-   derivation that states some is kept. A hop counts toward XSD_MAX_BASE_DEPTH from the type being linked. Inline types
-   nest as deep as the schema, so the derivations under way sit on an explicit stack. Returns the built-in type
-   reached, or -1 when out of memory. */
-static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facets, xfacet_fold *fold) {
+   derivation that states some is kept. Inline types nest as deep as the schema, so the derivations under way sit on an
+   explicit stack. With `shared`, the derivations are folded after the ones they derive from, and the first one the
+   walk meets before it has folded anything is taken whole as it was folded and set in *shared, whose enumerations and
+   patterns the caller adds: a chain is folded once, not once for each type below it. Without, a chain may loop, and
+   a hop counts toward XSD_MAX_BASE_DEPTH from the type being linked. Returns the built-in type reached, or -1 when out
+   of memory. */
+static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facets, xfacet_fold *fold,
+                           const xfacet_entry **shared) {
     xfacet_frame local[16];
     xfacet_frame *stack = local;
     Py_ssize_t depth = 1, cap = 16;
     stack[0] = (xfacet_frame){root, 0, 0, 0, 0, 0};
     int result = 0;
+    int pristine = shared != NULL;
     while (depth > 0) {
         xfacet_frame *top = &stack[depth - 1];
         const xfacet_entry *entry = top->entry;
@@ -2392,7 +2409,7 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
             }
             top->base_id = facets->base_id;
             if (entry->base_id >= 0) {
-                if (entry->base != NULL && top->depth < XSD_MAX_BASE_DEPTH) {
+                if (entry->base != NULL && (shared != NULL || top->depth < XSD_MAX_BASE_DEPTH)) {
                     next = entry->base;
                 } else {
                     top->base_id = entry->base_id;
@@ -2405,6 +2422,7 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
             if (result < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
                 break;        /* GCOVR_EXCL_LINE */
             }
+            pristine = 0;
             depth--;
             continue;
         }
@@ -2412,6 +2430,16 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
         if (next != NULL) {
             /* a list or union states no whiteSpace of its own */
             top->folded |= next->own != NULL;
+            if (pristine) {
+                if (xsd_take_folded(mem, facets, &next->facets) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
+                    result = -1;                                       /* GCOVR_EXCL_LINE */
+                    break;                                             /* GCOVR_EXCL_LINE */
+                }
+                top->base_id = result = next->facets.base_id;
+                *shared = next;
+                pristine = 0;
+                continue;
+            }
             xfacet_frame *grown = walk_reserve(stack, local, depth, &cap, sizeof(xfacet_frame));
             if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
                 result = -1;     /* GCOVR_EXCL_LINE */
@@ -2427,14 +2455,22 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
     return result;
 }
 
-static int xsd_keep_levels(arena *mem, const xfacet_levels *levels, const facetset *const **kept, Py_ssize_t *count) {
-    const facetset **copy = arena_alloc(mem, levels->count * sizeof(*copy));
-    if (copy == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        return -1;      /* GCOVR_EXCL_LINE */
+/* The levels a walk folded, ahead of `tail`, the levels of the derivation it took whole. */
+static int xsd_keep_levels(arena *mem, const xfacet_levels *levels, const facet_level *tail, Py_ssize_t tail_count,
+                           const facet_level **kept, Py_ssize_t *count) {
+    *kept = tail;
+    *count = tail_count + (Py_ssize_t)levels->count;
+    if (levels->count == 0) {
+        return 0;
     }
-    memcpy(copy, levels->items, levels->count * sizeof(*copy));
-    *kept = copy;
-    *count = (Py_ssize_t)levels->count;
+    facet_level *nodes = arena_alloc(mem, levels->count * sizeof(*nodes));
+    if (nodes == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    for (size_t index = 0; index < levels->count; index++) {
+        nodes[index] = (facet_level){levels->items[index], *kept};
+        *kept = &nodes[index];
+    }
     return 0;
 }
 
@@ -2479,79 +2515,108 @@ static int xsd_settle_roots(th_schema *schema) {
     return 0;
 }
 
-static const char *xsd_facet_subject(th_schema *schema, th_node *node, char *buffer, size_t size);
-
-/* A simple type's facets are folded through its whole chain of bases, so the chain is held to the TH_XSD_MAX_REF_DEPTH
-   hops the group, attributeGroup and complex type chains are. Each entry counts the named bases below it, through its
-   inline types too, and is counted once. A base still on the walk closes a cycle, which xsd_number_types refuses; the
-   walk counts it as ending there. */
-static int xsd_check_base_hops(th_schema *schema) {
-    xfacet_entry **stack = arena_alloc(&schema->mem, schema->facet_count * sizeof(*stack));
-    if (stack == NULL) {  /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
-        return -1;        /* GCOVR_EXCL_LINE */
+/* The derivations in an order that puts each after every one its values are checked through: its named base, its
+   inline type, and the item or member types of a list or union. A cycle among them, which the compile refuses once
+   the types are built, sets *cyclic, and the walk takes it as ending where it closes. NULL when memory runs out. */
+static xfacet_entry **xsd_entries_in_check_order(th_schema *schema, int *cyclic) {
+    const size_t count = schema->facet_count;
+    xfacet_entry **order = arena_alloc(&schema->mem, count * sizeof(*order));
+    struct {
+        xfacet_entry *entry;
+        Py_ssize_t edge;
+    } *stack = arena_alloc(&schema->mem, count * sizeof(*stack));
+    unsigned char *state = arena_alloc(&schema->mem, count);
+    if (order == NULL || stack == NULL || state == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        PyErr_NoMemory();                                  /* GCOVR_EXCL_LINE */
+        return NULL;                                       /* GCOVR_EXCL_LINE */
     }
-    for (size_t index = 0; index < schema->facet_count; index++) {
-        size_t depth = 0;
-        if (schema->facet_entries[index].hop_state == 0) {
-            stack[depth++] = &schema->facet_entries[index];
-            stack[0]->hop_state = 1;
+    memset(state, 0, count);
+    size_t placed = 0;
+    for (size_t start = 0; start < count; start++) {
+        if (state[start] != 0) {
+            continue;
         }
+        size_t depth = 0;
+        stack[depth++].entry = &schema->facet_entries[start];
+        stack[0].edge = 0;
+        state[start] = 1;
         while (depth > 0) {
-            xfacet_entry *top = stack[depth - 1];
-            xfacet_entry *next = top->base != NULL && top->base->hop_state == 0 ? top->base : top->inner;
-            if (next != NULL && next->hop_state == 0) {
-                next->hop_state = 1;
-                stack[depth++] = next;
+            xfacet_entry *top = stack[depth - 1].entry;
+            const Py_ssize_t edge = stack[depth - 1].edge++;
+            const Py_ssize_t members = top->variety != XSD_ATOMIC ? top->member_count : 0;
+            if (edge >= 2 + members) {
+                order[placed++] = top;
+                state[top - schema->facet_entries] = 2;
+                depth--;
                 continue;
             }
-            const int below = top->base != NULL && top->base->hop_state == 2 ? top->base->hops + 1 : 0;
-            const int inner = top->inner != NULL && top->inner->hop_state == 2 ? top->inner->hops : 0;
-            top->hops = below > inner ? below : inner;
-            top->hop_state = 2;
-            depth--;
-            if (top->hops > TH_XSD_MAX_REF_DEPTH) {
-                char subject[256];
-                PyErr_Format(PyExc_ValueError,
-                             "%s derives through more than %d base types; flatten the schema or shorten the chain",
-                             xsd_facet_subject(schema, top->node, subject, sizeof(subject)), TH_XSD_MAX_REF_DEPTH);
-                return -1;
+            xfacet_entry *next = edge == 0   ? top->base
+                                 : edge == 1 ? top->inner
+                                 : top->members[edge - 2].type != NULL
+                                     ? xsd_facet_entry(schema, top->members[edge - 2].type)
+                                     : NULL;
+            *cyclic |= next != NULL && state[next - schema->facet_entries] == 1;
+            if (next != NULL && state[next - schema->facet_entries] == 0) {
+                state[next - schema->facet_entries] = 1;
+                stack[depth].entry = next;
+                stack[depth++].edge = 0;
             }
         }
     }
-    return 0;
+    return order;
 }
 
-/* Runs once the entries are sorted and stay put. Each type folds its own chain because the depth cutoff counts from
-   it, but a hop costs the fixed-size scalar facets and one pointer, not a copy of the base's facets. */
+/* Runs once the entries are sorted and stay put. Each type is folded after the ones it derives from, and takes the
+   fold of the first of them whole, so a chain costs each type its own facets and one pointer however long it is. A
+   schema that derives a type from itself is folded as far as XSD_MAX_BASE_DEPTH from each type instead, to be refused
+   once its types are built. */
 static int xsd_link_facets(th_schema *schema) {
-    xfacet_fold fold = {{NULL, 0, 0}, {NULL, 0, 0}};
     for (size_t index = 0; index < schema->facet_count; index++) {
         xfacet_entry *entry = &schema->facet_entries[index];
+        if (entry->base_node != NULL) {
+            entry->base = xsd_facet_entry(schema, entry->base_node);
+        }
+        if (entry->inner_node != NULL) {
+            entry->inner = xsd_facet_entry(schema, entry->inner_node);
+        }
+    }
+    if (xsd_settle_roots(schema) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;                      /* GCOVR_EXCL_LINE */
+    }
+    int cyclic = 0;
+    xfacet_entry **order = xsd_entries_in_check_order(schema, &cyclic);
+    if (order == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    xfacet_fold fold = {{NULL, 0, 0}, {NULL, 0, 0}};
+    for (size_t index = 0; index < schema->facet_count; index++) {
+        xfacet_entry *entry = order[index];
         facetset *facets = &entry->facets;
         facetset_init(facets, DT_STRING);
         fold.enums.count = fold.patterns.count = 0;
-        if (xsd_fold_facets(&schema->mem, entry, facets, &fold) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
-            return -1;                                                 /* GCOVR_EXCL_LINE */
+        const xfacet_entry *shared = NULL;
+        const int folded = xsd_fold_facets(&schema->mem, entry, facets, &fold, cyclic ? NULL : &shared);
+        if (folded < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;    /* GCOVR_EXCL_LINE */
         }
         facet_parse_ranges(facets);
+        static const xfacet_entry none = {0};
+        const xfacet_entry *taken = shared != NULL ? shared : &none;
         /* each level keys its enumerations once xsd_check_values has checked them, so the levels are kept by pointer */
-        if (fold.enums.count > 0) {
-            const int kept =
-                xsd_keep_levels(&schema->mem, &fold.enums, &entry->levels.enums, &entry->levels.enum_count);
-            if (kept < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-                return -1;  /* GCOVR_EXCL_LINE */
-            }
+        const int kept_enums = xsd_keep_levels(&schema->mem, &fold.enums, taken->levels.enums, taken->levels.enum_count,
+                                               &entry->levels.enums, &entry->levels.enum_count);
+        const int kept_patterns =
+            xsd_keep_levels(&schema->mem, &fold.patterns, taken->levels.patterns, taken->levels.pattern_count,
+                            &entry->levels.patterns, &entry->levels.pattern_count);
+        if (kept_enums < 0 || kept_patterns < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;                             /* GCOVR_EXCL_LINE */
         }
-        if (fold.patterns.count == 1) {
-            facets->patterns = fold.patterns.items[0]->patterns;
-            facets->pattern_count = fold.patterns.items[0]->pattern_count;
-        } else if (fold.patterns.count > 1) {
-            const int kept =
-                xsd_keep_levels(&schema->mem, &fold.patterns, &entry->levels.patterns, &entry->levels.pattern_count);
-            if (kept < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-                return -1;  /* GCOVR_EXCL_LINE */
-            }
+        entry->checks = taken->checks;
+        for (size_t level = 0; level < fold.enums.count; level++) {
+            entry->checks += (fold.enums.items[level]->enum_count + 19) / 20;
+        }
+        for (size_t level = 0; level < fold.patterns.count; level++) {
+            entry->checks += fold.patterns.items[level]->pattern_count;
         }
     }
     return 0;
@@ -3277,6 +3342,11 @@ static void xsd_validate_attrs(valctx *ctx, th_node *instance, th_node *scope, e
 }
 
 /* ---- type derivation and substitution groups ---- */
+
+/* Validation follows these refs by C recursion (xsd_collect_edecls, xsd_match_once, xsd_effective_model,
+   xsd_collect_attrs). Well above any real schema (xmlschema already fails below 200 hops) and far below the smallest
+   supported thread stack. */
+#define TH_XSD_MAX_REF_DEPTH TH_DEPTH_LIMIT(100)
 
 /* The derivation methods block and final attributes name, as bits. */
 enum {
@@ -7391,22 +7461,6 @@ static int xsd_compile(th_schema *schema) {
     if (schema->facet_count > 1) {
         qsort(schema->facet_entries, schema->facet_count, sizeof(xfacet_entry), xsd_facet_order);
     }
-    for (size_t index = 0; index < schema->facet_count; index++) {
-        xfacet_entry *entry = &schema->facet_entries[index];
-        if (entry->base_node != NULL) {
-            entry->base = xsd_facet_entry(schema, entry->base_node);
-        }
-        if (entry->inner_node != NULL) {
-            entry->inner = xsd_facet_entry(schema, entry->inner_node);
-        }
-    }
-    if (xsd_check_base_hops(schema) < 0) {
-        return 0;
-    }
-    if (xsd_settle_roots(schema) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        PyErr_NoMemory();               /* GCOVR_EXCL_LINE */
-        return 0;                       /* GCOVR_EXCL_LINE */
-    }
     if (xsd_link_facets(schema) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         PyErr_NoMemory();              /* GCOVR_EXCL_LINE */
         return 0;                      /* GCOVR_EXCL_LINE */
@@ -7971,13 +8025,7 @@ static int xsd_measure_root(th_schema *schema, const xfacet_entry *start, xsd_re
         }
         Py_ssize_t checks = 0;
         if (type != NULL) {
-            checks = type->facets.pattern_count;
-            for (Py_ssize_t i = 0; i < type->levels.enum_count; i++) {
-                checks += (type->levels.enums[i]->enum_count + 19) / 20;
-            }
-            for (Py_ssize_t i = 0; i < type->levels.pattern_count; i++) {
-                checks += type->levels.patterns[i]->pattern_count;
-            }
+            checks = type->checks;
         }
         if (child != NULL) {
             checks += reached->trials + (child->member_count == 1);
@@ -8346,56 +8394,6 @@ static th_node *xsd_stray_enumeration(xsd_value_check *check, th_schema *schema,
     return NULL;
 }
 
-/* The derivations in an order that puts each after every one its values are checked through: its named base, its
-   inline type, and the item or member types of a list or union. A compile has refused a cycle among them; the walk
-   would take one as ending where it closes. NULL when memory runs out. */
-static xfacet_entry **xsd_entries_in_check_order(th_schema *schema) {
-    const size_t count = schema->facet_count;
-    xfacet_entry **order = arena_alloc(&schema->mem, count * sizeof(*order));
-    struct {
-        xfacet_entry *entry;
-        Py_ssize_t edge;
-    } *stack = arena_alloc(&schema->mem, count * sizeof(*stack));
-    unsigned char *state = arena_alloc(&schema->mem, count);
-    if (order == NULL || stack == NULL || state == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        PyErr_NoMemory();                                  /* GCOVR_EXCL_LINE */
-        return NULL;                                       /* GCOVR_EXCL_LINE */
-    }
-    memset(state, 0, count);
-    size_t placed = 0;
-    for (size_t start = 0; start < count; start++) {
-        if (state[start] != 0) {
-            continue;
-        }
-        size_t depth = 0;
-        stack[depth++].entry = &schema->facet_entries[start];
-        stack[0].edge = 0;
-        state[start] = 1;
-        while (depth > 0) {
-            xfacet_entry *top = stack[depth - 1].entry;
-            const Py_ssize_t edge = stack[depth - 1].edge++;
-            const Py_ssize_t members = top->variety != XSD_ATOMIC ? top->member_count : 0;
-            if (edge >= 2 + members) {
-                order[placed++] = top;
-                state[top - schema->facet_entries] = 2;
-                depth--;
-                continue;
-            }
-            xfacet_entry *next = edge == 0   ? top->base
-                                 : edge == 1 ? top->inner
-                                 : top->members[edge - 2].type != NULL
-                                     ? xsd_facet_entry(schema, top->members[edge - 2].type)
-                                     : NULL;
-            if (next != NULL && state[next - schema->facet_entries] == 0) {
-                state[next - schema->facet_entries] = 1;
-                stack[depth].entry = next;
-                stack[depth++].edge = 0;
-            }
-        }
-    }
-    return order;
-}
-
 /* The bound a derivation states that is no value of the built-in type it derives from (Datatypes 4.3.7.2-4.3.10.2), as
    an index of FACET_FIX_NAMES, or -1. The base's own facets do not count: a restriction may restate the base's
    maxExclusive, which is no value of the base. */
@@ -8483,7 +8481,8 @@ static int xsd_check_restrictions(th_schema *schema) {
 /* The enumeration values of every derivation against its base (Datatypes 4.3.5.4), each derivation once those it is
    checked through have keyed theirs. */
 static int xsd_check_enumerations(th_schema *schema, xsd_value_check *check) {
-    xfacet_entry **order = xsd_entries_in_check_order(schema);
+    int cyclic = 0;
+    xfacet_entry **order = xsd_entries_in_check_order(schema, &cyclic);
     if (order == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;       /* GCOVR_EXCL_LINE */
     }

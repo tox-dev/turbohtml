@@ -120,25 +120,24 @@ or declared component -- and the message names the unresolved QName. The QName r
 scope, an unprefixed one in the default namespace if one is declared. Built-in types are in the XML Schema namespace and
 declared components in the target namespace. The compiler reads no other schema document, ``xs:import`` included, so a
 name in any other namespace, or with an undeclared prefix, does not resolve. The same error covers a reference cycle
-among ``xs:group`` refs, ``xs:attributeGroup`` refs, complex-type derivations, or simple-type restrictions, and any such
-chain longer than 100 hops: a simple type's facets are read through all of its bases, counting those of its inline
-types. It also covers ``xs:group`` refs that, with each referenced group put in place of its ref, nest the schema 400
-levels or deeper, and a complex type whose ``xs:group``, ``xs:attributeGroup``, and base-type references expand to more
-than 20,000 particles and attribute declarations. The same error covers a ``substitutionGroup`` whose QName names no
-global element of the target namespace, sits on a local declaration, closes a cycle or chains more than 100 heads, a
-member whose type does not derive from its head's type within the head's ``final``, and a type derived from a base, or
-used in an ``xs:list`` or ``xs:union``, by a method the base's ``final`` (else the schema's ``finalDefault``) names, a
-simple type's ``extension`` included. A schema that declares an ``xs:unique``, ``xs:key``, or ``xs:keyref`` identity
-constraint raises it too, because the validator does not enforce the constraint and would accept documents that break
-it. An ``xs:group`` particle without a ``ref`` compiles and matches no content. A value of an ``xs:list`` type is
-checked item by item against the item type, and the length facets of a restricted list count its items. A value of an
-``xs:union`` type is checked against each member type until one accepts it. The compiler also raises :class:`ValueError`
-for an ``xs:complexContent`` or ``xs:simpleContent`` without an ``xs:extension`` or ``xs:restriction``, an ``xs:list``
-without exactly one item type, an ``xs:union`` without a member type, a list or union that leads back to itself through
-its item or member types, one that nests such types more than 100 deep, and one that lets a value try more than 1,000
-member checks. Each atomic member costs at least one check. Each pattern costs one check. Each restriction costs one
-check per 20 enumeration values, rounded up. Inherited restrictions count too. A nested list or single-member union adds
-one check.
+among ``xs:group`` refs, ``xs:attributeGroup`` refs, complex-type derivations, or simple-type restrictions, and any
+chain of the first three longer than 100 hops. It also covers ``xs:group`` refs that, with each referenced group put in
+place of its ref, nest the schema 400 levels or deeper, and a complex type whose ``xs:group``, ``xs:attributeGroup``,
+and base-type references expand to more than 20,000 particles and attribute declarations. The same error covers a
+``substitutionGroup`` whose QName names no global element of the target namespace, sits on a local declaration, closes a
+cycle or chains more than 100 heads, a member whose type does not derive from its head's type within the head's
+``final``, and a type derived from a base, or used in an ``xs:list`` or ``xs:union``, by a method the base's ``final``
+(else the schema's ``finalDefault``) names, a simple type's ``extension`` included. A schema that declares an
+``xs:unique``, ``xs:key``, or ``xs:keyref`` identity constraint raises it too, because the validator does not enforce
+the constraint and would accept documents that break it. An ``xs:group`` particle without a ``ref`` compiles and matches
+no content. A value of an ``xs:list`` type is checked item by item against the item type, and the length facets of a
+restricted list count its items. A value of an ``xs:union`` type is checked against each member type until one accepts
+it. The compiler also raises :class:`ValueError` for an ``xs:complexContent`` or ``xs:simpleContent`` without an
+``xs:extension`` or ``xs:restriction``, an ``xs:list`` without exactly one item type, an ``xs:union`` without a member
+type, a list or union that leads back to itself through its item or member types, one that nests such types more than
+100 deep, and one that lets a value try more than 1,000 member checks. Each atomic member costs at least one check. Each
+pattern costs one check. Each restriction costs one check per 20 enumeration values, rounded up. Inherited restrictions
+count too. A nested list or single-member union adds one check.
 
 Compiling an XSD schema raises :class:`ValueError` for a content model that breaks Unique Particle Attribution (XSD 1.0
 section 3.8.6, cos-nonambig): after any run of children, the particle that takes the next one must follow from its

@@ -1888,11 +1888,15 @@ static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssiz
     return 0;
 }
 
-/* The derivations of an XSD type's chain whose enumerations or patterns apply, for a kind stated on more than one of
-   them; a kind stated on one derivation is read through that facetset's own array. */
+/* One derivation of an XSD type's chain whose enumerations or patterns apply. A type's list ends in the list of the
+   base it took whole, which the types derived from that base share. */
+typedef struct facet_level {
+    const facetset *set;
+    const struct facet_level *next;
+} facet_level;
+
 typedef struct {
-    const facetset *const *enums;
-    const facetset *const *patterns;
+    const facet_level *enums, *patterns;
     Py_ssize_t enum_count, pattern_count;
 } facet_levels;
 
@@ -1950,9 +1954,10 @@ static int facet_enumerates(const facetset *set, const Py_UCS4 *value, Py_ssize_
     return 0;
 }
 
-/* Apply every facet to the whitespace-normalized value, reporting each violation on `node`: the facets of `facets`,
-   then the enumerations and patterns of `levels`. `units` is what the length facets measure: the characters of an
-   atomic value, the items of a list. `key` is the value's key, or NULL when it has none. Returns 1 when all pass. */
+/* Apply every facet to the whitespace-normalized value, reporting each violation on `node`: the scalar facets of
+   `facets`, then the enumerations and patterns of `levels`. `units` is what the length facets measure: the characters
+   of an atomic value, the items of a list. `key` is the value's key, or NULL when it has none. Returns 1 when all pass.
+ */
 static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const facet_levels *levels,
                        const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units, const strspan *key) {
     int ok = 1;
@@ -2022,23 +2027,18 @@ static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const
     if (levels->enum_count > 0) {
         /* each derivation's enumeration is its value space (Datatypes 4.3.5), so a value is one of every level's */
         int matched = 1;
-        for (Py_ssize_t level = 0; level < levels->enum_count && matched; level++) {
+        for (const facet_level *level = levels->enums; level != NULL && matched; level = level->next) {
             TH_WORK_STEP();
-            matched = facet_enumerates(levels->enums[level], value, len, key);
+            matched = facet_enumerates(level->set, value, len, key);
         }
         if (!matched) {
             report(ctx, node, "facet", "value is not one of the enumerated values");
             ok = 0;
         }
     }
-    if (facets->pattern_count > 0 &&
-        !pattern_step_matches(ctx->schema, facets->patterns, facets->pattern_count, value, len)) {
-        report(ctx, node, "facet", "value does not match the required pattern");
-        ok = 0;
-    }
-    for (Py_ssize_t level = 0; level < levels->pattern_count; level++) {
+    for (const facet_level *level = levels->patterns; level != NULL; level = level->next) {
         TH_WORK_STEP();
-        const facetset *set = levels->patterns[level];
+        const facetset *set = level->set;
         if (!pattern_step_matches(ctx->schema, set->patterns, set->pattern_count, value, len)) {
             report(ctx, node, "facet", "value does not match the required pattern");
             ok = 0;
