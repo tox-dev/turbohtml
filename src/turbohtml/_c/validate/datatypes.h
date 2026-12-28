@@ -1782,15 +1782,15 @@ static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const
         ok = 0;
     }
     if (facets->enum_count > 0 || levels->enum_count > 0) {
-        int matched = 0;
+        /* each derivation's enumeration is its value space (Datatypes 4.3.5), so a value is one of every level's */
+        int matched = facets->enum_count == 0;
         for (Py_ssize_t index = 0; index < facets->enum_count && !matched; index++) {
-            if (u_eq_u(value, len, facets->enums[index].ptr, facets->enums[index].len)) {
-                matched = 1;
-            }
+            matched = u_eq_u(value, len, facets->enums[index].ptr, facets->enums[index].len);
         }
-        for (Py_ssize_t level = 0; level < levels->enum_count && !matched; level++) {
+        for (Py_ssize_t level = 0; level < levels->enum_count && matched; level++) {
             TH_WORK_STEP();
             const facetset *set = levels->enums[level];
+            matched = 0;
             for (Py_ssize_t index = 0; index < set->enum_count && !matched; index++) {
                 matched = u_eq_u(value, len, set->enums[index].ptr, set->enums[index].len);
             }

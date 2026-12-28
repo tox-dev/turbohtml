@@ -7694,9 +7694,9 @@ def test_compiled_facet_enumeration_reuse(
     run: Callable[[Callable[[Document], ValidationResult], list[Document]], list[ValidationResult]],
 ) -> None:
     schema: Final[XMLSchema] = facet_schema(
-        '<xs:simpleType name="base"><xs:restriction base="xs:token">'
-        '<xs:enumeration value="abc"/></xs:restriction></xs:simpleType>'
-        '<xs:simpleType name="derived"><xs:restriction base="base">'
+        '<xs:simpleType name="base"><xs:restriction base="xs:token"><xs:enumeration value="abc"/>'
+        '<xs:enumeration value="def"/><xs:enumeration value="ghi"/></xs:restriction></xs:simpleType>'
+        '<xs:simpleType name="derived"><xs:restriction base="base"><xs:enumeration value="abc"/>'
         '<xs:enumeration value="def"/><xs:minLength value="3"/></xs:restriction></xs:simpleType>'
         '<xs:element name="value" type="derived"/>'
     )
@@ -7915,7 +7915,7 @@ def test_compiled_facets_of_every_chain_level_apply(facet_schema: Callable[[str]
     schema: Final[XMLSchema] = facet_schema(f'{_enumerated_chain(24)}<xs:element name="value" type="t23"/>')
     assert [
         [error.message for error in schema.validate(parse_xml(f"<value>{value}</value>")).errors]
-        for value in ("v0", "v23", "v24", "w0")
+        for value in ("v0", "v1", "v2", "w0")
     ] == [
         [],
         [],
@@ -7925,10 +7925,11 @@ def test_compiled_facets_of_every_chain_level_apply(facet_schema: Callable[[str]
 
 
 def _enumerated_chain(count: int) -> str:
-    # type t{n} restricts t{n - 1}, each adding one enumeration and one pattern
+    # type t{n} restricts t{n - 1}, each restating the enumeration v0, v1 and adding one pattern
     return "".join(
         f'<xs:simpleType name="t{index}"><xs:restriction base="{f"t{index - 1}" if index else "xs:token"}">'
-        f'<xs:enumeration value="v{index}"/><xs:pattern value="v[0-9]+"/></xs:restriction></xs:simpleType>'
+        '<xs:enumeration value="v0"/><xs:enumeration value="v1"/><xs:pattern value="v[0-9]+"/></xs:restriction>'
+        "</xs:simpleType>"
         for index in range(count)
     )
 
@@ -7977,7 +7978,7 @@ def test_long_derivation_chain_validates_in_linear_steps(work_steps: WorkSteps) 
             f'<xs:element name="r"><xs:complexType><xs:sequence><xs:element name="value" type="t{count - 1}" '
             'maxOccurs="unbounded"/></xs:sequence></xs:complexType></xs:element></xs:schema>'
         )
-        values = "".join(f"<value>v{count - 1 - index % 2}</value>" for index in range(count))
+        values = "".join(f"<value>v{index % 2}</value>" for index in range(count))
         return partial(schema.validate, parse_xml(f"<r>{values}</r>"))
 
     work_steps.assert_linear(build, (150, 600))
@@ -12256,3 +12257,13 @@ def test_facet_that_applies_compiles(base: str, facet: str, value: str) -> None:
 def test_hour_24_ends_the_day(base: str, facets: str, value: str, *, valid: bool) -> None:
     # Datatypes 1.0 3.2.7.1: 24:00:00 is allowed and is 00:00:00 of the next day
     assert check(restricted(facets, base), f"<v>{value}</v>").valid is valid
+
+
+@pytest.mark.parametrize(("value", "valid"), [("a", True), ("b", False), ("c", False)])
+def test_value_is_one_of_every_enumeration_level(value: str, *, valid: bool) -> None:
+    # Datatypes 4.3.5: a derivation's enumeration is its value space, so d's {a} leaves out the b its base allows
+    types = _restricts("b", "xs:string", '<xs:enumeration value="a"/><xs:enumeration value="b"/>')
+    types += _restricts("d", "b", '<xs:enumeration value="a"/>')
+    assert (
+        check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', f"<r>{value}</r>").valid is valid
+    )
