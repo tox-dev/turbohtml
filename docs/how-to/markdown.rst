@@ -304,10 +304,16 @@ raw text element such as ``<script>``, which the ``>`` of ``<code>`` would end: 
 Markdown reader end it, so a comment runs to ``-->`` and a processing instruction to ``?>``. A reader may still take the
 ``<`` for text, so where a backtick or backslash of the converters' would break such a span, its code goes as character
 references alone, without ``<code>``, and a backtick run right before it gets an escaped backtick in place of the
-comment. A ``<`` that a reader takes for text, as a ``<`` before a space, ``<http:``, ``\<``, one in a code span of the
-converters' or one whose tag or comment a blank line cuts short, opens nothing, and raw HTML closed before the span, in
-the same result or an earlier one, holds no span. Only a run on the line the result ends on keeps a span, so a code
-block the writer fenced earlier in the document does not.
+comment. In a tag, where a browser decodes the references in an attribute value and reads letters as a tag or attribute
+name, the tag ends first, with the quote of a quoted value and a ``>``, and the end tag of a raw text element after it:
+a converter returning ``"<img src=x onerror=" + text + "`>"`` for the code ``alert(1)`` writes ``<img src=x
+onerror=>alert&#40;1&#41;`>``. Once a result leaves raw HTML open, the spans of every later result that the converters'
+text breaks go as references too. A ``<`` that a reader takes for text, as a ``<`` before a space, ``<http:``, ``\<`` or
+one in a code span of the converters', opens nothing. Nor does one whose tag or comment a blank line cuts short, unless
+it may start an HTML block, opens the text of a raw text element such as ``<script>`` or holds another ``<`` that may
+open raw HTML, since a browser reads on past the blank line in those. Raw HTML closed before the span, in the same
+result or an earlier one, holds no span. Only a run on the line the result ends on keeps a span, so a code block the
+writer fenced earlier in the document does not.
 
 A ``)`` that a later result returns would end such a destination and take the document text between the two results into
 the URL. The writer escapes the ``[`` and ``]`` of the link that opened it when both results end up inside one top-level

@@ -1,2 +1,2 @@
-Markdown output no longer leaves an escaped ``<img>`` live in a code span a converter's backticks break inside raw HTML
-it left open; such code is written as character references.
+Markdown output no longer leaves document code live where converter backticks or backslashes break a code span inside
+raw HTML a converter left open; it becomes character references, placed after any enclosing tag.

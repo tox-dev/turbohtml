@@ -9234,6 +9234,87 @@ static Py_ssize_t md_tick_skip(md_ticks *ticks, const Py_UCS4 *data, Py_ssize_t 
     }
 }
 
+/* The reading md_html_reach keeps from one stretch of the text to the next (md_reach_read). */
+typedef struct {
+    md_tok tok;
+    const char *awaits;
+    Py_ssize_t least;
+    Py_ssize_t open;
+    int inner;  /* a `<` that may open raw HTML was read since open */
+    int linked; /* a `<` read as text that a `>` may still end as an autolink */
+    Py_ssize_t index;
+} md_reach;
+
+/* Whether reach stands in raw HTML: a browser's tokenizer or a reader has yet to end it. */
+static inline int md_reach_open(const md_reach *reach) {
+    return reach->tok.state != MD_TOK_DATA || reach->awaits != NULL;
+}
+
+/* Read on in data, as md_html_reach does, over the stretch from at to past whose origin is id. */
+static void md_reach_read(md_reach *reach, const Py_UCS4 *data, Py_ssize_t len, Py_ssize_t at, Py_ssize_t id,
+                          Py_ssize_t past) {
+    md_tok tok = reach->tok;
+    const char *awaits = reach->awaits;
+    Py_ssize_t least = reach->least;
+    Py_ssize_t open = reach->open;
+    int inner = reach->inner;
+    int linked = reach->linked;
+    Py_ssize_t index = reach->index;
+    int converter = id > MD_ORIGIN_WRITER || id == MD_ORIGIN_EITHER;
+    md_ticks ticks = {.end = 0};
+    index = index > at ? index : at;
+    while (index < past && (converter || tok.state != MD_TOK_DATA || awaits != NULL)) {
+        TH_WORK_STEP();
+        int markdown = converter && tok.state == MD_TOK_DATA && awaits == NULL;
+        Py_UCS4 character = data[index];
+        /* the tokenizer reads text outside raw HTML up to a `<` as text */
+        if (markdown && character != '<' && character != '\\' && (character != '`' || linked)) {
+            linked &= character != '>' && !is_space(character);
+            index++;
+            continue;
+        }
+        if (markdown && character == '`') {
+            index = md_tick_skip(&ticks, data, index, past, len);
+            continue;
+        }
+        if (markdown && character == '\\' && index + 1 < len && md_is_ascii_punct(data[index + 1])) {
+            index += 2;
+            continue;
+        }
+        if (markdown && character == '<' && !md_html_named(data, index, len)) {
+            linked = 1;
+            index++;
+            continue;
+        }
+        if (markdown && character == '<') {
+            awaits = md_html_awaits(data, index, len, &least);
+            open = index;
+            inner = 0;
+        }
+        if (!markdown && character == '\n' && tok.state != MD_TOK_TEXT && !inner && md_blank_after(data, index, len) &&
+            !md_html_block_may(data, open)) {
+            tok = (md_tok){.state = MD_TOK_DATA, .text = -1};
+            awaits = NULL;
+            continue;
+        }
+        inner |= !markdown && character == '<' && data[index - 1] != '\\' && md_html_named(data, index, len);
+        /* in a tag or the text of a raw text element, which no reader ends early, the tokenizer reads on up to the
+           `>` that may end it, a `<` or backslash that may open more once it does or a line ending */
+        Py_ssize_t stop = index + 1;
+        while (awaits == NULL && tok.state != MD_TOK_DATA && stop < past && data[stop - 1] != '>' &&
+               data[stop] != '<' && data[stop] != '\\' && data[stop] != '\n') {
+            TH_WORK_STEP();
+            stop++;
+        }
+        index = md_tok_run(&tok, data, index, stop, len);
+        Py_ssize_t size = awaits == NULL ? 0 : (Py_ssize_t)strlen(awaits);
+        if (awaits != NULL && index - open >= least && md_ucs4_ieq(&data[index - size], size, awaits)) {
+            awaits = NULL;
+        }
+    }
+    *reach = (md_reach){tok, awaits, least, open, inner, linked, index};
+}
+
 /* Where raw HTML that a `<` of the converters opened stands in data, which marks tell (md_result_origins), or all of
    which is the converters' without marks: MD_HTML_SPAN_IN where a code span of the writer's starts in it, and
    MD_HTML_LEFT_OPEN where it is open at the end. It is open from the `<` until both a browser's tokenizer
@@ -9245,74 +9326,70 @@ static Py_ssize_t md_tick_skip(md_ticks *ticks, const Py_UCS4 *data, Py_ssize_t 
    stay open, since a browser may read on in them. A backtick after a `<` that takes no `>` up to it may sit in an
    autolink and opens no span. */
 static int md_html_reach(const Py_UCS4 *data, Py_ssize_t len, const md_origin *marks, Py_ssize_t mark_count) {
-    md_tok tok = {.state = MD_TOK_DATA, .text = -1};
-    const char *awaits = NULL;
-    Py_ssize_t least = 0;
-    Py_ssize_t open = 0;
-    int inner = 0;  /* a `<` that may open raw HTML was read since open */
-    int linked = 0; /* a `<` read as text that a `>` may still end as an autolink */
-    Py_ssize_t index = 0;
+    md_reach reach = {.tok = {.state = MD_TOK_DATA, .text = -1}};
     for (Py_ssize_t mark = -1; mark < mark_count; mark++) {
-        Py_ssize_t at = mark < 0 ? 0 : marks[mark].at;
         Py_ssize_t id = mark < 0 ? MD_ORIGIN_EITHER : marks[mark].id;
-        Py_ssize_t past = mark + 1 < mark_count ? marks[mark + 1].at : len;
-        if (id <= MD_ORIGIN_SPAN && (tok.state != MD_TOK_DATA || awaits != NULL)) {
+        if (id <= MD_ORIGIN_SPAN && md_reach_open(&reach)) {
             return MD_HTML_SPAN_IN;
         }
-        int converter = id > MD_ORIGIN_WRITER || id == MD_ORIGIN_EITHER;
-        md_ticks ticks = {.end = 0};
-        index = index > at ? index : at;
-        while (index < past && (converter || tok.state != MD_TOK_DATA || awaits != NULL)) {
-            TH_WORK_STEP();
-            int markdown = converter && tok.state == MD_TOK_DATA && awaits == NULL;
-            Py_UCS4 character = data[index];
-            /* the tokenizer reads text outside raw HTML up to a `<` as text */
-            if (markdown && character != '<' && character != '\\' && (character != '`' || linked)) {
-                linked &= character != '>' && !is_space(character);
-                index++;
-                continue;
-            }
-            if (markdown && character == '`') {
-                index = md_tick_skip(&ticks, data, index, past, len);
-                continue;
-            }
-            if (markdown && character == '\\' && index + 1 < len && md_is_ascii_punct(data[index + 1])) {
-                index += 2;
-                continue;
-            }
-            if (markdown && character == '<' && !md_html_named(data, index, len)) {
-                linked = 1;
-                index++;
-                continue;
-            }
-            if (markdown && character == '<') {
-                awaits = md_html_awaits(data, index, len, &least);
-                open = index;
-                inner = 0;
-            }
-            if (!markdown && character == '\n' && tok.state != MD_TOK_TEXT && !inner &&
-                md_blank_after(data, index, len) && !md_html_block_may(data, open)) {
-                tok = (md_tok){.state = MD_TOK_DATA, .text = -1};
-                awaits = NULL;
-                continue;
-            }
-            inner |= !markdown && character == '<' && data[index - 1] != '\\' && md_html_named(data, index, len);
-            /* in a tag or the text of a raw text element, which no reader ends early, the tokenizer reads on up to the
-               `>` that may end it, a `<` or backslash that may open more once it does or a line ending */
-            Py_ssize_t stop = index + 1;
-            while (awaits == NULL && tok.state != MD_TOK_DATA && stop < past && data[stop - 1] != '>' &&
-                   data[stop] != '<' && data[stop] != '\\' && data[stop] != '\n') {
-                TH_WORK_STEP();
-                stop++;
-            }
-            index = md_tok_run(&tok, data, index, stop, len);
-            Py_ssize_t size = awaits == NULL ? 0 : (Py_ssize_t)strlen(awaits);
-            if (awaits != NULL && index - open >= least && md_ucs4_ieq(&data[index - size], size, awaits)) {
-                awaits = NULL;
-            }
+        md_reach_read(&reach, data, len, mark < 0 ? 0 : marks[mark].at, id,
+                      mark + 1 < mark_count ? marks[mark + 1].at : len);
+    }
+    return md_reach_open(&reach) ? MD_HTML_LEFT_OPEN : 0;
+}
+
+/* Feed tok the text from at to past, of data whose length is len, on from where *fed left off, which a `<!--` or an end
+   tag read whole may put past at. */
+static void md_tok_feed(md_tok *tok, Py_ssize_t *fed, const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t past,
+                        Py_ssize_t len) {
+    *fed = md_tok_run(tok, data, *fed > at ? *fed : at, past, len);
+}
+
+/* End, into out, the tag that a browser stands in at data[at] in either reading, where a span goes as its code's
+   character references alone: reach, as a reader passes the text on, and raw, as a browser reads it whole, which an
+   HTML block does, a backslash escaping nothing there. A browser decodes the references in an attribute value, a URL
+   or a handler among them, and reads letters as a tag or attribute name, so the tag ends before them with the quote of
+   a quoted value and a `>`, the end tag of a raw text element after it, which would read them as script. A reader
+   reads such a tag as text or ends it there too. The reading in no tag reads what ends the other's. */
+static void md_reach_shut(md_reach *reach, md_tok *raw, const Py_UCS4 *data, Py_ssize_t at, sbuf *out) {
+    md_tok *toks[2] = {&reach->tok, raw};
+    int tagged[2];
+    for (int index = 0; index < 2; index++) {
+        int state = toks[index]->state;
+        tagged[index] = state >= MD_TOK_LT && state <= MD_TOK_SLASH && (index == 1 || reach->awaits == NULL);
+        if (tagged[index] && state == MD_TOK_NAME) {
+            md_tok_run(toks[index], data, at, at + 1, at); /* the name ends where the span starts */
         }
     }
-    return tok.state != MD_TOK_DATA || awaits != NULL ? MD_HTML_LEFT_OPEN : 0;
+    if (!tagged[0] && !tagged[1]) {
+        return;
+    }
+    Py_ssize_t from = out->len;
+    Py_UCS4 quote = 0;
+    int text = -1;
+    for (int index = 0; index < 2; index++) {
+        if (tagged[index] && toks[index]->state == MD_TOK_QUOTED && toks[index]->quote != quote) {
+            quote = toks[index]->quote;
+            sbuf_putc(out, quote);
+        }
+    }
+    sbuf_putc(out, '>');
+    for (int index = 0; index < 2; index++) {
+        /* past `<` or `</` it is an earlier tag's */
+        if (tagged[index] && toks[index]->state >= MD_TOK_NAME && toks[index]->text >= 0 && toks[index]->text != text) {
+            text = toks[index]->text;
+            md_puts8(out, "</");
+            md_puts8(out, MD_HTML_TEXT_NAMES[text]);
+            sbuf_putc(out, '>');
+        }
+    }
+    for (int index = 0; index < 2; index++) {
+        if (tagged[index]) {
+            *toks[index] = (md_tok){.state = MD_TOK_DATA, .text = -1};
+        } else {
+            md_tok_run(toks[index], out->data, from, out->len, out->len);
+        }
+    }
 }
 
 /* Ends each result md_hold_written keeps, which no code point of the text reaches. */
@@ -9483,8 +9560,9 @@ static int md_unspan_raw(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len,
    Markdown, its markup live. The writer's own text holds a backtick only escaped, in a code fence or in a code span,
    after whose closing run it writes a span raw, so without such text (span_doubt) no span needs it. Where the spans
    may sit in raw HTML that the `>` of `<code>` would end (md_unspan_raw), such a span is written as its code's
-   character references alone, which no raw HTML ends at and no reader takes for markup, at the cost of its code font.
-   Marks move with the text. As a new reference, or NULL on failure. */
+   character references alone, which no raw HTML ends at and no reader takes for markup, at the cost of its code font;
+   in a tag, whose attribute values a browser decodes them in, after what ends it (md_reach_shut), read on the text as
+   rewritten. Marks move with the text. As a new reference, or NULL on failure. */
 static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks, Py_ssize_t mark_count) {
     /* an earlier result may have left a code fence open where the result goes */
     if (!ctx->span_doubt || ctx->scan.at >= 0) {
@@ -9508,6 +9586,14 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
         return raw < 0 ? NULL : Py_NewRef(result); /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
     }
     int bare = raw == MD_UNSPAN_HTML;
+    /* the raw HTML the bare spans go in, as a reader passes it on and as a browser reads the text whole */
+    md_reach reach = {.tok = {.state = MD_TOK_DATA, .text = -1}};
+    md_tok whole = {.state = MD_TOK_DATA, .text = -1};
+    Py_ssize_t fed = 0;
+    if (bare) {
+        md_reach_read(&reach, data, len, 0, MD_ORIGIN_EITHER, marks[0].at);
+        md_tok_feed(&whole, &fed, data, 0, marks[0].at, len);
+    }
     sbuf text = {0}; /* from the first span rewritten on, the result as rewritten up to copied */
     Py_ssize_t copied = 0;
     Py_ssize_t run = 0;
@@ -9535,22 +9621,34 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
             TH_WORK_STEP();
             ticked = data[index] == '`';
         }
-        if (id > MD_ORIGIN_SPAN) {
-            continue;
-        }
         Py_ssize_t slashes = 0;
-        while (slashes < at && data[at - 1 - slashes] == '\\') {
+        while (id <= MD_ORIGIN_SPAN && slashes < at && data[at - 1 - slashes] == '\\') {
             TH_WORK_STEP();
             slashes++;
         }
-        if (!ticked && slashes % 2 == 0 && (past == len || data[past] != '`')) {
+        if (id > MD_ORIGIN_SPAN || (!ticked && slashes % 2 == 0 && (past == len || data[past] != '`'))) {
+            if (bare) {
+                md_reach_read(&reach, data, len, at, id, past);
+                md_tok_feed(&whole, &fed, data, at, past, len);
+            }
             continue;
         }
         sbuf_put_run(&text, &data[copied], at - copied);
         if (slashes % 2 == 1) {
             sbuf_putc(&text, '\\'); /* the converter's backslash would escape the `<`; paired, it shows as written */
         }
+        if (bare) {
+            md_reach_shut(&reach, &whole, data, at, &text);
+        }
+        Py_ssize_t code = text.len;
         md_put_span_code(ctx, &text, &ctx->span_sources[MD_ORIGIN_SPAN - id], bare);
+        /* the references move a comment's dashes on and end nothing else; the span's own text is not read */
+        if (bare && reach.tok.state != MD_TOK_DATA) {
+            md_tok_run(&reach.tok, text.data, code, text.len, text.len);
+        }
+        if (bare && whole.state != MD_TOK_DATA) {
+            md_tok_run(&whole, text.data, code, text.len, text.len);
+        }
         copied = past;
     }
     PyObject *written = NULL;
