@@ -46,15 +46,18 @@ leaves out takes its value from 1972-12-31, and a missing day takes the last day
 XSD 1.1, where 0000 is 1 BCE and -0001 is 2 BCE. That order is partial: a value with a timezone and one without are
 ordered only when they lie more than fourteen hours apart, and two durations only when they compare the same way from
 each of the specification's four reference dates, so ``P1M`` is neither below nor above ``P30D``. A value the order does
-not place against a bound fails the facet, and so does every value when the bound is not itself a value of the type. XSD
-1.0 part 2 makes ``NaN`` equal to itself and unordered with every other ``xs:float`` or ``xs:double`` value, so an
-inclusive ``NaN`` bound admits only ``NaN``, and an exclusive ``NaN`` bound admits no value.
+not place against a bound fails the facet. XSD 1.0 part 2 makes ``NaN`` equal to itself and unordered with every other
+``xs:float`` or ``xs:double`` value, so an inclusive ``NaN`` bound admits only ``NaN``, and an exclusive ``NaN`` bound
+admits no value.
 
 A simple-type restriction may only narrow its base. Compilation raises :class:`ValueError` for a ``whiteSpace``, length,
 bound or digit facet that widens what the base allows, including the bounds of the built-in integer types, so
-``xs:byte`` with ``maxInclusive="1000"`` fails, and for a facet the base marks ``fixed`` that the restriction changes.
-Two checks are not made: an ``enumeration`` value need not be among the base's ``enumeration`` values, and a bound need
-not be a value of the base type. A bound the base's order cannot place against the base's bound is not compared.
+``xs:byte`` with ``maxInclusive="1000"`` fails, and for a facet the base marks ``fixed`` that the restriction changes. A
+facet must apply to the base: ``length`` on ``xs:int``, a bound on a list, or ``whiteSpace`` on a union fails. A bound
+must be a value of the built-in type the restriction derives from, so ``maxInclusive="x"`` on ``xs:int`` fails; the
+base's own facets do not limit it, as a restriction may restate the base's ``maxExclusive``. An ``enumeration`` value
+need not be among the base's ``enumeration`` values. A bound the base's order cannot place against the base's bound,
+such as ``NaN``, is not compared.
 
 An ``xs:any`` particle matches one child element for each occurrence its ``minOccurs`` and ``maxOccurs`` allow, when the
 ``namespace`` attribute admits the element's namespace. ``processContents="strict"``, the default, requires a global
