@@ -12556,3 +12556,27 @@ def test_fixed_value_of_an_untyped_element_read_by_xsi_type(
     # the declaration's type is xs:anyType, which takes any fixed value; xsi:type then reads it as its own type
     document = f'<r {_XS} xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="{type_name}">{text}</r>'
     assert check(f'<xs:schema {_XS}><xs:element name="r" fixed="{fixed}"/></xs:schema>', document).valid is valid
+
+
+@pytest.mark.parametrize("holder", ["appinfo", "documentation"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(_restricts("a", "xs:int", '<xs:length value="1"/>'), id="facet-that-does-not-apply"),
+        pytest.param(_restricts("a", "xs:int", '<xs:maxInclusive value="x"/>'), id="bound-that-is-no-value"),
+        pytest.param(_restricts("a", "upto5", '<xs:maxInclusive value="x"/>'), id="bound-against-the-base-bound"),
+        pytest.param(_restricts("a", "xs:int", '<xs:enumeration value="x"/>'), id="enumeration-off-the-base"),
+        pytest.param('<xs:element name="z" type="xs:int" default="x"/>', id="element-default"),
+        pytest.param('<xs:attribute name="z" type="xs:int" fixed="x"/>', id="attribute-fixed"),
+        pytest.param('<xs:element name="z" type="xs:ID" default="a"/>', id="id-default"),
+        pytest.param('<xs:attribute name="z" default="a" fixed="a"/>', id="attribute-default-and-fixed"),
+        pytest.param('<xs:attribute name="z" default="a" use="required"/>', id="attribute-default-required"),
+        pytest.param('<xs:element ref="r" default="a"/>', id="element-ref-default"),
+        pytest.param('<xs:group name="g"/>', id="group-without-model"),
+    ],
+)
+def test_schema_checks_skip_annotation_content(content: str, holder: str) -> None:
+    # xs:appinfo and xs:documentation content is no schema component, so nothing in it is refused
+    annotation = f"<xs:annotation><xs:{holder}>{content}</xs:{holder}></xs:annotation>"
+    schema = f'<xs:schema {_XS}>{_UP_TO_FIVE}{annotation}<xs:element name="r" type="upto5"/></xs:schema>'
+    assert check(schema, "<r>5</r>").valid

@@ -8246,8 +8246,9 @@ static int xsd_check_restrictions(th_schema *schema) {
         const unsigned stated = entry->own != NULL ? facet_stated(entry->own) : 0;
         if (entry->own != NULL) {
             const unsigned given = stated | (entry->own->enum_count > 0 ? XSD_FACET_ENUMERATION : 0);
+            /* xs:appinfo and xs:documentation content is no schema component, so the checks below refuse none of it */
             const unsigned stray = given & ~xsd_applicable_facets(entry);
-            if (stray != 0) {
+            if (stray != 0 && !xsd_in_annotation(schema, entry->node)) {
                 int facet = 0;
                 while (!(stray >> facet & 1)) {
                     facet++;
@@ -8259,7 +8260,7 @@ static int xsd_check_restrictions(th_schema *schema) {
                 return -1;
             }
             const int outside = xsd_bound_outside_type(entry);
-            if (outside >= 0) {
+            if (outside >= 0 && !xsd_in_annotation(schema, entry->node)) {
                 char subject[256];
                 PyErr_Format(PyExc_ValueError, "%s gives %s a value its base type does not allow",
                              xsd_facet_subject(schema, entry->node, subject, sizeof(subject)),
@@ -8311,7 +8312,7 @@ static int xsd_check_enumerations(th_schema *schema, xsd_value_check *check) {
         if (status < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;    /* GCOVR_EXCL_LINE */
         }
-        if (listed != NULL) {
+        if (listed != NULL && !xsd_in_annotation(schema, entry->node)) {
             char subject[256], value[256];
             Py_ssize_t len = 0;
             const Py_UCS4 *text = xsd_attr(schema->tree, listed, "value", &len);
@@ -8372,13 +8373,16 @@ static th_node *xsd_stray_value_constraint(xsd_value_check *check, th_schema *sc
             }
             builtin = def->node == NULL ? own->type : DT_STRING;
         }
-        if (xsd_derives_from_id(schema, builtin, simple)) {
+        if (xsd_derives_from_id(schema, builtin, simple) && !xsd_in_annotation(schema, decl)) {
             *reason = 2;
             return decl;
         }
         const int valid = xsd_value_valid(check, schema, decl, builtin, simple, value, len);
-        if (valid <= 0) {
-            *status = valid;
+        if (valid < 0) {  /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            *status = -1; /* GCOVR_EXCL_LINE */
+            return NULL;  /* GCOVR_EXCL_LINE */
+        }
+        if (valid == 0 && !xsd_in_annotation(schema, decl)) {
             return decl;
         }
     }

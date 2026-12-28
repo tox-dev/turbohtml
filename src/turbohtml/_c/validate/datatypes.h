@@ -1606,8 +1606,8 @@ static int facet_inherit(arena *mem, facetset *facets, const facetset *own) {
 }
 
 /* How the bound in `left_slot` of `left` stands to the bound in `right_slot` of `right`, both read for the built-in
-   type `id`: -1 below, 0 equal, 1 above, and 2 when the type's order does not place them. The schema has refused a
-   bound that is no value of `id`. */
+   type `id`: -1 below, 0 equal, 1 above, and 2 when the type's order does not place them, or either is no value of it,
+   as a bound of a type in annotation content may be. */
 static int facet_bound_cmp(int id, const facetset *left, int left_slot, const facetset *right, int right_slot) {
     if (dt_is_float(id)) {
         const double left_bounds[] = {left->min_inclusive, left->max_inclusive, left->min_exclusive,
@@ -1623,7 +1623,7 @@ static int facet_bound_cmp(int id, const facetset *left, int left_slot, const fa
         return from < to ? -1 : (from > to ? 1 : 2);
     }
     const facet_range *from = &left->ranges[left_slot], *to = &right->ranges[right_slot];
-    if (!dt_is_ordered(id)) {
+    if (!dt_is_ordered(id) || !from->valid || !to->valid) {
         return 2;
     }
     if (dt_is_decimal_family(id)) {
