@@ -10008,7 +10008,7 @@ def test_converter_tag_a_broken_span_sits_in_ends_before_its_code(block: str, co
     converters: dict[str, Converter] = {"b": lambda _element, text: f"{block}`x` {lead}{text}{tail}"}
     markdown = parse(f"<p><b><code>{code}</code></b> z</p>").to_markdown(Markdown(converters=converters))
     rendered = parse_fragment(MarkdownIt("commonmark", {"html": True}).render(markdown))
-    attributes = [(name, value) for element in rendered.select("*") for name, value in element.attrs.items()]
+    attributes = [(name, str(value)) for element in rendered.select("*") for name, value in element.attrs.items()]
     assert not [
         (name, value)
         for name, value in attributes
@@ -10083,8 +10083,8 @@ def test_converter_tag_left_open_keeps_span_code_from_naming_a_link_scheme(html:
     }
     markdown = parse(html.format("<code>javascript:alert(1)</code>")).to_markdown(Markdown(converters=converters))
     reader = MarkdownIt("commonmark", {"html": True})
-    reader.validateLink = lambda _url: True
-    hrefs = [element.attrs["href"] for element in parse(reader.render(markdown)).select("a[href]")]
+    reader.validateLink = lambda url: isinstance(url, str)
+    hrefs = [str(element.attrs["href"]) for element in parse(reader.render(markdown)).select("a[href]")]
     assert not [href for href in hrefs if href.lower().startswith("javascript")]
 
 
