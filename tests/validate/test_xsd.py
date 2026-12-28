@@ -377,8 +377,6 @@ def test_validation_does_not_rescan_padded_bounds(work_steps: WorkSteps, kind: s
         pytest.param("xs:date", "maxInclusive", "2060-12-31", f"1{'0' * 400}-01-01", False, id="date-huge-year"),
         pytest.param("xs:date", "maxInclusive", " 2060-12-31\n", "2060-12-31", True, id="date-bound-space"),
         pytest.param("xs:date", "maxInclusive", " 2060-12-31\n", "2061-01-01", False, id="date-bound-space-above"),
-        pytest.param("xs:date", "maxInclusive", "soon", "1990-01-01", False, id="date-bound-not-a-date"),
-        pytest.param("xs:date", "maxInclusive", "", "1990-01-01", False, id="date-bound-empty"),
         pytest.param("xs:date", "minInclusive", "1990-01-01Z", "1990-01-01-02:00", True, id="date-zone-west"),
         pytest.param("xs:date", "minInclusive", "1990-01-01Z", "1990-01-01+02:00", False, id="date-zone-east"),
         pytest.param("xs:date", "minInclusive", "1990-01-01", "1990-01-02Z", True, id="date-zoned-above-unzoned"),
@@ -507,7 +505,6 @@ def test_validation_does_not_rescan_padded_bounds(work_steps: WorkSteps, kind: s
         pytest.param(
             "xs:duration", "maxInclusive", f"PT{2**53}S", f"PT{2**53 + 1}S", False, id="duration-beyond-double-above"
         ),
-        pytest.param("xs:duration", "maxInclusive", "forever", "P1D", False, id="duration-bound-not-a-duration"),
         pytest.param("xs:gYear", "minInclusive", "1990", "1989", False, id="gYear-below"),
         pytest.param("xs:gYear", "minInclusive", "1990", "1990", True, id="gYear-equal"),
         pytest.param("xs:gYear", "maxExclusive", "2000", "2000", False, id="gYear-equal-exclusive"),
@@ -532,7 +529,6 @@ def test_validation_does_not_rescan_padded_bounds(work_steps: WorkSteps, kind: s
         pytest.param("xs:gDay", "minInclusive", "---15", "---16+14:00", False, id="gDay-indeterminate-offset"),
         pytest.param("xs:gDay", "maxInclusive", "---15", "---15-13:00", False, id="gDay-indeterminate-same-day"),
         pytest.param("xs:gDay", "maxInclusive", "---01", "---01", True, id="gDay-equal"),
-        pytest.param("xs:gMonth", "maxInclusive", "--13", "--01", False, id="gMonth-bound-not-a-gMonth"),
     ],
 )
 def test_ordered_range_facets(
@@ -2573,18 +2569,51 @@ def test_restriction_narrowing_its_base_compiles(base: str, base_facets: str, fa
     assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', f"<r>{value}</r>").valid
 
 
+def test_restriction_of_a_nan_bound_is_not_refused() -> None:
+    # NaN is unordered with every other value, so no valid-restriction rule places 10 against it
+    types = _restricts("b", "xs:double", '<xs:maxInclusive value="NaN"/>')
+    types += _restricts("d", "b", '<xs:maxInclusive value="10"/>')
+    assert XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
 @pytest.mark.parametrize(
-    ("base", "base_facets", "facets"),
+    ("base", "facet", "name"),
     [
-        pytest.param("xs:int", '<xs:maxInclusive value="5"/>', '<xs:maxInclusive value="x"/>', id="own-no-int"),
-        pytest.param("xs:int", '<xs:maxInclusive value="x"/>', '<xs:maxInclusive value="4"/>', id="base-no-int"),
-        pytest.param("xs:double", '<xs:maxInclusive value="NaN"/>', '<xs:maxInclusive value="10"/>', id="nan"),
+        pytest.param("xs:int", '<xs:maxInclusive value="x"/>', "maxInclusive", id="letters-on-int"),
+        pytest.param("xs:int", '<xs:minInclusive value="1.5"/>', "minInclusive", id="fraction-on-int"),
+        pytest.param("xs:decimal", '<xs:maxExclusive value="1e3"/>', "maxExclusive", id="exponent-on-decimal"),
+        pytest.param("xs:double", '<xs:minExclusive value="ten"/>', "minExclusive", id="word-on-double"),
+        pytest.param("xs:date", '<xs:maxInclusive value="2000-13-01"/>', "maxInclusive", id="month-13-on-date"),
+        pytest.param("xs:duration", '<xs:minInclusive value="P"/>', "minInclusive", id="empty-duration"),
+        pytest.param("xs:duration", '<xs:maxInclusive value="forever"/>', "maxInclusive", id="word-on-duration"),
+        pytest.param("xs:date", '<xs:maxInclusive value=""/>', "maxInclusive", id="empty-date"),
+        pytest.param("xs:gMonth", '<xs:maxInclusive value="--13"/>', "maxInclusive", id="month-13-on-g-month"),
+        pytest.param("xs:decimal", '<xs:maxInclusive value="abc"/>', "maxInclusive", id="letters-on-decimal"),
+        pytest.param("b", '<xs:maxInclusive value="x"/>', "maxInclusive", id="through-a-restriction"),
     ],
 )
-def test_restriction_of_a_bound_its_type_cannot_place_is_not_refused(base: str, base_facets: str, facets: str) -> None:
-    # no order places a bound that is no value of its type, or one of a type without an order, against the base's
+def test_bound_that_is_no_value_of_its_type_is_refused(base: str, facet: str, name: str) -> None:
+    # Datatypes 4.3.7.2-4.3.10.2: a bound's {value} is in the value space of the base type
+    types = _restricts("b", "xs:int", '<xs:pattern value="[0-9]+"/>') + _restricts("d", base, facet)
+    with pytest.raises(ValueError, match=f"^simple type 'd' gives {name} a value its base type does not allow$"):
+        XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    ("base", "base_facets", "facets", "value"),
+    [
+        pytest.param(
+            "xs:int", '<xs:maxExclusive value="10"/>', '<xs:maxExclusive value="10"/>', "9", id="restated-exclusive"
+        ),
+        pytest.param("xs:int", '<xs:pattern value="[0-5]"/>', '<xs:maxInclusive value="9"/>', "5", id="past-a-pattern"),
+        pytest.param("xs:decimal", "", '<xs:minInclusive value=" +01.50 "/>', "2", id="spaced-and-signed"),
+        pytest.param("xs:double", "", '<xs:maxInclusive value="INF"/>', "1e300", id="infinity"),
+    ],
+)
+def test_bound_judged_by_the_built_in_type(base: str, base_facets: str, facets: str, value: str) -> None:
+    # the base's own facets do not bound a bound: 4.3.7.4 lets a restriction restate the base's maxExclusive
     types = _restricts("b", base, base_facets) + _restricts("d", "b", facets)
-    assert XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+    assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', f"<r>{value}</r>").valid
 
 
 @pytest.mark.parametrize(
@@ -8913,7 +8942,6 @@ _HUGE_INTEGER: Final[str] = f"1{'0' * 400}"
             False,
             id="long-fraction-above",
         ),
-        pytest.param("xs:decimal", '<xs:maxInclusive value="abc"/>', "1", False, id="decimal-bound-not-a-number"),
     ],
 )
 def test_xsd_exact_decimal_range(base: str, facets: str, value: str, *, ok: bool) -> None:

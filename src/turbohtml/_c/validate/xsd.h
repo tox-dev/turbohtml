@@ -8068,6 +8068,27 @@ static unsigned xsd_applicable_facets(const xfacet_entry *entry) {
     }
 }
 
+/* The bound a derivation states that is no value of the built-in type it derives from (Datatypes 4.3.7.2-4.3.10.2), as
+   an index of FACET_FIX_NAMES, or -1. The base's own facets do not count: a restriction may restate the base's
+   maxExclusive, which is no value of the base. */
+static int xsd_bound_outside_type(const xfacet_entry *entry) {
+    const facetset *own = entry->own;
+    const int stated[] = {own->has_min_inclusive, own->has_max_inclusive, own->has_min_exclusive,
+                          own->has_max_exclusive};
+    for (int slot = 0; slot < RANGE_COUNT; slot++) {
+        if (!stated[slot]) {
+            continue;
+        }
+        const Py_UCS4 *text = own->ranges[slot].text.ptr;
+        Py_ssize_t len = own->ranges[slot].text.len;
+        dt_trim_bound(&text, &len);
+        if (!dt_check_lexical(entry->facets.base_id, text, len)) {
+            return 4 + slot;
+        }
+    }
+    return -1;
+}
+
 /* A derivation states only facets that apply to its base, keeps each facet its base fixes at the base's value
    (Datatypes 4.3.1-4.3.12, {fixed}) and narrows the rest. Runs once the facets are folded, so each side reads as its
    whole chain does. */
@@ -8087,6 +8108,14 @@ static int xsd_check_restrictions(th_schema *schema) {
                 PyErr_Format(PyExc_ValueError, "%s states %s, which does not apply to its base type",
                              xsd_facet_subject(schema, entry->node, subject, sizeof(subject)),
                              stray == XSD_FACET_ENUMERATION ? "enumeration" : FACET_FIX_NAMES[facet]);
+                return -1;
+            }
+            const int outside = xsd_bound_outside_type(entry);
+            if (outside >= 0) {
+                char subject[256];
+                PyErr_Format(PyExc_ValueError, "%s gives %s a value its base type does not allow",
+                             xsd_facet_subject(schema, entry->node, subject, sizeof(subject)),
+                             FACET_FIX_NAMES[outside]);
                 return -1;
             }
         }
