@@ -11884,3 +11884,56 @@ def test_failed_union_member_does_not_record_ids() -> None:
         '<xs:simpleType><xs:restriction base="xs:string"/></xs:simpleType></xs:union>'
     )
     assert schema.is_valid(parse_xml("<v>missing 1</v>"))
+
+
+_SHORT_DEFAULT: Final[str] = '<xs:element name="r" type="xs:short" default="7"/>'
+_SHORT_CONTENT: Final[str] = (
+    '<xs:complexType><xs:simpleContent><xs:extension base="xs:short"><xs:attribute name="a"/></xs:extension>'
+    "</xs:simpleContent></xs:complexType>"
+)
+
+
+@pytest.mark.parametrize(
+    ("declarations", "document", "valid"),
+    [
+        pytest.param(_SHORT_DEFAULT, "<r/>", True, id="empty"),
+        pytest.param(_SHORT_DEFAULT, "<r><!--c--></r>", True, id="comment-only"),
+        pytest.param(_SHORT_DEFAULT, "<r> </r>", False, id="blank-is-content"),
+        pytest.param(_SHORT_DEFAULT, "<r>x</r>", False, id="content-checked"),
+        pytest.param(
+            _SHORT_DEFAULT,
+            f'<r {_XSI} xmlns:xs="http://www.w3.org/2001/XMLSchema" xsi:type="xs:byte"/>',
+            True,
+            id="xsi-type-takes-it",
+        ),
+        pytest.param(
+            '<xs:element name="r" type="xs:short" default="300"/>',
+            f'<r {_XSI} xmlns:xs="http://www.w3.org/2001/XMLSchema" xsi:type="xs:byte"/>',
+            False,
+            id="xsi-type-refuses-it",
+        ),
+        pytest.param(
+            '<xs:element name="r" type="xs:short" default="7" nillable="true"/>',
+            f'<r {_XSI} xsi:nil="true"/>',
+            True,
+            id="nil-is-not-defaulted",
+        ),
+        pytest.param(
+            f'<xs:element name="r" default="7">{_SHORT_CONTENT}</xs:element>', "<r/>", True, id="simple-content"
+        ),
+        pytest.param(
+            '<xs:element name="h" type="xs:int" abstract="true"/>'
+            '<xs:element name="m" type="xs:short" substitutionGroup="h" default="7"/>'
+            '<xs:element name="w"><xs:complexType><xs:sequence><xs:element ref="h"/>'
+            '<xs:element name="m" type="xs:short" minOccurs="0" fixed="5"/>'
+            "</xs:sequence></xs:complexType></xs:element>",
+            "<w><m/></w>",
+            True,
+            id="member-taken-through-its-head",
+        ),
+    ],
+)
+def test_empty_element_takes_its_default(declarations: str, document: str, *, valid: bool) -> None:
+    # Structures 3.3.4 Element Locally Valid (Element) clause 5.1: an element with no character or element children is
+    # validated against its declaration's default, as its type reads it; a nil one is not (clause 3.2)
+    assert check(f"<xs:schema {_XS}>{declarations}</xs:schema>", document).valid is valid

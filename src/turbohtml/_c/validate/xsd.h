@@ -4133,14 +4133,24 @@ static void xsd_validate_lax(valctx *ctx, th_node *instance, xsd_frame *frame) {
     xsd_queue_lax_children(ctx, instance, frame);
 }
 
+/* Validate an element's simple value. An element with no character children takes its declaration's fixed or default
+   value instead (§3.3.4 Element Locally Valid (Element) clause 5.1), against the type it has, xsi:type included; a nil
+   element never reaches here (clause 3.2). */
 static void xsd_element_value(valctx *ctx, th_node *instance, th_node *decl, int builtin, th_node *simple) {
     Py_ssize_t fixed_len = 0;
     const Py_UCS4 *fixed = xsd_attr(ctx->schema->tree, decl, "fixed", &fixed_len);
     Py_ssize_t len = 0;
     const Py_UCS4 *value = element_text(ctx, instance, &len);
-    if (fixed != NULL && len == 0) {
+    if (len == 0 && fixed != NULL) {
         value = fixed;
         len = fixed_len;
+    } else if (len == 0) {
+        Py_ssize_t default_len = 0;
+        const Py_UCS4 *preset = xsd_attr(ctx->schema->tree, decl, "default", &default_len);
+        if (preset != NULL) {
+            value = preset;
+            len = default_len;
+        }
     }
     const int ws = xsd_check_simple(ctx, instance, builtin, simple, value, len, 0);
     if (fixed != NULL && ws >= 0 &&
