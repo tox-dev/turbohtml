@@ -2740,11 +2740,14 @@ static int xsd_check_list(valctx *ctx, th_node *node, const xfacet_entry *list, 
         at = end;
     }
     ctx->want_key = want_key;
-    const strspan key = {schema->key_buffer + key_start, schema->key_len - key_start, NULL};
+    strspan key = {NULL, 0, NULL};
+    if (opening != NULL && ok) {
+        key = (strspan){schema->key_buffer + key_start, schema->key_len - key_start, NULL};
+    }
     Py_ssize_t norm_len = 0;
     const Py_UCS4 *norm = dt_normalize_ws(schema, 2, value, len, &norm_len);
     if (!facet_check(ctx, node, &entry->facets, &entry->levels, norm, norm_len, dt_list_count(norm, norm_len),
-                     opening != NULL && ok ? &key : NULL)) {
+                     key.ptr != NULL ? &key : NULL)) {
         ok = 0;
     }
     if (!want_key) {
@@ -2786,11 +2789,14 @@ static int xsd_check_union(valctx *ctx, th_node *node, const xfacet_entry *choic
                name_utf8(value, len, buffer, sizeof(buffer)));
         return -1;
     }
-    const strspan key = {schema->key_buffer + key_start, schema->key_len - key_start, NULL};
+    strspan key = {NULL, 0, NULL};
+    if (keyed) {
+        key = (strspan){schema->key_buffer + key_start, schema->key_len - key_start, NULL};
+    }
     Py_ssize_t norm_len = len;
     const Py_UCS4 *norm = item ? value : dt_normalize_ws(schema, ws, value, len, &norm_len);
     const int passed =
-        facet_check(ctx, node, &entry->facets, &entry->levels, norm, norm_len, norm_len, keyed ? &key : NULL);
+        facet_check(ctx, node, &entry->facets, &entry->levels, norm, norm_len, norm_len, key.ptr != NULL ? &key : NULL);
     if (!want_key) {
         schema->key_len = key_start;
     }
@@ -2836,8 +2842,11 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
     if (keyed && dt_value_key(schema, facets->base_id, norm, norm_len) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
         return -1;                                                            /* GCOVR_EXCL_LINE */
     }
-    const strspan key = {schema->key_buffer + key_start, schema->key_len - key_start, NULL};
-    const int passed = facet_check(ctx, node, facets, levels, norm, norm_len, units, keyed ? &key : NULL);
+    strspan key = {NULL, 0, NULL};
+    if (keyed) {
+        key = (strspan){schema->key_buffer + key_start, schema->key_len - key_start, NULL};
+    }
+    const int passed = facet_check(ctx, node, facets, levels, norm, norm_len, units, key.ptr != NULL ? &key : NULL);
     if (!ctx->want_key) {
         schema->key_len = key_start;
     }
