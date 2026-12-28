@@ -14109,11 +14109,46 @@ def test_transform_copied_xml_element_with_undeclared_prefix(method: str, expect
     assert Transform(sheet)(page) == expected
 
 
-def test_transform_copied_html_document_element_keeps_html_method() -> None:
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param('<xsl:template match="/"><xsl:copy-of select="/html"/></xsl:template>', id="copy-of"),
+        pytest.param(
+            '<xsl:template match="@*|node()"><xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy>'
+            "</xsl:template>",
+            id="identity",
+        ),
+    ],
+)
+def test_transform_copied_html_document_element_defaults_to_xml_method(body: str) -> None:
+    # XSLT 1.0 section 16 picks html only for an html document element in no namespace; the parser puts this one in
+    # XHTML, and the xmlns attribute it holds names no namespace an XML reader could keep
     page = turbohtml.parse('<html xmlns="urn:p"><body><p>t</p></body></html>')
-    sheet = _sheet('<xsl:template match="/"><xsl:copy-of select="/html"/></xsl:template>', method="")
-    expected = '<html xmlns="urn:p"><head><meta charset="UTF-8"></head><body><p>t</p></body></html>'
-    assert Transform(sheet)(page) == expected
+    expected = f'<?xml version="1.0"?>\n<html xmlns="{_XHTML}"><head/><body><p>t</p></body></html>'
+    assert Transform(_sheet(body, method=""))(page) == expected
+
+
+@pytest.mark.parametrize(
+    ("method", "body", "expected"),
+    [
+        pytest.param(
+            "html",
+            '<xsl:template match="/"><xsl:copy-of select="/html"/></xsl:template>',
+            '<html><head><meta charset="UTF-8"></head><body><p>t</p></body></html>',
+            id="named",
+        ),
+        pytest.param(
+            "",
+            '<xsl:template match="/"><html><xsl:copy-of select="//p"/></html></xsl:template>',
+            "<html><p>t</p></html>",
+            id="literal-in-no-namespace",
+        ),
+    ],
+)
+def test_transform_html_document_element_writes_html_when_named_or_in_no_namespace(
+    method: str, body: str, expected: str
+) -> None:
+    assert Transform(_sheet(body, method=method))(turbohtml.parse("<p>t</p>")) == expected
 
 
 _FOREIGN_PAGE: Final[str] = '<svg><circle r="1"></circle></svg><math><mi>x</mi></math>'

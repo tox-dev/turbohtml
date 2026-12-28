@@ -78,9 +78,11 @@ run the rest as a query over the source document:
 *****************
 
 The stylesheet's ``xsl:output method`` picks the serialization: ``xml`` (the default, with a leading declaration unless
-``omit-xml-declaration="yes"``), ``html`` (void elements stay open), or ``text`` (character data only). A malformed
-stylesheet, a bad expression, or a reference to an undeclared key or template raises :exc:`ValueError`; an
-``xsl:message`` with ``terminate="yes"`` raises :exc:`RuntimeError`.
+``omit-xml-declaration="yes"``), ``html`` (void elements stay open), or ``text`` (character data only). Without a
+``method``, XSLT 1.0 section 16 picks ``html`` only when the document element is ``html`` in no namespace. An ``html``
+element copied from an HTML parse is in the XHTML namespace, so that result is written as XML; declare ``<xsl:output
+method="html"/>`` to write it as HTML. A malformed stylesheet, a bad expression, or a reference to an undeclared key or
+template raises :exc:`ValueError`; an ``xsl:message`` with ``terminate="yes"`` raises :exc:`RuntimeError`.
 
 Template calls, nested instructions, ``use-attribute-sets`` chains, ``xsl:key`` declarations whose ``use`` expressions
 call ``key()`` on further keys, and the built-in template rules' descent into a deeply nested source document share a
@@ -159,7 +161,8 @@ declares a default namespace.
 On an HTML source an ``xmlns`` attribute is an ordinary attribute, so ``@*`` selects it. It declares nothing, so the
 result element it is copied onto keeps its namespace. XML output cannot hold an attribute by that name without declaring
 a namespace, so the ``xml`` method leaves it out, and so does the default method when it writes XML. The ``html`` method
-writes it as it is, and it does not stop the default method from choosing ``html`` for an ``html`` document element.
+writes it as it is, and it does not stop the default method from choosing ``html`` for an ``html`` document element in
+no namespace.
 
 The ``html`` method names an attribute in XLink ``xlink:`` plus its local name, as HTML's serialization algorithm does,
 even where the result binds it with another prefix such as a generated ``ns_1``. Attribute text in no namespace copied

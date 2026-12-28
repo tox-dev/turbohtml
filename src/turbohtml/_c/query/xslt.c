@@ -10458,7 +10458,7 @@ static int default_method_html(engine *eng) {
             return 0;
         }
         if (child->type == TH_NODE_ELEMENT) {
-            return child->atom == TH_TAG_HTML && !has_default_namespace(eng, child);
+            return child->atom == TH_TAG_HTML && !child->xhtml && !has_default_namespace(eng, child);
         }
     }
     return -1;
