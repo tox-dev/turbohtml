@@ -10036,6 +10036,25 @@ def test_converter_tag_left_open_keeps_unspanning_later_results(html: str, opene
 
 
 @pytest.mark.parametrize(
+    ("lead", "written"),
+    [
+        pytest.param("<span\n", "<span>\n", id="line-ending"),
+        pytest.param("<span \t\n", "<span> \t\n", id="blanks-and-line-ending"),
+    ],
+)
+def test_converter_tag_a_span_ends_at_a_line_head_ends_on_the_line_before(lead: str, written: str) -> None:
+    # a `>` at the head of a line would open a block quote, which keeps later results from being unspanned
+    converters: dict[str, Converter] = {
+        "s": lambda _element, text: f"<!--`-->{lead}{text}\t",
+        "b": lambda _element, text: f"`-->[x]({text}``",
+    }
+    page = parse(f"<p><s><code>``&lt;i&gt;x</code></s></p><p><b>{_SPAN_IMG}</b></p>")
+    markdown = page.to_markdown(Markdown(converters=converters))
+    assert markdown == f"<!--`-->{written}&#96;&#96;&#60;i&#62;x\t\n\n`-->[x]({_CODED_SPAN_IMG}&#96;&#96;"
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img, blockquote")
+
+
+@pytest.mark.parametrize(
     "html",
     [
         pytest.param("<p><u>u</u></p><p><b>{}</b> z</p>", id="paragraph"),

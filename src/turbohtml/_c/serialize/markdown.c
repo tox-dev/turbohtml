@@ -9632,13 +9632,18 @@ static void md_tok_feed(md_tok *tok, Py_ssize_t *fed, const Py_UCS4 *data, Py_ss
     *fed = md_tok_run(tok, data, *fed > at ? *fed : at, past, len);
 }
 
+/* The most md_reach_shut writes: two quotes, a `>` and two end tags of the longest raw text element name. */
+#define MD_REACH_CLOSER 32
+
 /* End, into out, the tag that a browser stands in at data[at] in either reading, where a span goes as its code's
    character references alone: reach, as a reader passes the text on, and raw, as a browser reads it whole, which an
    HTML block does, a backslash escaping nothing there. A browser decodes the references in an attribute value, a URL
    or a handler among them, and reads letters as a tag or attribute name, so the tag ends before them with the quote of
    a quoted value and a `>`, the end tag of a raw text element after it, which would read them as script. A reader
-   reads such a tag as text or ends it there too. The reading in no tag reads what ends the other's. */
-static void md_reach_shut(md_reach *reach, md_tok *raw, const Py_UCS4 *data, Py_ssize_t at, sbuf *out) {
+   reads such a tag as text or ends it there too. The reading in no tag reads what ends the other's. Returns how much
+   it wrote, at *point. */
+static Py_ssize_t md_reach_shut(md_reach *reach, md_tok *raw, const Py_UCS4 *data, Py_ssize_t at, sbuf *out,
+                                Py_ssize_t *point) {
     md_tok *toks[2] = {&reach->tok, raw};
     int tagged[2];
     for (int index = 0; index < 2; index++) {
@@ -9649,8 +9654,18 @@ static void md_reach_shut(md_reach *reach, md_tok *raw, const Py_UCS4 *data, Py_
         }
     }
     if (!tagged[0] && !tagged[1]) {
-        return;
+        return 0;
     }
+    /* at the head of a line the `>` would open a block quote, so it goes after the tag's last text instead */
+    Py_ssize_t back = out->len;
+    int broken = 0;
+    /* GCOVR_EXCL_BR_START: the tag's `<` goes before, so only a buffer that failed to grow runs out */
+    while (back > 0 && (out->data[back - 1] == ' ' || out->data[back - 1] == '\t' || out->data[back - 1] == '\n')) {
+        /* GCOVR_EXCL_BR_STOP */
+        TH_WORK_STEP();
+        broken |= out->data[--back] == '\n';
+    }
+    *point = broken ? back : out->len;
     Py_ssize_t from = out->len;
     Py_UCS4 quote = 0;
     int text = -1;
@@ -9670,13 +9685,21 @@ static void md_reach_shut(md_reach *reach, md_tok *raw, const Py_UCS4 *data, Py_
             sbuf_putc(out, '>');
         }
     }
+    Py_ssize_t size = out->len - from;
+    if (!out->failed && *point < from) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        Py_UCS4 closer[MD_REACH_CLOSER];
+        memcpy(closer, &out->data[from], sizeof(Py_UCS4) * (size_t)size);
+        memmove(&out->data[*point + size], &out->data[*point], sizeof(Py_UCS4) * (size_t)(from - *point));
+        memcpy(&out->data[*point], closer, sizeof(Py_UCS4) * (size_t)size);
+    }
     for (int index = 0; index < 2; index++) {
         if (tagged[index]) {
             *toks[index] = (md_tok){.state = MD_TOK_DATA, .text = -1};
         } else {
-            md_tok_run(toks[index], out->data, from, out->len, out->len);
+            md_tok_run(toks[index], out->data, *point, *point + size, out->len);
         }
     }
+    return size;
 }
 
 /* Ends each result md_hold_written keeps, which no code point of the text reaches. */
@@ -9924,8 +9947,12 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin *marks,
         if (slashes % 2 == 1) {
             sbuf_putc(&text, '\\'); /* the converter's backslash would escape the `<`; paired, it shows as written */
         }
-        if (bare) {
-            md_reach_shut(&reach, &whole, data, at, &text);
+        Py_ssize_t point = text.len;
+        Py_ssize_t shut = bare ? md_reach_shut(&reach, &whole, data, at, &text, &point)
+                               : 0; /* a mark past where the closer went moves on with the text after it */
+        for (Py_ssize_t moved = mark; shut > 0 && moved >= 0 && marks[moved].at > point; moved--) {
+            TH_WORK_STEP();
+            marks[moved].at += shut;
         }
         Py_ssize_t code = text.len;
         md_put_span_code(ctx, &text, &ctx->span_sources[MD_ORIGIN_SPAN - id], bare);
