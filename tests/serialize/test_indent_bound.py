@@ -266,6 +266,12 @@ def test_clone_attributes_past_the_budget_are_left_out(write: Callable[[Document
     assert "three" in text
 
 
+def test_clone_attributes_left_out_of_xml_take_none_of_the_budget() -> None:
+    text = parse(f"<p><a xml:base={_WIDE_TARGET} href={_WIDE_TARGET[1:]}>one<p>two<p>three").inner_xml
+    assert text.count(_WIDE_TARGET) == 0
+    assert text.count(_WIDE_TARGET[1:]) == 2
+
+
 @pytest.mark.parametrize("write", _STRING_WRITERS.values(), ids=_STRING_WRITERS.keys())
 def test_clone_string_writers_leave_attributes_past_the_budget_out(write: Callable[[str], str]) -> None:
     text = write(f"<p><a href={_WIDE_TARGET}>one<p>two<p>three")

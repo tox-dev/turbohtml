@@ -1460,6 +1460,29 @@ def test_xml_leaves_out_unbound_prefix(markup: str, expected: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("name", "kept"),
+    [
+        *(
+            pytest.param(f"xlink:{local}", f' {_XLINK_NS} xlink:{local}="v"', id=f"xlink-{local}")
+            for local in ("actuate", "arcrole", "href", "role", "show", "title", "type")
+        ),
+        pytest.param("xml:lang", ' xml:lang="v"', id="xml-lang"),
+        pytest.param("xml:space", ' xml:space="v"', id="xml-space"),
+        pytest.param("xlink:file", "", id="xlink-four-letters"),
+        pytest.param("xlink:fives", "", id="xlink-five-letters"),
+        pytest.param("xlink:arcfold", "", id="xlink-seven-letters"),
+        pytest.param("xlink:a", "", id="xlink-other-length"),
+        pytest.param("xml:base", "", id="xml-four-letters"),
+        pytest.param("xml:spade", "", id="xml-five-letters"),
+        pytest.param("xml:id", "", id="xml-other-length"),
+    ],
+)
+def test_xml_keeps_the_xml_and_xlink_attributes_the_parser_puts_in_a_namespace(name: str, kept: str) -> None:
+    svg = _fragment(f'<svg {name}="v" x="1" xl="2" xmlfoo="3"><p {name}="v">', "body")
+    assert svg.serialize(_XML) == f'<body{_XHTML}><svg {_SVG_NS}{kept} x="1" xl="2" xmlfoo="3"/><p/></body>'
+
+
+@pytest.mark.parametrize(
     ("markup", "names"),
     [
         pytest.param("<o:p xmlns:o='urn:o'>x", [f"{_XHTML_CLARK}body"], id="xmlns-attribute-on-element"),

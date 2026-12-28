@@ -46,8 +46,11 @@ static int xml_element_name_class(const Py_UCS4 *name, Py_ssize_t len) {
             colon = index;
         }
     }
-    if (colon == 0 || xml_prefix_is(name, colon, "xml") || xml_prefix_is(name, colon, "xlink")) {
+    if (colon == 0) {
         return TH_XML_NAME_BARE;
+    }
+    if (xml_prefix_is(name, colon, "xml") || xml_prefix_is(name, colon, "xlink")) {
+        return TH_XML_NAME_RESERVED;
     }
     return xml_prefix_is(name, colon, "xmlns") ? TH_XML_NAME_INVALID : TH_XML_NAME_PREFIXED;
 }
@@ -468,14 +471,45 @@ SER_NOINLINE int ser_xml_attr_unbound(sbuf *out, th_tree *tree, const th_seriali
     return ser_xml_prefix_unbound(out, tree, opts, name, NULL, prefix_len);
 }
 
+/* ser_xml_attr_reserved_unnamespaced past its first letter. Out of line: only attribute names starting with x, in a
+   tree that interned an xml: or xlink: name, reach it. */
+SER_NOINLINE int ser_xml_attr_prefix_reserved(const th_tree *tree, const th_node *element, const char *name,
+                                              Py_ssize_t name_len) {
+    /* the usual one first: an SVG element's xlink:href */
+    if (tree->xml || name_len < 5 ||
+        (name_len == 10 && element->ns != TH_NS_HTML && memcmp(name, "xlink:href", 10) == 0)) {
+        return 0;
+    }
+    if (name_len > 6 && memcmp(name, "xlink:", 6) == 0) {
+        if (element->ns == TH_NS_HTML) {
+            return 1;
+        }
+        const char *local = name + 6;
+        switch (name_len - 6) {
+        case 4: /* xlink:href returned above */
+            return memcmp(local, "role", 4) != 0 && memcmp(local, "show", 4) != 0 && memcmp(local, "type", 4) != 0;
+        case 5:
+            return memcmp(local, "title", 5) != 0;
+        case 7:
+            return memcmp(local, "actuate", 7) != 0 && memcmp(local, "arcrole", 7) != 0;
+        default:
+            return 1;
+        }
+    }
+    if (memcmp(name, "xml:", 4) != 0) {
+        return 0;
+    }
+    return element->ns == TH_NS_HTML || !((name_len == 8 && memcmp(name + 4, "lang", 4) == 0) ||
+                                          (name_len == 9 && memcmp(name + 4, "space", 5) == 0));
+}
+
 /* ser_xml_left_out for an element whose name is no HTML, SVG or MathML one. */
 SER_NOINLINE static int ser_xml_name_left_out(sbuf *out, th_tree *tree, th_node *element,
                                               const th_serialize_opts *opts) {
     int name_class = xml_element_name_class(element->text, element->text_len);
     if (name_class != TH_XML_NAME_PREFIXED) {
         return name_class == TH_XML_NAME_INVALID ||
-               (name_class == TH_XML_NAME_BARE && opts->xml_prefixes != TH_XML_PREFIXES_KEEP && !tree->xml &&
-                !ser_xml_name_unprefixed(element));
+               (name_class == TH_XML_NAME_RESERVED && !tree->xml && opts->xml_prefixes != TH_XML_PREFIXES_KEEP);
     }
     return ser_xml_prefix_unbound(out, tree, opts, NULL, element->text, ser_xml_qname_prefix_len(element->text));
 }

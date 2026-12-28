@@ -446,7 +446,7 @@ static void c14n_xml_scope_close(c14n_xml_scope *scope, const th_node *node) {
    failure. */
 static int c14n_xml_name_left_out(c14n_xml_scope *scope, th_tree *tree, th_node *node) {
     static const Py_UCS4 XLINK_PREFIX[] = {'x', 'l', 'i', 'n', 'k', ':'};
-    int name_class = ser_xml_element_name_class(node);
+    int name_class = ser_xml_element_name_class(tree, node);
     if (name_class == TH_XML_NAME_INVALID) {
         return 1;
     }

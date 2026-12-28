@@ -313,6 +313,12 @@ def test_xml_canonicalize_drops_assigned_invalid_attribute_names(options: Canoni
     assert apex.canonicalize(options) == expected
 
 
+def test_xml_canonicalize_drops_assigned_invalid_xml_attribute_of_an_ancestor() -> None:
+    document = parse_xml('<p xml:lang="en"><b>t</b></p>')
+    document.select("p")[0].attrs["xml:a:b"] = "bad"
+    assert document.select("b")[0].canonicalize() == b'<b xml:lang="en">t</b>'
+
+
 def test_processing_instruction_with_data() -> None:
     assert Element("a", children=[ProcessingInstruction("pi", "d a")]).canonicalize() == (
         b'<a xmlns="http://www.w3.org/1999/xhtml"><?pi d a?></a>'
@@ -1115,6 +1121,19 @@ def test_left_out_xlink_tag_binds_nothing(markup: str, options: Canonical) -> No
 )
 def test_xlink_tag_binds_subtree_only_in_an_xml_tree(select: Callable[[str, str], Element], expected: bytes) -> None:
     assert select("<svg><xlink:m><g>", "g").canonicalize() == expected
+
+
+def test_xlink_element_is_read_again_in_the_tree_it_moves_into() -> None:
+    svg = _one("<svg><xlink:m><g>", "svg")
+    assert svg.canonicalize() == b'<svg xmlns="http://www.w3.org/2000/svg"><g></g></svg>'
+    moved = _in_xml(svg)
+    assert moved.canonicalize() == (
+        b'<svg xmlns="http://www.w3.org/2000/svg"><xlink:m xmlns:xlink="http://www.w3.org/1999/xlink"><g></g></xlink:m>'
+        b"</svg>"
+    )
+    body = _one("<p>", "body")
+    body.append(moved)
+    assert body.children[-1].canonicalize() == b'<svg xmlns="http://www.w3.org/2000/svg"><g></g></svg>'
 
 
 @pytest.mark.parametrize(

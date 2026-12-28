@@ -138,7 +138,7 @@ static int c14n_has_xlink(th_tree *tree, const th_node *node, int visible_only) 
 static int c14n_xlink_in_scope(th_tree *tree, th_node *node) {
     for (th_node *scan = node; scan != NULL; scan = scan->parent) {
         if (c14n_has_xlink(tree, scan, 0) &&
-            (scan->atom != TH_TAG_UNKNOWN || ser_xml_tree_name_class(tree, scan) == TH_XML_NAME_BARE)) {
+            (scan->atom != TH_TAG_UNKNOWN || ser_xml_element_name_class(tree, scan) == TH_XML_NAME_BARE)) {
             return 1;
         }
     }
@@ -589,14 +589,14 @@ static TH_TREE_INLINE th_node *c14n_step(sbuf *out, th_tree *tree, th_node *node
     case TH_NODE_ELEMENT: {
         /* a tree that declares no prefix binds none, so a prefixed name is left out with one XML cannot spell */
         if (left_outs == NULL) {
-            if (node->atom == TH_TAG_UNKNOWN && ser_xml_tree_name_class(tree, node) != TH_XML_NAME_BARE) {
+            if (node->atom == TH_TAG_UNKNOWN && ser_xml_element_name_class(tree, node) != TH_XML_NAME_BARE) {
                 c14n_walk_leaving_out(out, tree, node, apex, opts, xlink_binding);
                 return NULL;
             }
             c14n_open_tag(out, tree, node, apex, opts, xlink_binding);
         } else {
             const c14n_left_out *left_out = c14n_left_out_of(left_outs, node->parent);
-            if (node->atom == TH_TAG_UNKNOWN && ser_xml_tree_name_class(tree, node) != TH_XML_NAME_BARE) {
+            if (node->atom == TH_TAG_UNKNOWN && ser_xml_element_name_class(tree, node) != TH_XML_NAME_BARE) {
                 if (node->first_child == NULL) {
                     break;
                 }
