@@ -187,6 +187,10 @@ static int attr_name_prefix_declared(const char *bytes, Py_ssize_t len) {
     return prefix_len != 5 || memcmp(bytes, "xlink", 5) != 0;
 }
 
+static int attr_name_prefix_reserved(const char *bytes, Py_ssize_t len) {
+    return (len > 4 && memcmp(bytes, "xml:", 4) == 0) || (len > 6 && memcmp(bytes, "xlink:", 6) == 0);
+}
+
 /* Add a name the table does not hold, hashed to hash under the table's current hash.
    Out of line, since a tree adds each name once and looks it up for every element. */
 TH_NOINLINE uint32_t intern_attr_insert(th_tree *tree, const char *bytes, Py_ssize_t len, uint32_t hash) {
@@ -194,6 +198,8 @@ TH_NOINLINE uint32_t intern_attr_insert(th_tree *tree, const char *bytes, Py_ssi
         tree->has_prefix_decl = 1;
     } else if (attr_name_prefix_declared(bytes, len)) {
         tree->has_prefixed_attr = 1;
+    } else if (attr_name_prefix_reserved(bytes, len)) {
+        tree->has_reserved_attr = 1;
     }
     if (attr_table_reserve(tree) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return TH_ATTR_UNKNOWN;         /* GCOVR_EXCL_LINE: allocation-failure path */

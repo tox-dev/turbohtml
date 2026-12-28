@@ -111,8 +111,9 @@ static int c14n_name_is_xlink(const char *name, Py_ssize_t len) {
 }
 
 /* Whether an element's tag name or any of its attribute names is xlink:-prefixed, which is
-   what binds the xlink prefix on it in turbohtml's infoset. A non-element (a document or
-   content ancestor on the scope walk) binds nothing. */
+   what binds the xlink prefix on it in turbohtml's infoset; an HTML tree's xlink: attribute in no
+   namespace binds nothing. A non-element (a document or content ancestor on the scope walk) binds
+   nothing. */
 static int c14n_has_xlink(th_tree *tree, const th_node *node, int visible_only) {
     if (node->type != TH_NODE_ELEMENT) {
         return 0;
@@ -121,7 +122,8 @@ static int c14n_has_xlink(th_tree *tree, const th_node *node, int visible_only) 
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
         if (name_len >= 6 && memcmp(name, "xlink:", 6) == 0 &&
-            (!visible_only || ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom))) {
+            (!visible_only || ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom)) &&
+            !ser_xml_attr_reserved_unnamespaced(tree, node, name, name_len)) {
             return 1;
         }
     }
@@ -136,7 +138,7 @@ static int c14n_has_xlink(th_tree *tree, const th_node *node, int visible_only) 
 static int c14n_xlink_in_scope(th_tree *tree, th_node *node) {
     for (th_node *scan = node; scan != NULL; scan = scan->parent) {
         if (c14n_has_xlink(tree, scan, 0) &&
-            (scan->atom != TH_TAG_UNKNOWN || ser_xml_element_name_class(scan) == TH_XML_NAME_BARE)) {
+            (scan->atom != TH_TAG_UNKNOWN || ser_xml_element_name_class(tree, scan) == TH_XML_NAME_BARE)) {
             return 1;
         }
     }
@@ -382,7 +384,8 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
-        if (c14n_name_is_nsdecl(name, name_len) || !ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom)) {
+        if (c14n_name_is_nsdecl(name, name_len) || !ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom) ||
+            ser_xml_attr_reserved_unnamespaced(tree, node, name, name_len)) {
             continue;
         }
         attrs[count] = c14n_make_ref(name, name_len, node->attrs[index].value, node->attrs[index].value_len, ranks);
@@ -400,6 +403,9 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
             for (Py_ssize_t index = 0; index < anc->attr_count; index++) {
                 Py_ssize_t name_len;
                 const char *name = th_attr_name(tree, anc->attrs[index].name_atom, &name_len);
+                if (ser_xml_attr_reserved_unnamespaced(tree, anc, name, name_len)) {
+                    continue;
+                }
                 needs_base_fixup |= name_len == 8 && memcmp(name, "xml:base", 8) == 0;
                 if (name_len <= 4 || memcmp(name, "xml:", 4) != 0 ||
                     !ser_xml_attr_name_wellformed(tree, anc->attrs[index].name_atom)) {
@@ -583,14 +589,14 @@ static TH_TREE_INLINE th_node *c14n_step(sbuf *out, th_tree *tree, th_node *node
     case TH_NODE_ELEMENT: {
         /* a tree that declares no prefix binds none, so a prefixed name is left out with one XML cannot spell */
         if (left_outs == NULL) {
-            if (node->atom == TH_TAG_UNKNOWN && ser_xml_element_name_class(node) != TH_XML_NAME_BARE) {
+            if (node->atom == TH_TAG_UNKNOWN && ser_xml_element_name_class(tree, node) != TH_XML_NAME_BARE) {
                 c14n_walk_leaving_out(out, tree, node, apex, opts, xlink_binding);
                 return NULL;
             }
             c14n_open_tag(out, tree, node, apex, opts, xlink_binding);
         } else {
             const c14n_left_out *left_out = c14n_left_out_of(left_outs, node->parent);
-            if (node->atom == TH_TAG_UNKNOWN && ser_xml_element_name_class(node) != TH_XML_NAME_BARE) {
+            if (node->atom == TH_TAG_UNKNOWN && ser_xml_element_name_class(tree, node) != TH_XML_NAME_BARE) {
                 if (node->first_child == NULL) {
                     break;
                 }

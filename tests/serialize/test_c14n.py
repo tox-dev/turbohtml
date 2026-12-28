@@ -38,8 +38,8 @@ def _one(markup: str, selector: str) -> Element:
 
 
 def _moved_tree(markup: str) -> Document:
-    # an HTML parse's xmlns:P attributes declare nothing, but an XML tree the elements move into reads them as
-    # declarations
+    # an HTML parse's xmlns:P, xml:* and xlink:* attributes and its xml:x and xlink:x elements are in no namespace by
+    # their prefix, but an XML tree the elements move into reads each by its prefix
     holder = parse_xml("<w/>")
     body = parse(markup).select_one("body")
     assert holder.root is not None
@@ -311,6 +311,12 @@ def test_xml_canonicalize_drops_assigned_invalid_attribute_names(options: Canoni
     apex.attrs["q:a:b"] = "bad"
     apex.attrs["1"] = "bad"
     assert apex.canonicalize(options) == expected
+
+
+def test_xml_canonicalize_drops_assigned_invalid_xml_attribute_of_an_ancestor() -> None:
+    document = parse_xml('<p xml:lang="en"><b>t</b></p>')
+    document.select("p")[0].attrs["xml:a:b"] = "bad"
+    assert document.select("b")[0].canonicalize() == b'<b xml:lang="en">t</b>'
 
 
 def test_processing_instruction_with_data() -> None:
@@ -1102,18 +1108,48 @@ def test_left_out_xlink_tag_binds_nothing(markup: str, options: Canonical) -> No
     assert _one(markup, "g").canonicalize(options) == b'<g xmlns="http://www.w3.org/2000/svg"></g>'
 
 
-def test_written_xlink_tag_binds_subtree() -> None:
-    assert _one("<svg><xlink:m><g>", "g").canonicalize() == (
-        b'<g xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"></g>'
-    )
+@pytest.mark.parametrize(
+    ("select", "expected"),
+    [
+        pytest.param(_one, b'<g xmlns="http://www.w3.org/2000/svg"></g>', id="html"),
+        pytest.param(
+            _moved,
+            b'<g xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"></g>',
+            id="moved-html",
+        ),
+    ],
+)
+def test_xlink_tag_binds_subtree_only_in_an_xml_tree(select: Callable[[str, str], Element], expected: bytes) -> None:
+    assert select("<svg><xlink:m><g>", "g").canonicalize() == expected
 
 
-def test_exclusive_forced_xlink_on_apex_covers_tag_child() -> None:
-    node: Final[Element] = _one('<p xlink:svg="w"><a><xlink:desc></xlink:desc></p>', "a")
-    assert node.canonicalize(Canonical(exclusive=True, inclusive_ns_prefixes=("xlink",))) == (
-        b'<a xmlns="http://www.w3.org/1999/xhtml" xmlns:xlink="http://www.w3.org/1999/xlink"><xlink:desc>'
-        b"</xlink:desc></a>"
+def test_xlink_element_is_read_again_in_the_tree_it_moves_into() -> None:
+    svg = _one("<svg><xlink:m><g>", "svg")
+    assert svg.canonicalize() == b'<svg xmlns="http://www.w3.org/2000/svg"><g></g></svg>'
+    moved = _in_xml(svg)
+    assert moved.canonicalize() == (
+        b'<svg xmlns="http://www.w3.org/2000/svg"><xlink:m xmlns:xlink="http://www.w3.org/1999/xlink"><g></g></xlink:m>'
+        b"</svg>"
     )
+    body = _one("<p>", "body")
+    body.append(moved)
+    assert body.children[-1].canonicalize() == b'<svg xmlns="http://www.w3.org/2000/svg"><g></g></svg>'
+
+
+@pytest.mark.parametrize(
+    ("select", "expected"),
+    [
+        pytest.param(_one, f"<a{_XHTML}></a>".encode(), id="html"),
+        pytest.param(
+            _moved, b'<a xmlns:xlink="http://www.w3.org/1999/xlink"><xlink:desc></xlink:desc></a>', id="moved-html"
+        ),
+    ],
+)
+def test_exclusive_forced_xlink_on_apex_covers_tag_child(
+    select: Callable[[str, str], Element], expected: bytes
+) -> None:
+    node: Final[Element] = select('<p xlink:svg="w"><a><xlink:desc></xlink:desc></p>', "a")
+    assert node.canonicalize(Canonical(exclusive=True, inclusive_ns_prefixes=("xlink",))) == expected
 
 
 @pytest.mark.parametrize(
@@ -1131,6 +1167,21 @@ def test_exclusive_forced_xlink_on_apex_covers_tag_child() -> None:
 def test_moved_html_c14n_rejects_rendered_relative_namespace(source: str, selector: str, options: Canonical) -> None:
     with pytest.raises(ValueError, match="relative namespace URI cannot be canonicalized"):
         _moved(source, selector).canonicalize(options)
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        pytest.param(Canonical(), b'<r xmlns:z="urn:z"><div><svg></svg></div></r>', id="inclusive"),
+        pytest.param(Canonical(exclusive=True), b"<r><div><svg></svg></div></r>", id="exclusive"),
+    ],
+)
+def test_moved_html_c14n_compares_empty_declarations_of_one_prefix(options: Canonical, expected: bytes) -> None:
+    # the two empty values have no storage to compare, which an undefined-behaviour sanitizer reported
+    document = parse_xml('<r xmlns:z="urn:z"/>')
+    assert document.root is not None
+    document.root.append(_one('<div xmlns:p=""><svg xmlns:p=""></svg></div>', "div"))
+    assert document.canonicalize(options) == expected
 
 
 def test_exclusive_moved_html_c14n_drops_unused_relative_namespace() -> None:
@@ -1231,13 +1282,18 @@ _SVG_ELEMENT: Final[bytes] = b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'
         ),
         pytest.param(
             "<p xml:lang='en' xlink:href='x'><xlink:m>",
-            b'<body xmlns="http://www.w3.org/1999/xhtml"><p xmlns:xlink="http://www.w3.org/1999/xlink" '
-            b'xlink:href="x" xml:lang="en"><xlink:m></xlink:m></p></body>',
-            id="xml-and-xlink",
+            b'<body xmlns="http://www.w3.org/1999/xhtml"><p></p></body>',
+            id="xml-and-xlink-of-an-html-element",
+        ),
+        pytest.param(
+            "<svg xml:lang='en' xml:base='b' xlink:href='x' xlink:m='y'><xlink:m xml:space='preserve'>z",
+            f"<body{_XHTML}>".encode() + b'<svg xmlns="http://www.w3.org/2000/svg" '
+            b'xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="x" xml:lang="en">z</svg></body>',
+            id="xml-and-xlink-of-a-foreign-element",
         ),
         pytest.param(
             "<p :a=1 xml:lang=en foo:bar=x><svg xlink:href=y foo:baz=z>",
-            b'<body xmlns="http://www.w3.org/1999/xhtml"><p xml:lang="en"><svg xmlns="http://www.w3.org/2000/svg" '
+            b'<body xmlns="http://www.w3.org/1999/xhtml"><p><svg xmlns="http://www.w3.org/2000/svg" '
             b'xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="y"></svg></p></body>',
             id="beside-unbound",
         ),
@@ -2350,11 +2406,11 @@ def test_xml_c14n_1_0_does_not_fix_ancestor_base() -> None:
     assert node.canonicalize(Canonical(version="1.0")) == b'<a xml:base="../x"></a>'
 
 
-def test_html_c14n_1_1_fixes_ancestor_base() -> None:
-    node = _one('<div xml:base="something/else"><section xml:base="bar/"><p xml:base="foo">x</p></section></div>', "p")
-    assert node.canonicalize(Canonical(version="1.1")) == (
-        b'<p xmlns="http://www.w3.org/1999/xhtml" xml:base="something/bar/foo">x</p>'
+def test_moved_html_c14n_1_1_fixes_ancestor_base() -> None:
+    node = _moved(
+        '<div xml:base="something/else"><section xml:base="bar/"><p xml:base="foo">x</p></section></div>', "p"
     )
+    assert node.canonicalize(Canonical(version="1.1")) == b'<p xml:base="something/bar/foo">x</p>'
 
 
 @pytest.mark.parametrize(
@@ -2386,9 +2442,9 @@ def test_xml_c14n_1_1_rejects_invalid_ancestor_base(bindings: str, attributes: s
         node.canonicalize(Canonical(version="1.1"))
 
 
-def test_html_c14n_1_1_rejects_invalid_ancestor_base_with_many_attributes() -> None:
+def test_moved_html_c14n_1_1_rejects_invalid_ancestor_base_with_many_attributes() -> None:
     attributes: Final[str] = " ".join(f'a{index}="x"' for index in range(33))
-    node = _one(f'<div xml:base="http://[bad"><p xml:base="x" {attributes}></p></div>', "p")
+    node = _moved(f'<div xml:base="http://[bad"><p xml:base="x" {attributes}></p></div>', "p")
     with pytest.raises(ValueError, match="Invalid IPv6 URL"):
         node.canonicalize(Canonical(version="1.1"))
 
@@ -2464,10 +2520,10 @@ def test_xml_c14n_1_1_rejects_invalid_outer_base_above_long_value(inner: list[st
         _fixed_base(["http://[::1/", *inner], apex)
 
 
-def test_html_c14n_1_1_joins_ancestor_bases_at_depth() -> None:
+def test_moved_html_c14n_1_1_joins_ancestor_bases_at_depth() -> None:
     wrapper: Final[str] = '<aside xml:base="ub/">'
-    node = _one(f"{wrapper * 120}<em></em>", "em")
-    assert node.canonicalize(Canonical(version="1.1")) == f'<em{_XHTML} xml:base="{"ub/" * 120}"></em>'.encode()
+    node = _moved(f"{wrapper * 120}<em></em>", "em")
+    assert node.canonicalize(Canonical(version="1.1")) == f'<em xml:base="{"ub/" * 120}"></em>'.encode()
 
 
 @pytest.mark.parametrize(
@@ -2475,7 +2531,7 @@ def test_html_c14n_1_1_joins_ancestor_bases_at_depth() -> None:
     [
         pytest.param(parse_xml, "seg/" * 5, "", (1500, 6000), id="xml"),
         # the HTML tree builder caps the depth at 512, so this case stays below it
-        pytest.param(parse, "seg/" * 250, "", (100, 400), id="html"),
+        pytest.param(_moved_tree, "seg/" * 250, "", (100, 400), id="moved-html"),
         pytest.param(parse_xml, "seg/" * 5, "http://h.example/", (1000, 4000), id="absolute"),
     ],
 )
@@ -2503,19 +2559,44 @@ def test_xml_c14n_doctype_node_is_empty() -> None:
 
 
 def test_inherited_attributes_skip_non_xml_ancestor_attributes() -> None:
-    node = _one("<div id=x xml:lang=en><p>y</p></div>", "p")
-    assert node.canonicalize() == b'<p xmlns="http://www.w3.org/1999/xhtml" xml:lang="en">y</p>'
+    node = _moved("<div id=x xml:lang=en><p>y</p></div>", "p")
+    assert node.canonicalize() == b'<p xml:lang="en">y</p>'
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        pytest.param(
+            "<div xml:lang=en xml:base=u xml:id=i><a xml:lang=fr xlink:href=h>x</a></div>",
+            f"<a{_XHTML}>x</a>",
+            id="html-elements",
+        ),
+        pytest.param(
+            "<svg xml:lang=en xml:base=u xml:id=i><g><a xml:space=preserve>x</a></g></svg>",
+            '<a xmlns="http://www.w3.org/2000/svg" xml:lang="en" xml:space="preserve">x</a>',
+            id="foreign-elements",
+        ),
+        pytest.param(
+            "<math xml:lang=en><mi><a xml:lang=fr>x</a></mi></math>",
+            f'<a{_XHTML} xml:lang="en">x</a>',
+            id="html-element-below-a-foreign-one",
+        ),
+    ],
+)
+def test_html_c14n_keeps_only_xml_attributes_the_parser_put_in_the_xml_namespace(
+    markup: str, expected: str, version: Literal["1.0", "1.1"]
+) -> None:
+    assert _one(markup, "a").canonicalize(Canonical(version=version)) == expected.encode()
 
 
 def test_exclusive_omits_ancestor_xml_attributes() -> None:
-    node = _one(
+    node = _moved(
         '<div xml:lang="en" xml:base="urn:root" xml:mode="x">'
         '<section xml:space="preserve"><p xml:lang="fr">x</p></section></div>',
         "p",
     )
-    assert node.canonicalize(Canonical(exclusive=True)) == (
-        b'<p xmlns="http://www.w3.org/1999/xhtml" xml:lang="fr">x</p>'
-    )
+    assert node.canonicalize(Canonical(exclusive=True)) == b'<p xml:lang="fr">x</p>'
 
 
 def test_doctype_node_canonicalizes_to_nothing() -> None:
@@ -2553,61 +2634,54 @@ def test_versions_coincide_for_a_complete_subtree() -> None:
 
 
 def test_1_0_inherits_ancestor_xml_attributes_onto_apex() -> None:
-    node = _one("<div xml:lang=en xml:space=preserve xml:id=root><section><p/></section></div>", "section")
+    node = _moved("<div xml:lang=en xml:space=preserve xml:id=root><section><p/></section></div>", "section")
     assert node.canonicalize(Canonical(version="1.0")) == (
-        b'<section xmlns="http://www.w3.org/1999/xhtml" xml:id="root" xml:lang="en" xml:space="preserve"><p></p>'
-        b"</section>"
+        b'<section xml:id="root" xml:lang="en" xml:space="preserve"><p></p></section>'
     )
 
 
 def test_1_1_excludes_inherited_xml_id() -> None:
-    node = _one("<div xml:lang=en xml:id=root><section><p/></section></div>", "section")
-    assert node.canonicalize(Canonical(version="1.1")) == (
-        b'<section xmlns="http://www.w3.org/1999/xhtml" xml:lang="en"><p></p></section>'
-    )
+    node = _moved("<div xml:lang=en xml:id=root><section><p/></section></div>", "section")
+    assert node.canonicalize(Canonical(version="1.1")) == b'<section xml:lang="en"><p></p></section>'
 
 
 def test_apex_own_xml_id_survives_under_1_1() -> None:
-    node = _one("<div xml:lang=en><p xml:id=self>hi</p></div>", "p")
-    assert node.canonicalize(Canonical(version="1.1")) == (
-        b'<p xmlns="http://www.w3.org/1999/xhtml" xml:id="self" xml:lang="en">hi</p>'
-    )
+    node = _moved("<div xml:lang=en><p xml:id=self>hi</p></div>", "p")
+    assert node.canonicalize(Canonical(version="1.1")) == b'<p xml:id="self" xml:lang="en">hi</p>'
 
 
 def test_nearest_ancestor_xml_value_wins() -> None:
-    node = _one("<div xml:lang=en><span xml:lang=fr><p>x</p></span></div>", "p")
-    assert node.canonicalize() == b'<p xmlns="http://www.w3.org/1999/xhtml" xml:lang="fr">x</p>'
+    node = _moved("<div xml:lang=en><span xml:lang=fr><p>x</p></span></div>", "p")
+    assert node.canonicalize() == b'<p xml:lang="fr">x</p>'
 
 
 def test_distinct_same_length_xml_attributes_both_inherit() -> None:
-    node = _one("<div xml:lang=en><span xml:base=u><p>x</p></span></div>", "p")
-    assert node.canonicalize() == b'<p xmlns="http://www.w3.org/1999/xhtml" xml:base="u" xml:lang="en">x</p>'
+    node = _moved("<div xml:lang=en><span xml:base=u><p>x</p></span></div>", "p")
+    assert node.canonicalize() == b'<p xml:base="u" xml:lang="en">x</p>'
 
 
 def test_1_1_does_not_inherit_other_xml_attribute() -> None:
-    node = _one("<div xml:xx=v><p>x</p></div>", "p")
-    assert node.canonicalize(Canonical(version="1.1")) == b'<p xmlns="http://www.w3.org/1999/xhtml">x</p>'
+    node = _moved("<div xml:xx=v><p>x</p></div>", "p")
+    assert node.canonicalize(Canonical(version="1.1")) == b"<p>x</p>"
 
 
 def test_1_1_keeps_only_named_inherited_attributes() -> None:
-    node = _one(
+    node = _moved(
         '<div xml:lang="en" xml:base="urn:root" xml:space="preserve" xml:mode="x" xml:shade="x"><p>x</p></div>', "p"
     )
     assert node.canonicalize(Canonical(version="1.1")) == (
-        b'<p xmlns="http://www.w3.org/1999/xhtml" xml:base="urn:root" xml:lang="en" xml:space="preserve">x</p>'
+        b'<p xml:base="urn:root" xml:lang="en" xml:space="preserve">x</p>'
     )
 
 
 def test_apex_does_not_reinherit_its_own_xml_attribute() -> None:
-    node = _one("<div xml:lang=en><p xml:lang=fr>x</p></div>", "p")
+    node = _moved("<div xml:lang=en><p xml:lang=fr>x</p></div>", "p")
     assert node.canonicalize().count(b"xml:lang") == 1
 
 
 def test_apex_rebases_own_xml_base_past_other_attributes() -> None:
-    node = _one('<div xml:base="http://h.example/d/"><p tabindex="1" xml:base="x/">x</p></div>', "p")
-    assert node.canonicalize(Canonical(version="1.1")) == (
-        b'<p xmlns="http://www.w3.org/1999/xhtml" tabindex="1" xml:base="http://h.example/d/x/">x</p>'
-    )
+    node = _moved('<div xml:base="http://h.example/d/"><p tabindex="1" xml:base="x/">x</p></div>', "p")
+    assert node.canonicalize(Canonical(version="1.1")) == b'<p tabindex="1" xml:base="http://h.example/d/x/">x</p>'
 
 
 def test_apex_takes_the_nearest_of_many_inherited_xml_attributes() -> None:
@@ -2615,16 +2689,16 @@ def test_apex_takes_the_nearest_of_many_inherited_xml_attributes() -> None:
     far: Final[str] = " ".join(f"xml:n{index}=far" for index in range(count))
     near: Final[str] = " ".join(f"xml:n{index}=near" for index in range(0, count, 2))
     own: Final[str] = " ".join(f"xml:n{index}=own" for index in range(0, count, 4))
-    node = _one(f"<div {far} n=div><section {near}><p {own} n=p>x</p></section></div>", "p")
+    node = _moved(f"<div {far} n=div><section {near}><p {own} n=p>x</p></section></div>", "p")
     values: Final[dict[str, str]] = {f"n{index}": ("own", "far", "near", "far")[index % 4] for index in range(count)}
     expected: Final[str] = " ".join(f'xml:{name}="{values[name]}"' for name in sorted(values))
-    assert node.canonicalize() == f'<p{_XHTML} n="p" {expected}>x</p>'.encode()
+    assert node.canonicalize() == f'<p n="p" {expected}>x</p>'.encode()
 
 
 def test_apex_inherits_many_xml_attributes_in_linear_time(work_steps: WorkSteps) -> None:
     def apex(count: int) -> Callable[[], bytes]:
         inherited: Final[str] = " ".join(f"xml:a{index}" for index in range(count))
-        return _one(f"<div {inherited}><p>x</p></div>", "p").canonicalize
+        return _moved(f"<div {inherited}><p>x</p></div>", "p").canonicalize
 
     work_steps.assert_linear(apex, (500, 2000))
 
@@ -3019,8 +3093,7 @@ def test_xml_c14n_namespaced_documents_keep_their_canonical_form(
 
 @pytest.mark.parametrize("version", ["1.0", "1.1"])
 def test_left_out_apex_inherited_xml_attribute_allowance(version: Literal["1.0", "1.1"]) -> None:
-    content = parse(f'<x"y id=content xml:lang="{"a" * 4000}">{"<p class=c>" * 300}').select_one("#content")
-    assert content is not None
+    content = _one(f'<svg><x"y id=content xml:lang="{"a" * 4000}">{"<g class=c></g>" * 300}', "#content")
     with pytest.raises(ValueError, match="namespace declarations repeated"):
         content.canonicalize(Canonical(version=version))
 
@@ -3028,10 +3101,9 @@ def test_left_out_apex_inherited_xml_attribute_allowance(version: Literal["1.0",
 @pytest.mark.parametrize("version", ["1.0", "1.1"])
 def test_writable_apex_keeps_inherited_xml_attribute_once(version: Literal["1.0", "1.1"]) -> None:
     language = "a" * 1000
-    content = parse(f'<x-y id=content xml:lang="{language}">{"<p>" * 300}</x-y>').select_one("#content")
-    assert content is not None
+    content = _one(f'<svg><x-y id=content xml:lang="{language}">{"<g></g>" * 300}</x-y>', "#content")
     assert content.canonicalize(Canonical(version=version)) == (
-        f'<x-y{_XHTML} id="content" xml:lang="{language}">{"<p></p>" * 300}</x-y>'.encode()
+        f'<x-y xmlns="http://www.w3.org/2000/svg" id="content" xml:lang="{language}">{"<g></g>" * 300}</x-y>'.encode()
     )
 
 
@@ -3065,10 +3137,10 @@ def test_scoped_left_out_apex_inherited_xml_attribute_allowance() -> None:
     "build",
     [
         pytest.param(
-            lambda: _one(
+            lambda: _moved(
                 f'<x"y id=content xml:base="http://e/{"a" * 4000}/">{"<p class=c xml:base=b></p>" * 300}', "#content"
             ),
-            id="html",
+            id="moved-html",
         ),
         pytest.param(
             lambda: _xml_left_out_apex(f'xml:base="http://e/{"a" * 1000}/"', {"c": "c", "xml:base": "b"}), id="xml"
@@ -3096,9 +3168,9 @@ def _xml_left_out_apex_with_clones() -> Node:
     ("build", "declared"),
     [
         pytest.param(
-            lambda: _one(f'<x"y id=content xml:lang="{_SHORT_LANGUAGE}">{_CLONED_FORMATTING}', "#content"),
-            _XHTML,
-            id="html",
+            lambda: _moved(f'<x"y id=content xml:lang="{_SHORT_LANGUAGE}">{_CLONED_FORMATTING}', "#content"),
+            "",
+            id="moved-html",
         ),
         pytest.param(_xml_left_out_apex_with_clones, ' xmlns:p="urn:p"', id="xml"),
     ],
@@ -3120,8 +3192,8 @@ _LONG_LANGUAGE: Final[str] = "a" * (70 * 1024)
     ("build", "expected"),
     [
         pytest.param(
-            lambda: _one(f'<div xml:lang="{_LONG_LANGUAGE}"><p id=t>x</p></div>', "#t"),
-            f'<p{_XHTML} id="t" xml:lang="{_LONG_LANGUAGE}">x</p>',
+            lambda: _one(f'<svg><g xml:lang="{_LONG_LANGUAGE}"><g id=t>x</g></g>', "#t"),
+            f'<g xmlns="http://www.w3.org/2000/svg" id="t" xml:lang="{_LONG_LANGUAGE}">x</g>',
             id="html",
         ),
         pytest.param(

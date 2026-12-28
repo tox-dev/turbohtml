@@ -386,6 +386,15 @@ def test_minify_xml_copies_declarations_of_a_left_out_element_inside_raw_text() 
     )
 
 
+def test_minify_xml_keeps_xml_and_xlink_names_inside_raw_text() -> None:
+    attrs = {"xml:base": "b", "xlink:href": "h", "xml:lang": "l"}
+    node = Element("div", children=[Element("script", children=[Element("xlink:s", attrs, children=[Text("x")])])])
+    assert node.serialize(Html(xml=True, layout=Minify())) == (
+        '<div><script><xlink:s xmlns:xlink="http://www.w3.org/1999/xlink" xml:base="b" xlink:href="h" xml:lang="l">x'
+        "</xlink:s></script></div>"
+    )
+
+
 def test_escaped_declaration_copies_count_toward_allowance() -> None:
     # each child's text funds less than its escaped copies add and more than the unescaped estimate leaves out, so the
     # allowance runs out between the estimate and the escaped count
