@@ -2762,19 +2762,23 @@ static void xsd_check_identities(valctx *ctx, th_node *root) {
 static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node *simpletype, const Py_UCS4 *value,
                             Py_ssize_t len, int item);
 
-/* A list is valid when each of its items is valid against the item type. Its items are read from the value as written:
-   checking one may normalize into the buffer the collapsed copy is made in, so that copy is only made afterwards, for
-   the facets of the list. The length facets count items. */
-static int xsd_check_list(valctx *ctx, th_node *node, const xfacet_entry *list, const xfacet_entry *entry,
-                          const Py_UCS4 *value, Py_ssize_t len) {
-    th_schema *schema = ctx->schema;
-    const int want_key = ctx->want_key;
-    const Py_ssize_t key_start = schema->key_len;
-    /* a list's key is its items' keys, each after its length */
-    Py_UCS4 *opening = want_key || entry->levels.enum_count > 0 ? dt_key_room(schema, 1) : NULL;
-    if (opening != NULL) {
-        *opening = 'L';
+/* Whether a value is written as one of the enumerations of every level, as the level keeps them: a list's collapsed,
+   a union's as written. Such a value needs no key. */
+static int xsd_texts_listed(const facet_levels *levels, const Py_UCS4 *value, Py_ssize_t len) {
+    const strspan text = {value, len, NULL};
+    const facet_level *resume = NULL;
+    for (const facet_level *level = facet_level_enter(levels->enums, &resume); level != NULL;
+         level = facet_level_step(level, &resume)) {
+        const facet_checked *checked = level->set->checked;
+        if (checked == NULL || !dt_key_listed(checked->texts, level->set->enum_count, &text)) {
+            return 0;
+        }
     }
+    return 1;
+}
+
+/* Whether each item of a list is valid against the item type, the items read from the value as written. */
+static int xsd_check_items(valctx *ctx, th_node *node, const xsd_member *item, const Py_UCS4 *value, Py_ssize_t len) {
     int ok = 1;
     for (Py_ssize_t at = 0; at < len;) {
         if (is_xml_space(value[at])) {
@@ -2782,32 +2786,77 @@ static int xsd_check_list(valctx *ctx, th_node *node, const xfacet_entry *list, 
             continue;
         }
         const Py_ssize_t end = xsd_name_end(value, len, at);
-        ctx->want_key = opening != NULL;
+        if (xsd_check_simple(ctx, node, item->builtin, item->type, value + at, end - at, 1) < 0) {
+            ok = 0;
+        }
+        at = end;
+    }
+    return ok;
+}
+
+/* xsd_check_items, leaving the list's key in the key buffer: 'L', then each item's key after its length. */
+static int xsd_check_item_keys(valctx *ctx, th_node *node, const xsd_member *item, const Py_UCS4 *value,
+                               Py_ssize_t len) {
+    th_schema *schema = ctx->schema;
+    const int want_key = ctx->want_key;
+    Py_UCS4 *opening = dt_key_room(schema, 1);
+    if (opening == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return 0;          /* GCOVR_EXCL_LINE */
+    }
+    *opening = 'L';
+    int ok = 1;
+    ctx->want_key = 1;
+    for (Py_ssize_t at = 0; at < len;) {
+        if (is_xml_space(value[at])) {
+            at++;
+            continue;
+        }
+        const Py_ssize_t end = xsd_name_end(value, len, at);
         /* the length goes in once the item's key is written, which may move the buffer */
         const Py_ssize_t length_at = schema->key_len;
-        if (opening != NULL && dt_key_room(schema, 2) == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-            ok = 0;                                              /* GCOVR_EXCL_LINE */
-            break;                                               /* GCOVR_EXCL_LINE */
+        if (dt_key_room(schema, 2) == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            ok = 0;                           /* GCOVR_EXCL_LINE */
+            break;                            /* GCOVR_EXCL_LINE */
         }
-        if (xsd_check_simple(ctx, node, list->members[0].builtin, list->members[0].type, value + at, end - at, 1) < 0) {
+        if (xsd_check_simple(ctx, node, item->builtin, item->type, value + at, end - at, 1) < 0) {
             ok = 0;
-        } else if (opening != NULL) {
+        } else {
             dt_key_item_length(schema->key_buffer + length_at, schema->key_len - length_at - 2);
         }
         at = end;
     }
     ctx->want_key = want_key;
+    return ok;
+}
+
+/* A list is valid when each of its items is valid against the item type. Its items are read from the value as written:
+   checking one may normalize into the buffer the collapsed copy is made in, so that copy is only made afterwards, for
+   the facets of the list. The length facets count items. A list needs its key, its items' keys, only when it is not
+   written as one of each enumeration's values: a value that already reads as its collapsed copy is looked up as it
+   stands, and one with more whitespace is keyed. */
+static int xsd_check_list(valctx *ctx, th_node *node, const xfacet_entry *list, const xfacet_entry *entry,
+                          const Py_UCS4 *value, Py_ssize_t len) {
+    th_schema *schema = ctx->schema;
+    const Py_ssize_t key_start = schema->key_len;
+    const int keyed = ctx->want_key || (entry->levels.enum_count > 0 && !xsd_texts_listed(&entry->levels, value, len));
+    int ok = keyed ? xsd_check_item_keys(ctx, node, &list->members[0], value, len)
+                   : xsd_check_items(ctx, node, &list->members[0], value, len);
     strspan key = {NULL, 0, NULL};
-    if (opening != NULL && ok) {
+    if (keyed && ok) {
         key = (strspan){schema->key_buffer + key_start, schema->key_len - key_start, NULL};
+    }
+    /* written as one of each enumeration's values, the list has met them all */
+    facet_levels levels = entry->levels;
+    if (!keyed) {
+        levels.enums = NULL;
+        levels.enum_count = 0;
     }
     Py_ssize_t norm_len = 0;
     const Py_UCS4 *norm = dt_normalize_ws(schema, 2, value, len, &norm_len);
-    if (!facet_check(ctx, node, &entry->facets, &entry->levels, norm, norm_len, dt_list_count(norm, norm_len),
-                     key.ptr != NULL ? &key : NULL)) {
+    if (!facet_check(ctx, node, &entry->facets, &levels, norm, norm_len, dt_list_count(norm, norm_len), &key, 0)) {
         ok = 0;
     }
-    if (!want_key) {
+    if (!ctx->want_key) {
         schema->key_len = key_start;
     }
     return ok ? 2 : -1;
@@ -2822,8 +2871,9 @@ static int xsd_check_union(valctx *ctx, th_node *node, const xfacet_entry *choic
     const Py_ssize_t error_count = ctx->error_count;
     const int collect_errors = ctx->collect_errors;
     const int want_key = ctx->want_key;
-    /* the value's key is the one the accepting member gives it: the primitives' value spaces are disjoint */
-    const int keyed = want_key || entry->levels.enum_count > 0;
+    /* the value's key is the one the accepting member gives it: the primitives' value spaces are disjoint; a value
+       written as one of each enumeration's values is that value, as the same member accepts it */
+    const int keyed = want_key || (entry->levels.enum_count > 0 && !xsd_texts_listed(&entry->levels, value, len));
     const Py_ssize_t key_start = schema->key_len;
     int ws = -1;
     ctx->collect_errors = 0;
@@ -2850,10 +2900,14 @@ static int xsd_check_union(valctx *ctx, th_node *node, const xfacet_entry *choic
     if (keyed) {
         key = (strspan){schema->key_buffer + key_start, schema->key_len - key_start, NULL};
     }
+    facet_levels levels = entry->levels;
+    if (!keyed) {
+        levels.enums = NULL;
+        levels.enum_count = 0;
+    }
     Py_ssize_t norm_len = len;
     const Py_UCS4 *norm = item ? value : dt_normalize_ws(schema, ws, value, len, &norm_len);
-    const int passed =
-        facet_check(ctx, node, &entry->facets, &entry->levels, norm, norm_len, norm_len, key.ptr != NULL ? &key : NULL);
+    const int passed = facet_check(ctx, node, &entry->facets, &levels, norm, norm_len, norm_len, &key, 0);
     if (!want_key) {
         schema->key_len = key_start;
     }
@@ -2894,18 +2948,23 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
         return -1;
     }
     const Py_ssize_t units = dt_is_list(facets->base_id) ? dt_list_count(norm, norm_len) : norm_len;
-    const Py_ssize_t key_start = schema->key_len;
-    const int keyed = ctx->want_key || levels->enum_count > 0;
-    if (keyed && dt_value_key(schema, facets->base_id, norm, norm_len) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
-        return -1;                                                            /* GCOVR_EXCL_LINE */
-    }
-    strspan key = {NULL, 0, NULL};
-    if (keyed) {
-        key = (strspan){schema->key_buffer + key_start, schema->key_len - key_start, NULL};
-    }
-    const int passed = facet_check(ctx, node, facets, levels, norm, norm_len, units, key.ptr != NULL ? &key : NULL);
-    if (!ctx->want_key) {
-        schema->key_len = key_start;
+    int passed;
+    if (ctx->want_key || levels->enum_count > 0) {
+        /* the key is made only when asked for, or when an enumeration does not list the value as written */
+        const Py_ssize_t key_start = schema->key_len;
+        strspan key = {NULL, 0, NULL};
+        if (ctx->want_key) {
+            if (dt_value_key(schema, facets->base_id, norm, norm_len) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
+                return -1;                                                   /* GCOVR_EXCL_LINE */
+            }
+            key = (strspan){schema->key_buffer + key_start, schema->key_len - key_start, NULL};
+        }
+        passed = facet_check(ctx, node, facets, levels, norm, norm_len, units, &key, 1);
+        if (!ctx->want_key) {
+            schema->key_len = key_start;
+        }
+    } else {
+        passed = facet_check(ctx, node, facets, levels, norm, norm_len, units, NULL, 1);
     }
     if (!passed) {
         return -1;
@@ -8419,7 +8478,8 @@ static int xsd_key_order(const void *left, const void *right) {
 /* The enumeration value of a derivation that is no value of its base, the base's own facets included (Datatypes
    4.3.5.4 enumeration valid restriction), or NULL. The base is the inline type a derivation narrows, else its named
    base, else the built-in its base attribute names. Once every value is one, the derivation keeps their keys, which
-   validation compares a value's key with: equal values match however they are written. A value whose check ran out of
+   validation compares a value's key with: equal values match however they are written; and their texts as the base
+   normalizes them, which a value written alike matches before any key is made. A value whose check ran out of
    pattern steps or stack has no key, and the derivation then compares values as written. *status is -1 when memory
    runs out.
 
@@ -8445,8 +8505,11 @@ static th_node *xsd_stray_enumeration(xsd_value_check *check, th_schema *schema,
     const int atomic = base == NULL || base->root == NULL;
     const facetset *nearest = atomic && base != NULL && base->levels.enums != NULL ? base->levels.enums->set : NULL;
     const facet_checked *known = nearest != NULL ? nearest->checked : NULL;
-    /* the whitespace rule the base checks a value with, as xsd_check_simple applies it */
-    const int ws = base != NULL ? base->facets.ws : dt_default_ws(entry->base_id);
+    /* the whitespace rule the base checks a value with, as xsd_check_simple and xsd_check_list apply it; a union's is
+       the member's that accepts the value, so its texts stay as written */
+    const int ws = !atomic        ? (base->root->variety == XSD_LIST ? 2 : -1)
+                   : base != NULL ? base->facets.ws
+                                  : dt_default_ws(entry->base_id);
     Py_ssize_t keyed = 0;
     for (th_node *facet = derivation->first_child; facet != NULL; facet = facet->next_sibling) {
         Py_ssize_t len = 0;
@@ -8473,7 +8536,8 @@ static th_node *xsd_stray_enumeration(xsd_value_check *check, th_schema *schema,
             continue;
         }
         Py_UCS4 *copy = arena_alloc(&schema->mem, (size_t)key.len * sizeof(Py_UCS4) + 1);
-        if (atomic) {
+        text = (strspan){value, len, NULL};
+        if (ws >= 0) {
             text.ptr = dt_normalize_ws_arena(&schema->mem, ws, value, len, &text.len);
         }
         if (copy == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
@@ -8485,15 +8549,12 @@ static th_node *xsd_stray_enumeration(xsd_value_check *check, th_schema *schema,
         keys[keyed++] = (strspan){copy, key.len, NULL};
     }
     if (keyed == entry->own->enum_count) {
-        /* sorted, a base's keys answer each value of a restriction that restates them in log steps */
+        /* sorted, the texts and keys answer a value, or each value of a restriction that restates them, in log steps */
         qsort(keys, (size_t)keyed, sizeof(strspan), xsd_key_order);
-        entry->own->keys = keys;
-        if (atomic) {
-            qsort(texts, (size_t)keyed, sizeof(strspan), xsd_key_order);
-            static const facet_levels none = {NULL, NULL, 0, 0};
-            *checked = (facet_checked){texts, base != NULL ? base->levels : none};
-            entry->own->checked = checked;
-        }
+        qsort(texts, (size_t)keyed, sizeof(strspan), xsd_key_order);
+        static const facet_levels none = {NULL, NULL, 0, 0};
+        *checked = (facet_checked){keys, texts, atomic && base != NULL ? base->levels : none};
+        entry->own->checked = checked;
     }
     return NULL;
 }

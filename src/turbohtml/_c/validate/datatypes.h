@@ -1332,8 +1332,7 @@ typedef struct facetset {
     int has_total_digits, has_fraction_digits;
     strspan *enums;
     Py_ssize_t enum_count, enum_cap;
-    const strspan *keys; /* the enumerations' value keys in dt_key_cmp order, once the schema has checked them */
-    const struct facet_checked *checked; /* what the enumerations passed, once the schema has checked them */
+    const struct facet_checked *checked; /* the enumerations' keys and texts, once the schema has checked them */
     strspan *patterns;
     Py_ssize_t pattern_count, pattern_cap;
     unsigned fixed; /* the FACET_FIX_ bits of the facets whose fixed attribute is true */
@@ -1930,10 +1929,11 @@ typedef struct {
     Py_ssize_t enum_count, pattern_count;
 } facet_levels;
 
-/* A derivation's enumeration values, each checked against the type it derives from and passed: the values as that
-   check normalized their whitespace, in dt_key_cmp order, and the levels of that type. */
+/* A derivation's enumeration values, each checked against the type it derives from and passed: their keys
+   (dt_value_key), the values as that check normalized their whitespace, and the levels of that type, the keys and texts
+   in dt_key_cmp order. A union's texts are as written: its members normalize a value each their own way. */
 typedef struct facet_checked {
-    const strspan *texts;
+    const strspan *keys, *texts;
     facet_levels below;
 } facet_checked;
 
@@ -1949,10 +1949,16 @@ static int pattern_step_matches(th_schema *schema, const strspan *patterns, Py_s
     return 0;
 }
 
-/* The order value keys sort in: the shorter first, then by their first differing character. */
+/* The order value keys and texts sort in: the shorter first, then a short one by its characters and a long one by its
+   bytes, which memcmp compares quicker. Sorting and searching need only a total order, and two spans compared alike
+   have one length. */
 static int dt_key_cmp(const strspan *left, const strspan *right) {
     if (left->len != right->len) {
         return left->len < right->len ? -1 : 1;
+    }
+    if (left->len >= 16) {
+        const int order = memcmp(left->ptr, right->ptr, (size_t)left->len * sizeof(Py_UCS4));
+        return (order > 0) - (order < 0);
     }
     for (Py_ssize_t index = 0; index < left->len; index++) {
         if (left->ptr[index] != right->ptr[index]) {
@@ -1962,25 +1968,46 @@ static int dt_key_cmp(const strspan *left, const strspan *right) {
     return 0;
 }
 
-/* Whether a value is one of a derivation's enumerations: by its key (dt_value_key) among the keys the schema sorted
-   when it has keyed the enumerations, else as written. */
-static int facet_enumerates(const facetset *set, const Py_UCS4 *value, Py_ssize_t len, const strspan *key) {
-    if (key != NULL && set->keys != NULL) {
-        Py_ssize_t low = 0, high = set->enum_count;
-        while (low < high) {
-            TH_WORK_STEP();
-            const Py_ssize_t middle = low + (high - low) / 2;
-            const int order = dt_key_cmp(key, &set->keys[middle]);
-            if (order == 0) {
-                return 1;
-            }
-            if (order < 0) {
-                high = middle;
-            } else {
-                low = middle + 1;
-            }
+/* Whether `probe` is among the `count` sorted spans. */
+static int dt_key_listed(const strspan *sorted, Py_ssize_t count, const strspan *probe) {
+    Py_ssize_t low = 0, high = count;
+    while (low < high) {
+        TH_WORK_STEP();
+        const Py_ssize_t middle = low + (high - low) / 2;
+        const int order = dt_key_cmp(probe, &sorted[middle]);
+        if (order == 0) {
+            return 1;
         }
-        return 0;
+        if (order < 0) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    return 0;
+}
+
+/* Whether a value, normalized as its type checks it, is one of a derivation's enumerations. Once the schema has checked
+   them, an atomic value of the built-in `key_id` written as one of them is equal to it, so the texts answer first, and
+   only on a miss is its key (dt_value_key) made and looked up among theirs. A list's or union's caller looks its texts
+   up and passes the key in `key`, with no pointer when it has none. Unchecked enumerations compare as written. A key
+   memory runs out for matches nothing; the arena records the failure. */
+static int facet_enumerates(th_schema *schema, const facetset *set, const Py_UCS4 *value, Py_ssize_t len, strspan *key,
+                            int key_id) {
+    const facet_checked *checked = set->checked;
+    if (checked != NULL) {
+        const strspan text = {value, len, NULL};
+        if (key_id >= 0 && dt_key_listed(checked->texts, set->enum_count, &text)) {
+            return 1;
+        }
+        if (key->ptr == NULL && key_id >= 0) {
+            const Py_ssize_t start = schema->key_len;
+            if (dt_value_key(schema, key_id, value, len) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return 0;                                       /* GCOVR_EXCL_LINE */
+            }
+            *key = (strspan){schema->key_buffer + start, schema->key_len - start, NULL};
+        }
+        return key->ptr != NULL && dt_key_listed(checked->keys, set->enum_count, key);
     }
     for (Py_ssize_t index = 0; index < set->enum_count; index++) {
         TH_WORK_STEP();
@@ -1993,11 +2020,12 @@ static int facet_enumerates(const facetset *set, const Py_UCS4 *value, Py_ssize_
 
 /* Apply every facet to the whitespace-normalized value, reporting each violation on `node`: the scalar facets of
    `facets`, then the enumerations and patterns of `levels` up to the tails ctx says it passed. `units` is what the
-   length facets measure: the characters of an atomic value, the items of a list. `key` is the value's key, or NULL when
-   it has none. Returns 1 when all pass.
+   length facets measure: the characters of an atomic value, the items of a list. `key` is the value's key, which an
+   atomic value (`atomic`) gets when an enumeration needs it, and which a list or union value that needs one comes with;
+   NULL when `levels` has no enumerations. Returns 1 when all pass.
  */
 static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const facet_levels *levels,
-                       const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units, const strspan *key) {
+                       const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units, strspan *key, int atomic) {
     int ok = 1;
     const int errors = facet_size_errors(facets, value, len, units);
     if (errors & FACET_LENGTH) {
@@ -2065,12 +2093,16 @@ static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const
     if (levels->enum_count > 0) {
         /* each derivation's enumeration is its value space (Datatypes 4.3.5), so a value is one of every level's */
         int matched = 1;
-        const facet_level *resume = NULL;
+        const facet_level *resume = NULL, *below = ctx->passed_enums;
         for (const facet_level *level = facet_level_enter(levels->enums, &resume);
-             level != NULL && (level != ctx->passed_enums || resume != NULL) && matched;
-             level = facet_level_step(level, &resume)) {
+             level != NULL && (level != below || resume != NULL) && matched; level = facet_level_step(level, &resume)) {
             TH_WORK_STEP();
-            matched = facet_enumerates(level->set, value, len, key);
+            matched = facet_enumerates(ctx->schema, level->set, value, len, key, atomic ? facets->base_id : -1);
+            /* the value equals one of the level's checked values, which is one of every enumeration it was checked
+               against: those of the levels from `below` on, once the walk is outside a referenced list */
+            if (matched && level->set->checked != NULL) {
+                below = level->set->checked->below.enums;
+            }
         }
         if (!matched) {
             report(ctx, node, "facet", "value is not one of the enumerated values");

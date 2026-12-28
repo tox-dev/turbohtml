@@ -12996,3 +12996,18 @@ def test_enumeration_check_out_of_pattern_steps_matches_as_written() -> None:
         "value is not one of the enumerated values",
         "value does not match the required pattern",
     ]
+
+
+def test_list_enumeration_check_out_of_pattern_steps_matches_as_written() -> None:
+    pattern = _restricts("p", "xs:string", '<xs:pattern value="(b?){300000}"/>')
+    # the list's enumeration value ran out of steps in its items' pattern, so the list compares values as written
+    value = "b" * 1000
+    enumeration = _restricts("q", "l", f'<xs:enumeration value="{value}"/>')
+    listed = f'<xs:simpleType name="l"><xs:list itemType="p"/></xs:simpleType>{enumeration}'
+    root = (
+        '<xs:element name="d"><xs:complexType><xs:sequence><xs:element name="r" type="q" maxOccurs="2"/>'
+        '<xs:element name="s" type="xs:string"/></xs:sequence></xs:complexType></xs:element>'
+    )
+    schema = XMLSchema(f"<xs:schema {_XS}>{pattern}{listed}{root}</xs:schema>")
+    result = schema.validate(parse_xml(f"<d><r>{value}</r><r>b b</r><s>{'x' * 10**6}</s></d>"))
+    assert [error.message for error in result.errors] == ["value is not one of the enumerated values"]
