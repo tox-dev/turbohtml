@@ -8347,7 +8347,7 @@ static unsigned xsd_applicable_facets(const xfacet_entry *entry) {
     const unsigned lengths = FACET_FIX_LENGTH | FACET_FIX_MIN_LENGTH | FACET_FIX_MAX_LENGTH;
     const unsigned bounds =
         FACET_FIX_MIN_INCLUSIVE | FACET_FIX_MAX_INCLUSIVE | FACET_FIX_MIN_EXCLUSIVE | FACET_FIX_MAX_EXCLUSIVE;
-    const unsigned common = FACET_FIX_WHITE_SPACE | XSD_FACET_ENUMERATION;
+    const unsigned common = (unsigned)FACET_FIX_WHITE_SPACE | (unsigned)XSD_FACET_ENUMERATION;
     const int variety = entry->root != NULL ? entry->root->variety : XSD_ATOMIC;
     if (variety == XSD_UNION) {
         return XSD_FACET_ENUMERATION;
