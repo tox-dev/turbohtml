@@ -398,7 +398,7 @@ static th_node *xsd_group_model(th_schema *schema, th_node *group_ref) {
 /* The xs:all a group ref resolves to, or NULL when its model group is not an xs:all. */
 static th_node *xsd_group_all(th_schema *schema, th_node *group_ref) {
     th_node *model = xsd_group_model(schema, group_ref);
-    return model != NULL && is_schema_el(schema, model, XSD_NS, "all") ? model : NULL;
+    return is_schema_el(schema, model, XSD_NS, "all") ? model : NULL;
 }
 
 /* The one list of a validate() call that each element refills with its attribute and element declarations: a list per
@@ -469,10 +469,7 @@ static void xsd_collect_edecls(th_schema *schema, th_node *particle, edecl_vec *
         return;
     }
     if (is_schema_el(schema, particle, XSD_NS, "group")) {
-        th_node *model = xsd_group_model(schema, particle);
-        if (model != NULL) {
-            xsd_collect_edecls(schema, model, vec);
-        }
+        xsd_collect_edecls(schema, xsd_group_model(schema, particle), vec);
         return;
     }
     const xchild_entry *members = xsd_child_entry(schema, particle);
@@ -782,10 +779,7 @@ static void xsd_match_once(th_schema *schema, th_tree *inst, th_node *particle, 
         return;
     }
     if (kind == XSD_GROUP) {
-        th_node *model = xsd_group_model(schema, particle);
-        if (model != NULL) {
-            xsd_match_once(schema, inst, model, children, in, out);
-        }
+        xsd_match_once(schema, inst, xsd_group_model(schema, particle), children, in, out);
         return;
     }
     if (kind == XSD_ANY) {
@@ -4042,9 +4036,7 @@ static int xsd_emptiable(th_schema *schema, unsigned char *memo, th_node **stack
         }
         if (own->kind == XSD_GROUP) {
             th_node *model = xsd_group_model(schema, node);
-            /* a group with no model group matches no content, as xsd_match_occurs reads it */
-            const unsigned char found =
-                model == NULL ? 2 : memo[xsd_xnode(schema, schema_node_qname(schema, model)) - schema->xnodes];
+            const unsigned char found = memo[xsd_xnode(schema, schema_node_qname(schema, model)) - schema->xnodes];
             if (found == 0) {
                 stack[depth] = model;
                 at[depth++] = 0;
@@ -8401,24 +8393,24 @@ static int xsd_check_values(th_schema *schema) {
     int reason = 0;
     th_node *decl = status == 0 ? xsd_stray_value_constraint(&check, schema, &reason, &status) : NULL;
     xsd_value_check_close(&check);
-    if (decl != NULL && status == 0) {
-        char name[256];
-        Py_ssize_t len = 0;
-        const Py_UCS4 *written = xsd_attr(schema->tree, decl, "name", &len);
-        if (written == NULL) {
-            written = xsd_attr(schema->tree, decl, "ref", &len);
-        }
-        const char *kind = is_schema_el(schema, decl, XSD_NS, "element") ? "element" : "attribute";
-        name_utf8(written, len, name, sizeof(name));
-        if (reason == 2) {
-            PyErr_Format(PyExc_ValueError, "%s '%s' is an ID, which takes no default or fixed value", kind, name);
-        } else {
-            PyErr_Format(PyExc_ValueError, "%s '%s' has a %s value its type does not allow", kind, name,
-                         reason ? "fixed" : "default");
-        }
-        status = -1;
+    if (status < 0 || decl == NULL) {
+        return status;
     }
-    return status;
+    char name[256];
+    Py_ssize_t len = 0;
+    const Py_UCS4 *written = xsd_attr(schema->tree, decl, "name", &len);
+    if (written == NULL) {
+        written = xsd_attr(schema->tree, decl, "ref", &len);
+    }
+    const char *kind = is_schema_el(schema, decl, XSD_NS, "element") ? "element" : "attribute";
+    name_utf8(written, len, name, sizeof(name));
+    if (reason == 2) {
+        PyErr_Format(PyExc_ValueError, "%s '%s' is an ID, which takes no default or fixed value", kind, name);
+    } else {
+        PyErr_Format(PyExc_ValueError, "%s '%s' has a %s value its type does not allow", kind, name,
+                     reason ? "fixed" : "default");
+    }
+    return -1;
 }
 
 /* Validation follows item and member types by C recursion, so a definition that leads back to itself, nests too deep
