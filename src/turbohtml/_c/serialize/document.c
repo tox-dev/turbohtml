@@ -1682,7 +1682,8 @@ SER_NOINLINE int ser_rawtext_written(sbuf *out, th_tree *tree, const th_node *no
 
 /* Enter element, whose tag the XML output leaves out, before its children are written in its place. Returns -1 on
    allocation failure. */
-static int ser_xml_unwrap_push(th_tree *tree, th_xml_unwrap *unwrap, const th_node *element, int prefixes) {
+static int ser_xml_unwrap_push(th_tree *tree, const th_serialize_opts *opts, const th_node *element) {
+    th_xml_unwrap *unwrap = opts->xml_unwrap;
     const th_xml_unwrap_frame *outer = ser_xml_unwrapped(unwrap, element->parent);
     th_xml_unwrap_frame frame = {element, outer != NULL ? outer->anchor : element->parent,
                                  outer != NULL ? outer->chain : unwrap->decls_len, unwrap->decls_len};
@@ -1694,8 +1695,8 @@ static int ser_xml_unwrap_push(th_tree *tree, th_xml_unwrap *unwrap, const th_no
     for (Py_ssize_t position = 0; position < element->attr_count; position++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, element->attrs[position].name_atom, &name_len);
-        if (!ser_xml_ns_name(name, name_len) ||
-            (!th_tree_is_xml(tree) && (prefixes != TH_XML_PREFIXES_KEEP || ser_xml_tree_binding(name, name_len)))) {
+        if (!ser_xml_ns_name(name, name_len) || (!th_tree_is_xml(tree) && (opts->xml_prefixes != TH_XML_PREFIXES_KEEP ||
+                                                                           ser_xml_tree_binding(name, name_len)))) {
             continue;
         }
         const th_node_attr **decls = ser_reserve(unwrap->decls, unwrap->decls_len, &unwrap->decls_cap, sizeof(*decls));
@@ -2189,10 +2190,9 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
             if (node->first_child == NULL) {
                 break;
             }
-            if (ser_xml_unwrap_push(tree, opts->xml_unwrap, node, opts->xml_prefixes) <
-                0) {             /* GCOVR_EXCL_BR_LINE: OOM */
-                out->failed = 1; /* GCOVR_EXCL_LINE: allocation-failure path */
-                return NULL;     /* GCOVR_EXCL_LINE: allocation-failure path */
+            if (ser_xml_unwrap_push(tree, opts, node) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+                out->failed = 1;                             /* GCOVR_EXCL_LINE: allocation-failure path */
+                return NULL;                                 /* GCOVR_EXCL_LINE: allocation-failure path */
             }
             descend = node->first_child;
             break;
