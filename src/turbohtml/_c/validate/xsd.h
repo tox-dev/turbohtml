@@ -1481,6 +1481,7 @@ static int xsd_gather_facets(th_schema *schema, xfacet_entry *entry, int content
 }
 
 static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, int kind);
+static int xsd_require_one_base(th_schema *schema, th_node *node);
 static int xsd_check_all_slot(th_schema *schema, th_node *node);
 static int xsd_record_facets(th_schema *schema, th_node *node, int content);
 static int xsd_child_kind(const qname *name);
@@ -1646,7 +1647,8 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
         }
     }
     if (xsd) {
-        if (xsd_check_names(schema, node, name, kind) < 0) {
+        if (xsd_check_names(schema, node, name, kind) < 0 ||
+            (kind == XSD_SIMPLE_TYPE && parent->kind == XSD_RESTRICTION && xsd_require_one_base(schema, node) < 0)) {
             return NULL;
         }
         if (kind == XSD_SIMPLE_CONTENT || kind == XSD_SIMPLE_TYPE) {
@@ -2116,7 +2118,7 @@ static int xsd_require_bare_extension(th_schema *schema, th_node *node) {
         if (!is_xsd_uri(name->uri, name->uri_len)) {
             continue;
         }
-        if (!xsd_fixable_facet(name->local, name->local_len) && !u_eq_ascii(name->local, name->local_len, "pattern") &&
+        if (facet_fix_bit(name->local, name->local_len) == 0 && !u_eq_ascii(name->local, name->local_len, "pattern") &&
             !u_eq_ascii(name->local, name->local_len, "enumeration") &&
             !u_eq_ascii(name->local, name->local_len, "simpleType")) {
             continue;
@@ -2149,6 +2151,20 @@ static int xsd_require_restricted(th_schema *schema, th_node *node) {
     return -1;
 }
 
+/* src-simple-type.2 again: a simple type's restriction takes a base attribute or an inline simpleType, "but not both".
+   Read at the inline type, which is rarer than the facets a scan of the restriction would step over. */
+static int xsd_require_one_base(th_schema *schema, th_node *node) {
+    th_node *restriction = node->parent;
+    Py_ssize_t base_len = 0;
+    if (xsd_attr(schema->tree, restriction, "base", &base_len) == NULL ||
+        !is_schema_el(schema, restriction->parent, XSD_NS, "simpleType") || xsd_in_annotation(schema, node)) {
+        return 0;
+    }
+    PyErr_SetString(PyExc_ValueError,
+                    "an xs:restriction of a simple type takes a base attribute or an inline xs:simpleType, not both");
+    return -1;
+}
+
 static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
     if (kind == XSD_EXTENSION && is_schema_el(schema, node->parent, XSD_NS, "simpleContent") &&
         xsd_require_bare_extension(schema, node) < 0) {
@@ -2162,18 +2178,10 @@ static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
     if (base == NULL) {
         return kind == XSD_RESTRICTION ? xsd_require_restricted(schema, node) : 0;
     }
-    th_node *parent = node->parent;
-    /* src-simple-type.2 again: a base attribute or an inline simpleType, "but not both" */
-    if (kind == XSD_RESTRICTION && is_schema_el(schema, parent, XSD_NS, "simpleType") &&
-        first_schema_child(schema, node, XSD_NS, "simpleType") != NULL && !xsd_in_annotation(schema, node)) {
-        PyErr_SetString(
-            PyExc_ValueError,
-            "an xs:restriction of a simple type takes a base attribute or an inline xs:simpleType, not both");
-        return -1;
-    }
     const qname written = schema_node_entry(schema, node)->base;
     const Py_UCS4 *local = written.local;
     Py_ssize_t local_len = written.local_len;
+    th_node *parent = node->parent;
     int found;
     if (xsd_names_builtin(schema, &written)) {
         found = xsd_is_builtin_type(local, local_len);
@@ -8626,6 +8634,7 @@ static th_node *xsd_stray_enumeration(xsd_value_check *check, th_schema *schema,
     const int ws = !atomic        ? (base->root->variety == XSD_LIST ? 2 : -1)
                    : base != NULL ? base->facets.ws
                                   : dt_default_ws(entry->base_id);
+    const int expandable = !atomic || entry->facets.base_id == DT_QNAME || entry->facets.base_id == DT_NOTATION;
     Py_ssize_t keyed = 0;
     for (th_node *facet = derivation->first_child; facet != NULL; facet = facet->next_sibling) {
         Py_ssize_t len = 0;
@@ -8663,7 +8672,7 @@ static th_node *xsd_stray_enumeration(xsd_value_check *check, th_schema *schema,
         memcpy(copy, key.ptr, (size_t)key.len * sizeof(Py_UCS4));
         keys[keyed] = (strspan){copy, key.len, NULL};
         /* a QName written alike may name another namespace, so its text is its key, which no written value matches */
-        texts[keyed] = xsd_key_expanded(&keys[keyed]) ? keys[keyed] : text;
+        texts[keyed] = expandable && xsd_key_expanded(&keys[keyed]) ? keys[keyed] : text;
         keyed++;
     }
     if (keyed == entry->own->enum_count) {
