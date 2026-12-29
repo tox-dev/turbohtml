@@ -2947,7 +2947,7 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
                DT_NAMES[facets->base_id].name);
         return -1;
     }
-    const Py_ssize_t units = dt_is_list(facets->base_id) ? dt_list_count(norm, norm_len) : norm_len;
+    const Py_ssize_t units = dt_length_units(facets, norm, norm_len);
     int passed;
     if (ctx->want_key || levels->enum_count > 0) {
         /* the key is made only when asked for, or when an enumeration does not list the value as written */
@@ -5875,6 +5875,12 @@ typedef struct {
     Py_ssize_t inner; /* the floor the child being walked started from */
 } xupa_frame;
 
+/* The entries a counted particle's next round starts with, placed over what follows the particle without meeting it:
+   the last round meets what follows and the others the next round, never both. */
+typedef struct {
+    Py_ssize_t start, end;
+} xupa_rounds;
+
 /* A table that holds a name and the entry it holds it in, chained by the name's hash slot: the tables an element name
    meets are found without visiting every table visible. */
 typedef struct xupa_holder {
@@ -5906,7 +5912,11 @@ typedef struct {
     Py_ssize_t frame_cap;
     xupa_frame *trail; /* the particles whose first items are being computed */
     Py_ssize_t trail_cap;
-    int recording; /* the walk of a definition gathers its tail */
+    xupa_rounds *rounds; /* the next rounds visible, in log order */
+    Py_ssize_t round_count, round_cap;
+    Py_ssize_t ceiling; /* a query sees the entries below it only */
+    Py_ssize_t unmet;   /* where the entries a query relied on start to meet nothing below them, else -1 */
+    int recording;      /* the walk of a definition gathers its tail */
     xupa_pair *pairs;
     size_t pair_cap, pair_count;
     th_node **pending; /* complexTypes of local declarations, checked after the walk that met them */
@@ -6043,16 +6053,53 @@ static Py_ssize_t xsd_upa_later(Py_ssize_t left, Py_ssize_t right) {
     return left > right ? left : right;
 }
 
+/* The latest entry of a chain from `at` that lies below the ceiling. */
+static Py_ssize_t xsd_upa_under(xupa_state *state, Py_ssize_t at) {
+    while (at >= state->ceiling) {
+        xsd_upa_spend(state, 1);
+        at = state->log[at].prev;
+    }
+    return at;
+}
+
 /* The latest visible link of a chain, or -1. */
-static Py_ssize_t xsd_upa_link(const xupa_state *state, size_t chain) {
-    return state->links[chain] >= state->floor ? state->links[chain] : -1;
+static Py_ssize_t xsd_upa_link(xupa_state *state, size_t chain) {
+    const Py_ssize_t at = xsd_upa_under(state, state->links[chain]);
+    return at >= state->floor ? at : -1;
+}
+
+/* Where the next round holding the entry at `at` starts, else -1. A floor never rises into a round, so a query that
+   sees the entry sees what lies below the round too. */
+static Py_ssize_t xsd_upa_unmet(const xupa_state *state, Py_ssize_t at) {
+    Py_ssize_t low = 0, high = state->round_count;
+    while (low < high) {
+        const Py_ssize_t middle = low + (high - low) / 2;
+        if (state->rounds[middle].start <= at) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    const xupa_rounds *rounds = low > 0 ? &state->rounds[low - 1] : NULL;
+    return rounds != NULL && at < rounds->end ? rounds->start : -1;
+}
+
+/* Notes that a query found its item held by the entry at `at`: an entry of a next round leaves what lies below the
+   round unchecked, so xsd_upa_query asks again below it. */
+static void xsd_upa_rely(xupa_state *state, Py_ssize_t at) {
+    if (state->round_count > 0) {
+        const Py_ssize_t start = xsd_upa_unmet(state, at);
+        if (start > state->unmet) {
+            state->unmet = start;
+        }
+    }
 }
 
 /* The latest visible link of a wildcard listing `uri`, or -1: its hash slot chains the names and namespaces that share
    it. */
 static Py_ssize_t xsd_upa_uri_link(xupa_state *state, const named_node *uri, uint64_t hash) {
     Py_ssize_t at = state->slots[hash & (state->slot_cap - 1)];
-    while (at >= state->floor && (state->log[at].item.kind != XUPA_URI ||
+    while (at >= state->floor && (at >= state->ceiling || state->log[at].item.kind != XUPA_URI ||
                                   !u_eq_u(state->log[at].uri->name, state->log[at].uri->len, uri->name, uri->len))) {
         xsd_upa_spend(state, 1);
         at = state->log[at].prev;
@@ -6134,10 +6181,11 @@ static Py_ssize_t xsd_upa_visible_tables(const xupa_state *state) {
 }
 
 /* The entry of `name` in a visible table and the log entry of the table, or NULL: each visible table is probed while
-   they are few, else the tables that hold the name are. */
+   they are few, or when a query asks again below a round, where a table's latest showing may lie in the round; else the
+   tables that hold the name are. */
 static const xupa_entry *xsd_upa_held(xupa_state *state, const edecl *name, uint64_t hash, Py_ssize_t *taken) {
-    if (xsd_upa_visible_tables(state) <= XUPA_SCANNED_TABLES) {
-        for (Py_ssize_t at = state->table_top; at >= state->floor; at = state->log[at].prev) {
+    if (state->ceiling < PY_SSIZE_T_MAX || xsd_upa_visible_tables(state) <= XUPA_SCANNED_TABLES) {
+        for (Py_ssize_t at = xsd_upa_under(state, state->table_top); at >= state->floor; at = state->log[at].prev) {
             const xupa_entry *entry = xsd_upa_find(state, state->log[at].item.table, name, hash);
             if (entry != NULL) {
                 *taken = at;
@@ -6162,8 +6210,8 @@ static const xupa_entry *xsd_upa_held(xupa_state *state, const edecl *name, uint
 /* The visible element item of `name`, or -1: its hash slot chains the names and namespaces that share it. */
 static Py_ssize_t xsd_upa_named(xupa_state *state, const edecl *name, uint64_t hash) {
     Py_ssize_t at = state->slots[hash & (state->slot_cap - 1)];
-    while (at >= state->floor &&
-           (state->log[at].item.kind != XUPA_ELEMENT || !xsd_upa_same(state->log[at].item.name, name))) {
+    while (at >= state->floor && (at >= state->ceiling || state->log[at].item.kind != XUPA_ELEMENT ||
+                                  !xsd_upa_same(state->log[at].item.name, name))) {
         xsd_upa_spend(state, 1);
         at = state->log[at].prev;
     }
@@ -6174,16 +6222,19 @@ static Py_ssize_t xsd_upa_named(xupa_state *state, const edecl *name, uint64_t h
    already, 0 when it may join, -1 on a clash. A particle a visible table holds is held already: a group the state
    reaches twice. */
 static int xsd_upa_query_element(xupa_state *state, const edecl *name, uint64_t hash, th_node *particle) {
-    const Py_ssize_t at = xsd_upa_named(state, name, hash);
-    if (at >= 0) {
-        return state->log[at].item.particle == particle ? 1 : xsd_upa_clash(state, XUPA_ELEMENT, name);
+    Py_ssize_t at = xsd_upa_named(state, name, hash);
+    const xupa_entry *entry = NULL;
+    if (at < 0) {
+        entry = xsd_upa_held(state, name, hash, &at);
     }
-    Py_ssize_t taken = -1;
-    const xupa_entry *entry = xsd_upa_held(state, name, hash, &taken);
-    if (entry != NULL) {
-        return xsd_upa_taker(entry, state->log[taken].item.particle) == particle
-                   ? 1
-                   : xsd_upa_clash(state, XUPA_ELEMENT, name);
+    if (at >= 0) {
+        th_node *holder =
+            entry != NULL ? xsd_upa_taker(entry, state->log[at].item.particle) : state->log[at].item.particle;
+        if (holder != particle) {
+            return xsd_upa_clash(state, XUPA_ELEMENT, name);
+        }
+        xsd_upa_rely(state, at);
+        return 1;
     }
     return xsd_upa_wilds_take(state, xsd_upa_space(name)) ? xsd_upa_clash(state, XUPA_WILD, name) : 0;
 }
@@ -6231,7 +6282,11 @@ static int xsd_upa_query_wild(xupa_state *state, const th_schema *schema, th_nod
     }
     if (latest >= 0) {
         th_node *met = state->log[latest].item.particle;
-        return met == wild ? 1 : xsd_upa_wilds_clash(state, wild, met);
+        if (met != wild) {
+            return xsd_upa_wilds_clash(state, wild, met);
+        }
+        xsd_upa_rely(state, latest);
+        return 1;
     }
     for (int space = 0; space < 2; space++) {
         const edecl *name = admits[space] ? xsd_upa_space_name(state, space) : NULL;
@@ -6239,7 +6294,8 @@ static int xsd_upa_query_wild(xupa_state *state, const th_schema *schema, th_nod
             return xsd_upa_clash(state, XUPA_WILD, name);
         }
     }
-    for (Py_ssize_t at = state->links[XUPA_WILD_TABLE_LINK]; at >= state->floor; at = state->log[at].prev) {
+    for (Py_ssize_t at = xsd_upa_under(state, state->links[XUPA_WILD_TABLE_LINK]); at >= state->floor;
+         at = state->log[at].prev) {
         const xupa_table *table = state->log[at].item.table;
         xsd_upa_spend(state, 1);
         /* a group's wildcard reached through two references is one particle */
@@ -6338,10 +6394,14 @@ static const edecl *xsd_upa_compare(xupa_state *state, const xupa_table *left, c
 /* Checks that the names and wildcards of a table, taken by `owner` when set, meet no other particle in the state, as
    an element is checked. */
 static int xsd_upa_query_table(xupa_state *state, const th_schema *schema, const xupa_table *table, th_node *owner) {
-    for (Py_ssize_t at = state->table_top; at >= state->floor; at = state->log[at].prev) {
+    for (Py_ssize_t at = xsd_upa_under(state, state->table_top); at >= state->floor; at = state->log[at].prev) {
         const xupa_item *seen = &state->log[at].item;
         if (seen->table == table) {
-            return seen->particle == owner ? 1 : xsd_upa_clash(state, XUPA_ELEMENT, &table->head->want);
+            if (seen->particle != owner) {
+                return xsd_upa_clash(state, XUPA_ELEMENT, &table->head->want);
+            }
+            xsd_upa_rely(state, at);
+            return 1;
         }
         int differ = 0;
         const edecl *shared = xsd_upa_compare(state, table, seen->table, &differ);
@@ -6366,6 +6426,9 @@ static int xsd_upa_query_table(xupa_state *state, const th_schema *schema, const
             if (at >= 0 && state->log[at].item.particle != xsd_upa_taker(entry, owner)) {
                 return xsd_upa_clash(state, XUPA_ELEMENT, entry->name);
             }
+            if (at >= 0) {
+                xsd_upa_rely(state, at);
+            }
         }
     }
     for (int space = 0; space < 2; space++) {
@@ -6381,7 +6444,7 @@ static int xsd_upa_query_table(xupa_state *state, const th_schema *schema, const
     return 0;
 }
 
-static int xsd_upa_query(xupa_state *state, const th_schema *schema, const xupa_item *item) {
+static int xsd_upa_ask(xupa_state *state, const th_schema *schema, const xupa_item *item) {
     if (item->kind == XUPA_ELEMENT) {
         return xsd_upa_query_element(state, item->name, item->hash, item->particle);
     }
@@ -6389,6 +6452,28 @@ static int xsd_upa_query(xupa_state *state, const th_schema *schema, const xupa_
         return xsd_upa_query_wild(state, schema, item->particle);
     }
     return xsd_upa_query_table(state, schema, item->table, item->particle);
+}
+
+/* Asks again below the next round an entry the item was found held by lies in, until no such entry holds it: the item
+   joins the state to stand for both what the round meets and what lies below it. */
+static int xsd_upa_ask_below(xupa_state *state, const th_schema *schema, const xupa_item *item, int found) {
+    while (found >= 0 && state->unmet >= 0) {
+        xsd_upa_spend(state, 1);
+        state->ceiling = state->unmet;
+        state->unmet = -1;
+        found = Py_MIN(xsd_upa_ask(state, schema, item), 0);
+    }
+    state->ceiling = PY_SSIZE_T_MAX;
+    state->unmet = -1;
+    return found;
+}
+
+/* Checks an item against the state: 1 when the state holds it already, 0 when it may join, -1 on a clash. An entry of
+   a counted particle's next round met nothing below the round's start, as the round and what follows the particle never
+   meet, though the item may meet both, so an item such an entry holds is asked about again below the round. */
+static inline int xsd_upa_query(xupa_state *state, const th_schema *schema, const xupa_item *item) {
+    const int found = xsd_upa_ask(state, schema, item);
+    return state->unmet < 0 ? found : xsd_upa_ask_below(state, schema, item, found);
 }
 
 /* Adds items the end of the definition is visible beside to its tail; out of memory, the arena tells the check. */
@@ -6552,7 +6637,9 @@ static int xsd_upa_push(xupa_state *state, const th_schema *schema, const xupa_i
         if (xsd_upa_show(state, id) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;                     /* GCOVR_EXCL_LINE */
         }
-        if (state->shown[id] >= state->floor && state->log[state->shown[id]].item.particle == item->particle) {
+        const Py_ssize_t shown = state->shown[id];
+        if (shown >= state->floor && state->log[shown].item.particle == item->particle &&
+            (state->round_count == 0 || xsd_upa_unmet(state, shown) < 0)) {
             return 0;
         }
         if (xsd_upa_push_entries(state, schema, item->table, item->particle) < 0) {
@@ -6592,6 +6679,9 @@ static void xsd_upa_undo(xupa_state *state, Py_ssize_t mark) {
             state->table_top = entry->prev;
             state->shown[entry->item.table->id] = entry->space_prev;
         }
+    }
+    while (state->round_count > 0 && state->rounds[state->round_count - 1].start >= mark) {
+        state->round_count--;
     }
 }
 
@@ -7012,13 +7102,23 @@ static int xsd_upa_enter(th_schema *schema, xupa_state *state, th_node *particle
         frame->index = frame->start = limit < count ? count - 1 - limit : 0;
     }
     if ((own->maximum < 0 || own->maximum > 1) && first->complete) {
-        if (!xsd_upa_open_count(own, first->empty)) {
+        const int counted = !xsd_upa_open_count(own, first->empty);
+        if (counted) {
             state->floor = state->top;
         }
         if (xsd_upa_push_all(state, schema, first->items, first->count) < 0) {
             return -1;
         }
         state->floor = frame->floor;
+        if (counted && frame->mark > frame->floor) {
+            /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+            if (xsd_upa_grow(state, (void **)&state->rounds, &state->round_cap, state->round_count + 1,
+                             sizeof(xupa_rounds), XUPA_MODEL) < 0) {
+                return -1; /* GCOVR_EXCL_LINE */
+            }
+            /* GCOVR_EXCL_BR_STOP */
+            state->rounds[state->round_count++] = (xupa_rounds){frame->mark, state->top};
+        }
     }
     if (own->kind == XSD_GROUP) {
         return xsd_upa_reference(schema, state, particle) < 0 ? -1 : 0;
@@ -7389,6 +7489,8 @@ static int xsd_upa_type(th_schema *schema, xupa_state *state, th_node *type) {
 static int xsd_upa_check(th_schema *schema, xupa_state *state) {
     const size_t nodes = (size_t)schema->sqname_count;
     state->steps = state->bytes = XUPA_UNCOUNTED;
+    state->ceiling = PY_SSIZE_T_MAX;
+    state->unmet = -1;
     state->total_steps = TH_XSD_UPA_STEPS(nodes);
     state->total_bytes = INT64_MAX; /* the arrays of one entry per node stay outside the allowance */
     state->slot_cap = 64;
