@@ -138,7 +138,8 @@ the constraint and would accept documents that break it. An ``xs:group`` particl
 no content. A value of an ``xs:list`` type is checked item by item against the item type, and the length facets of a
 restricted list count its items. A value of an ``xs:union`` type is checked against each member type until one accepts
 it. The compiler also raises :class:`ValueError` for an ``xs:complexContent`` or ``xs:simpleContent`` without an
-``xs:extension`` or ``xs:restriction``, an ``xs:simpleContent`` extension that holds a facet or an inline
+``xs:extension`` or ``xs:restriction``, an ``xs:restriction`` without a ``base`` attribute, unless a simple type's
+restriction holds an inline ``xs:simpleType``, an ``xs:simpleContent`` extension that holds a facet or an inline
 ``xs:simpleType``, an ``xs:list`` without exactly one item type, an ``xs:union`` without a member type, a list or union
 that leads back to itself through its item or member types, one that nests such types more than 100 deep, and one that
 lets a value try more than 1,000 member checks. Each atomic member costs at least one check. Each pattern costs one

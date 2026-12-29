@@ -2133,6 +2133,22 @@ static int xsd_require_bare_extension(th_schema *schema, th_node *node) {
     return 0;
 }
 
+/* A restriction without a base attribute restricts nothing, unless it is a simple type's with an inline simpleType:
+   src-simple-type.2 asks a simple type's restriction for a base attribute or an inline type, and the schema for schemas
+   requires the base of a simpleContent or complexContent restriction (Structures 3.4.2). */
+static int xsd_require_restricted(th_schema *schema, th_node *node) {
+    const int simple_type = is_schema_el(schema, node->parent, XSD_NS, "simpleType");
+    if ((simple_type && first_schema_child(schema, node, XSD_NS, "simpleType") != NULL) ||
+        xsd_in_annotation(schema, node)) {
+        return 0;
+    }
+    PyErr_SetString(PyExc_ValueError, simple_type
+                                          ? "an xs:restriction of a simple type needs a base attribute or an inline "
+                                            "xs:simpleType"
+                                          : "an xs:restriction of simple or complex content needs a base attribute");
+    return -1;
+}
+
 static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
     if (kind == XSD_EXTENSION && is_schema_el(schema, node->parent, XSD_NS, "simpleContent") &&
         xsd_require_bare_extension(schema, node) < 0) {
@@ -2144,7 +2160,7 @@ static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
     Py_ssize_t base_len = 0;
     const Py_UCS4 *base = xsd_attr(tree, node, "base", &base_len);
     if (base == NULL) {
-        return 0;
+        return kind == XSD_RESTRICTION ? xsd_require_restricted(schema, node) : 0;
     }
     const qname written = schema_node_entry(schema, node)->base;
     const Py_UCS4 *local = written.local;

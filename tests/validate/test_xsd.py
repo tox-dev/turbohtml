@@ -7456,14 +7456,51 @@ def test_non_mixed_with_whitespace_element_and_comment() -> None:
     assert xsd_ok(schema, "<r>\n  <!-- c --><a>x</a>\n</r>")  # whitespace + comment between elements, not mixed
 
 
-def test_restriction_without_base_or_nested_type() -> None:
+_INLINE_STRING: Final[str] = '<xs:simpleType><xs:restriction base="xs:string"/></xs:simpleType>'
+
+
+@pytest.mark.parametrize(
+    ("declaration", "message"),
+    [
+        pytest.param(
+            '<xs:simpleType><xs:restriction><xs:minLength value="2"/></xs:restriction></xs:simpleType>',
+            "an xs:restriction of a simple type needs a base attribute or an inline xs:simpleType",
+            id="simple-type",
+        ),
+        pytest.param(
+            '<xs:complexType><xs:simpleContent><xs:restriction><xs:minLength value="2"/></xs:restriction>'
+            "</xs:simpleContent></xs:complexType>",
+            "an xs:restriction of simple or complex content needs a base attribute",
+            id="simple-content",
+        ),
+        pytest.param(
+            f"<xs:complexType><xs:simpleContent><xs:restriction>{_INLINE_STRING}</xs:restriction></xs:simpleContent>"
+            "</xs:complexType>",
+            "an xs:restriction of simple or complex content needs a base attribute",
+            id="simple-content-with-an-inline-type",
+        ),
+        pytest.param(
+            '<xs:complexType><xs:complexContent><xs:restriction><xs:sequence><xs:element name="a"/></xs:sequence>'
+            "</xs:restriction></xs:complexContent></xs:complexType>",
+            "an xs:restriction of simple or complex content needs a base attribute",
+            id="complex-content",
+        ),
+    ],
+)
+def test_restriction_without_base_is_refused(declaration: str, message: str) -> None:
+    # Structures 3.14.6 src-simple-type.2: a simple type's restriction has "either it must have a base [attribute] or
+    # a <simpleType> among its [children]"; 3.4.2 gives a simpleContent or complexContent restriction a required base
+    with pytest.raises(ValueError, match=f"^{message}$"):
+        XMLSchema(f'<xs:schema {_XS}><xs:element name="v">{declaration}</xs:element></xs:schema>')
+
+
+def test_restriction_without_base_in_annotation_content_is_not_checked() -> None:
+    restriction = '<xs:simpleType><xs:restriction><xs:minLength value="2"/></xs:restriction></xs:simpleType>'
     schema = (
-        f'<xs:schema {_XS}><xs:element name="v"><xs:simpleType>'
-        '<xs:restriction><xs:minLength value="2"/></xs:restriction>'
-        "</xs:simpleType></xs:element></xs:schema>"
+        f"<xs:schema {_XS}><xs:annotation><xs:appinfo>{restriction}</xs:appinfo></xs:annotation>"
+        '<xs:element name="v" type="xs:string"/></xs:schema>'
     )
-    assert xsd_ok(schema, "<v>ab</v>")
-    assert not xsd_ok(schema, "<v>a</v>")
+    assert xsd_ok(schema, "<v>a</v>")
 
 
 def test_simple_content_extension_without_base() -> None:
@@ -11467,15 +11504,6 @@ _ANNOTATED_GROUP: Final[str] = (
         pytest.param(_SIMPLE_TYPE_BASE, '<r a="x"><child/></r>', False, id="simple-content-rejects-a-child"),
         pytest.param(_EMPTY_COMPLEX_CONTENT, "<r/>", True, id="named-type-empty-complex-content"),
         pytest.param(_EMPTY_COMPLEX_CONTENT, "<r><x/></r>", False, id="named-type-empty-complex-content-child"),
-        pytest.param(
-            f'<xs:schema {_XS}><xs:complexType name="t"><xs:complexContent><xs:restriction>'
-            '<xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence>'
-            "</xs:restriction></xs:complexContent></xs:complexType>"
-            '<xs:element name="r" type="t"/></xs:schema>',
-            "<r><a>x</a></r>",
-            True,
-            id="named-type-restriction-without-base",
-        ),
         pytest.param(
             f'<xs:schema {_XS}><xs:group name="g"><!-- model --><xs:sequence>'
             '<xs:element name="x" type="xs:string"/></xs:sequence></xs:group>'
