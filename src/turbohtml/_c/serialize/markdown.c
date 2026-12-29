@@ -8416,6 +8416,56 @@ static Py_ssize_t md_line_content(const Py_UCS4 *data, Py_ssize_t at, Py_ssize_t
     }
 }
 
+/* Whether the line of data from line to end, at column column, goes on in each block quote and list item that the line
+   from open, at column open_column, opens before first, where its content starts (md_line_content): a block quote
+   needs its marker, and a list item the indentation of its content or a blank line (CommonMark 5.1, 5.2). An HTML
+   block goes on in no other line, as only a paragraph goes on lazily. A quote's marker goes on after any indentation,
+   as markdown-it reads it; where CommonMark takes four columns of it for indented code, the line holds no block's
+   start either. */
+static int md_html_contained(const Py_UCS4 *data, Py_ssize_t open, Py_ssize_t first, Py_ssize_t open_column,
+                             Py_ssize_t line, Py_ssize_t end, Py_ssize_t column) {
+    for (;;) {
+        TH_WORK_STEP();
+        while (open < first && (data[open] == ' ' || data[open] == '\t')) {
+            TH_WORK_STEP();
+            open_column = data[open] == '\t' ? open_column + 4 - open_column % 4 : open_column + 1;
+            open++;
+        }
+        if (open == first) {
+            return 1;
+        }
+        while (line < end && (data[line] == ' ' || data[line] == '\t')) {
+            TH_WORK_STEP();
+            column = data[line] == '\t' ? column + 4 - column % 4 : column + 1;
+            line++;
+        }
+        if (data[open] == '>') {
+            if (line == end || data[line] != '>') {
+                return 0;
+            }
+            open++;
+            open_column++;
+            line++;
+            column++;
+            continue;
+        }
+        /* a list item's marker, which md_line_content found spaced from its content */
+        while (data[open] != ' ' && data[open] != '\t') {
+            TH_WORK_STEP();
+            open++;
+            open_column++;
+        }
+        while (open < first && (data[open] == ' ' || data[open] == '\t')) {
+            TH_WORK_STEP();
+            open_column = data[open] == '\t' ? open_column + 4 - open_column % 4 : open_column + 1;
+            open++;
+        }
+        if (line < end && column < open_column) {
+            return 0;
+        }
+    }
+}
+
 /* Whether the line of out from at to end, of whitespace and `>` alone, is blank to a reader: it holds no `>` that an
    indentation of four columns turns into text. */
 static int md_line_blank(const Py_UCS4 *out, Py_ssize_t at, Py_ssize_t end) {
@@ -8745,13 +8795,9 @@ static int md_item_widened(const md_ctx *ctx, const Py_UCS4 *data) {
     return at > 0 && ctx->out.data[at - 1] != '>' && ctx->out.data[at - 1] != '\n';
 }
 
-/* Widen the continuation prefix to the column the content of the list item starts at, where the output's line holds the
-   writer's marker for the item the prefix ends with and whitespace alone after it, and then result, unless NULL for
-   the writer's own text, goes on. One to four columns of whitespace after the marker put the content past them, five
-   or more start it with indented code one column past the marker, where the prefix ends (CommonMark 5.2 rules 1 and
-   2), and a first line of whitespace alone starts the item with a blank line, past which the content goes there too
-   (rule 3). A result of whitespace alone leaves that to the text put on the line after it, if any (item_widen). */
-static void md_widen_item(md_ctx *ctx, PyObject *result) {
+/* The column md_widen_item widens the continuation prefix to for result, or -1 where it leaves the prefix as it is,
+   with *alone set where result is whitespace alone, which leaves the widening to the text put after it. */
+static Py_ssize_t md_item_column(const md_ctx *ctx, PyObject *result, int *alone) {
     const Py_UCS4 *out = ctx->out.data;
     /* five whitespace characters after the marker take five columns or more, and output of whitespace alone has none */
     Py_ssize_t floor = ctx->out.len > 5 ? ctx->out.len - 5 : 0;
@@ -8761,11 +8807,11 @@ static void md_widen_item(md_ctx *ctx, PyObject *result) {
         marker--;
     }
     if (marker == floor) {
-        return;
+        return -1;
     }
     Py_UCS4 last = out[marker - 1];
     if (last != '-' && last != '+' && last != '*' && last != '.' && last != ')') {
-        return;
+        return -1;
     }
     /* a marker line that holds no content yet holds container markers and whitespace alone, which md_head_start reads
        back over, stopping at the first other character */
@@ -8774,7 +8820,7 @@ static void md_widen_item(md_ctx *ctx, PyObject *result) {
        prefix holds spaces and `>` alone, a column each */
     Py_ssize_t content = ctx->prefix.len;
     if (line < 0 || md_columns(out, line, marker) + 1 != content) {
-        return;
+        return -1;
     }
     Py_ssize_t column = md_columns(out, line, ctx->out.len);
     if (result != NULL) {
@@ -8789,21 +8835,29 @@ static void md_widen_item(md_ctx *ctx, PyObject *result) {
             }
             column = character == '\t' ? column + 4 - column % 4 : column + 1;
             if (column - content >= 4) {
-                return;
+                return -1;
             }
         }
-        if (index == len) {
-            ctx->item_widen = 1;
-            return;
-        }
-        if (character == '\n') {
-            return;
+        *alone = index == len;
+        if (index == len || character == '\n') {
+            return -1;
         }
     }
-    if (column - content < 4) {
-        for (; column > content; content++) {
-            sbuf_putc(&ctx->prefix, ' ');
-        }
+    return column - content < 4 ? column : -1;
+}
+
+/* Widen the continuation prefix to the column the content of the list item starts at, where the output's line holds the
+   writer's marker for the item the prefix ends with and whitespace alone after it, and then result, unless NULL for
+   the writer's own text, goes on. One to four columns of whitespace after the marker put the content past them, five
+   or more start it with indented code one column past the marker, where the prefix ends (CommonMark 5.2 rules 1 and
+   2), and a first line of whitespace alone starts the item with a blank line, past which the content goes there too
+   (rule 3). A result of whitespace alone leaves that to the text put on the line after it, if any (item_widen). */
+static void md_widen_item(md_ctx *ctx, PyObject *result) {
+    int alone = 0;
+    Py_ssize_t column = md_item_column(ctx, result, &alone);
+    ctx->item_widen |= alone;
+    for (Py_ssize_t content = ctx->prefix.len; column > content; content++) {
+        sbuf_putc(&ctx->prefix, ' ');
     }
 }
 
@@ -10800,8 +10854,9 @@ static int md_html_plain(Py_UCS4 ch, int tag, int spaces) {
    converter's own text puts it in raw HTML, which a reader passes on as written: there a backslash escape is literal,
    so an escaped `<` would open a tag. It is read once, front to back.
 
-   An HTML block (CommonMark 4.6) opens at a line head, after up to three spaces, with a start condition 1 to 7 in the
-   converter's text, condition 7 even where it could not interrupt a paragraph, as md_html_block_start reads it;
+   An HTML block (CommonMark 4.6) opens at a line head, past the indentation and container markers a reader takes
+   there (md_line_content), with a start condition 1 to 7 in the converter's text, condition 7 even where it could not
+   interrupt a paragraph, and a list item marker even where it could not, as md_html_block_start reads it;
    conditions 1 to 5 end on the line that holds their end marker, read once the writer's text is rewritten, and 6 and 7
    before a blank line. On the lines such a block holds, the writer's `<`, escaped or in code, and its escaped `&` and
    `>` become `&#60;`, `&#38;` and `&#62;`.
@@ -10818,10 +10873,11 @@ static int md_html_plain(Py_UCS4 ch, int tag, int spaces) {
    A backslash escape in the converter's text opens nothing.
 
    marks says where the writer's text lies (md_result_origins), and moves with it; starts says the result's first line
-   starts a line, and cell that it goes in a table cell, whose lines the writer joins into one, which opens no block
-   and holds no blank line. As a new reference, or NULL on failure. */
+   starts a line, at column column, where the content of the writer's innermost container starts, as each later line
+   does at column later; cell says it goes in a table cell, whose lines the writer joins into one, which opens no
+   block and holds no blank line. As a new reference, or NULL on failure. */
 static TH_NOINLINE PyObject *md_html_result(PyObject *result, md_origin *marks, Py_ssize_t mark_count, int starts,
-                                            int cell) {
+                                            Py_ssize_t column, Py_ssize_t later, int cell) {
     Py_ssize_t len = PyUnicode_GET_LENGTH(result);
     Py_UCS4 room[MD_STACK_TEXT];
     Py_UCS4 *data = md_ucs4(result, room);
@@ -10833,6 +10889,11 @@ static TH_NOINLINE PyObject *md_html_result(PyObject *result, md_origin *marks, 
     /* until the first reference the text written is data up to index, which is copied out only then */
     sbuf written = {0};
     int kind = 0;
+    /* the line the open HTML block started on, or -1 where no container markers open it, where its content starts
+       there, and the column the line starts at */
+    Py_ssize_t block_line = 0;
+    Py_ssize_t block_first = 0;
+    Py_ssize_t block_column = 0;
     int changed = 0;
     Py_ssize_t mark = -1;
     /* where a line's head and the text the Markdown skip starts at stand among the marks: each reads on from where the
@@ -10859,23 +10920,29 @@ static TH_NOINLINE PyObject *md_html_result(PyObject *result, md_origin *marks, 
                 TH_WORK_STEP();
                 end++;
             }
-            Py_ssize_t first = line;
-            while (first < end && first - line < 3 && data[first] == ' ') {
-                first++;
-            }
+            /* past the container markers the converter's text opens the line with, or -1 for indented code */
+            Py_ssize_t first = line > 0 || starts ? md_line_content(data, line, end, line > 0 ? later : column) : -1;
             int blank = !cell && md_html_skip_space(data, line, end) == end;
-            kind = blank && kind >= 6 ? 0 : kind;
-            int opens = !cell && kind == 0 && !blank && (line > 0 || starts) &&
-                        !md_writer_at(data, marks, mark_count, &head_mark, first);
-            Py_ssize_t after = first;
+            int left = kind != 0 && block_line >= 0 &&
+                       !md_html_contained(data, block_line, block_first, block_column, line, end, later);
+            kind = (blank && kind >= 6) || left ? 0 : kind;
+            int opens =
+                !cell && kind == 0 && !blank && first >= 0 && !md_writer_at(data, marks, mark_count, &head_mark, first);
+            /* a block's end marker is looked for in the line's content, where a block quote's `>` is not */
+            Py_ssize_t after = first >= 0 ? first : md_html_line_head(data, line, end, 1);
             int started = opens ? md_html_block_start(data, first, end, 1, &after) : 0;
             /* the paragraph ends, and what it held open inline with it; raw text goes on to its end tag */
-            if ((blank || started != 0) && tok.state != MD_TOK_TEXT) {
+            if ((blank || left || started != 0) && tok.state != MD_TOK_TEXT) {
                 tok = (md_tok){.state = MD_TOK_DATA, .text = -1};
                 awaits = NULL;
                 open = -1;
             }
-            kind = started != 0 ? started : kind;
+            if (started != 0) {
+                kind = started;
+                block_line = md_html_skip_space(data, line, first) < first ? line : -1;
+                block_first = first;
+                block_column = line > 0 ? later : column;
+            }
             check = after - line;
             head = changed ? written.len : line;
         }
@@ -11091,23 +11158,38 @@ static int md_html_quiet(md_ctx *ctx, PyObject *result, const md_origin *marks, 
 }
 
 /* *result as md_html_result rewrites it, where it holds text of the writer's, by marks, that md_html_quiet does not
-   rule out, with *seen (md_result_chars) and *len following it. On failure it sets ctx->failed and leaves *result as
-   it was, which the writer then discards with the rest of its output. */
+   rule out, with *seen (md_result_chars) and *len following it; widen says an earlier result left whitespace alone
+   after a list item's marker (md_widen_item). On failure it sets ctx->failed and leaves *result as it was, which the
+   writer then discards with the rest of its output. */
 static TH_NOINLINE void md_html_rewrite(md_ctx *ctx, PyObject **result, md_origin *marks, Py_ssize_t mark_count,
-                                        unsigned *seen, Py_ssize_t *len) {
+                                        int widen, unsigned *seen, Py_ssize_t *len) {
     if (md_html_quiet(ctx, *result, marks, mark_count)) {
         return;
     }
     int starts = !ctx->line_has_content && !md_lead_continues(ctx);
     int cell = ctx->in_cell;
-    PyObject *coded = md_html_result(*result, marks, mark_count, starts, cell);
+    Py_ssize_t line = ctx->out.len;
+    while (line > 0 && ctx->out.data[line - 1] != '\n') {
+        TH_WORK_STEP();
+        line--;
+    }
+    Py_ssize_t column = md_columns(ctx->out.data, line, ctx->out.len);
+    /* the later lines start where the prefix ends once whitespace the result starts with widens it */
+    Py_ssize_t later = ctx->prefix.len;
+    Py_UCS4 lead = PyUnicode_READ_CHAR(*result, 0);
+    if (later > 0 && (widen || lead == ' ' || lead == '\t')) {
+        int alone = 0;
+        Py_ssize_t widened = md_item_column(ctx, *result, &alone);
+        later = widened >= 0 ? widened : later;
+    }
+    PyObject *coded = md_html_result(*result, marks, mark_count, starts, column, later, cell);
     if (coded == NULL) { /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
         ctx->failed = 1; /* GCOVR_EXCL_LINE: allocation-failure path */
         return;          /* GCOVR_EXCL_LINE: allocation-failure path */
     }
 #ifdef MD_CHECK_PASSES
     /* the writer's text that the first pass rewrote holds nothing a second one would */
-    PyObject *again = md_html_result(coded, marks, mark_count, starts, cell);
+    PyObject *again = md_html_result(coded, marks, mark_count, starts, column, later, cell);
     if (again != NULL && again != coded) {
         abort();
     }
@@ -11408,7 +11490,7 @@ static TH_NOINLINE void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     }
     /* the spans and code blocks those rewrites wrote as HTML hold their code as character references already */
     if (html_count > 0) {
-        md_html_rewrite(ctx, &result, marks, html_count, &seen, &len);
+        md_html_rewrite(ctx, &result, marks, html_count, widen, &seen, &len);
     }
     if (!ctx->converting) {
         ctx->span_doubt = 0;

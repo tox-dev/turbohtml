@@ -238,7 +238,7 @@ converter's markup.
 The element's own text can land in raw HTML that the converter's text opens, as with ``"<div>\n" + text`` or ``"<a
 title='" + text + "'>"``. A reader passes raw HTML on as written, where a backslash escape is literal, so the writer
 writes its text there with character references. In an HTML block that the converter's text starts (start conditions 1
-to 7, read at a line head after up to three spaces, condition 7 even where it could not interrupt a paragraph), its
+to 7, read at a line head past indentation and markers, condition 7 even where it could not interrupt a paragraph), its
 ``<``, escaped or in code, becomes ``&#60;``, and its escaped ``&`` and ``>`` become ``&#38;`` and ``&#62;``. A block of
 conditions 1 to 5 holds the lines up to the one with its end marker, and the others hold the lines up to a blank line,
 so text after ``"<div>\n\n"`` keeps its escapes. Inside a tag, comment, processing instruction, declaration, CDATA
@@ -258,12 +258,12 @@ it.
 To decide whether a returned line starts an HTML block, and so takes a blank line after the result, the writer reads it
 past its container markers the way a reader reads them: quote markers, and list markers (``-``, ``+``, ``*``, or one to
 nine digits and ``.`` or ``)``) followed by a space or a tab. ``"-\t<div>"`` opens a block inside a list item, while
-``"-<pre>"`` is a paragraph that holds an inline tag. The rewrite of the element's text above reads less: it finds an
-HTML block only after up to three spaces at the head of a line, so on the lines of a block that the converter opens
-after a tab or after container markers of its own, as in ``"> <div>"``, ``"- <pre>"``, ``"1. <details>"`` or
-``"-\t<div>"``, the element's text is not rewritten: the block passes it on as raw HTML, where its backslash escapes do
-nothing, so an escaped ``<img onerror=...>`` there becomes live markup. A converter must not open an HTML block that way
-around the element's text, or must escape that text itself.
+``"-<pre>"`` is a paragraph that holds an inline tag. The rewrite of the element's text above reads a line the same way,
+and counts a tab to its tab stop from the column the line starts at, so the element's text on the lines of a block that
+``"> <div>"``, ``"- <pre>"``, ``"1. <details>"`` or ``"\t<pre>"`` in a quote opens gets character references. A line
+indented four columns past where its container's content starts, as ``"\t<div>"`` at the top level is, holds indented
+code, and the text there keeps its escapes. A block opened inside such markers ends at the first line that does not go
+on in its quotes and list items, as in ``"> <div>\n<!--"``, where that line may open a block of its own.
 
 Whitespace that a returned text puts right after a list item's marker moves the column where a reader starts the item's
 content. With one to four columns after the marker, the content starts past them, and the writer indents the item's
