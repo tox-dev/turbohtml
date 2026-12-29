@@ -299,6 +299,23 @@ def test_data_list_types(datatype: str, params: str, value: str, *, expected: bo
     assert check(schema, f"<r>{value}</r>").valid is expected
 
 
+@pytest.mark.parametrize(
+    ("datatype", "params", "value", "expected"),
+    [
+        pytest.param("hexBinary", '<param name="length">2</param>', "0A0B", True, id="hex-length"),
+        pytest.param("hexBinary", '<param name="maxLength">1</param>', "0A0B", False, id="hex-max-length"),
+        pytest.param("base64Binary", '<param name="length">2</param>', "AQE=", True, id="base64-length"),
+        pytest.param("base64Binary", '<param name="minLength">2</param>', "AQ==", False, id="base64-min-length"),
+    ],
+)
+def test_data_binary_length_counts_octets(datatype: str, params: str, value: str, *, expected: bool) -> None:
+    schema = grammar(
+        f'<start><element name="r"><data type="{datatype}">{params}</data></element></start>',
+        attrs=f'datatypeLibrary="{_DT}"',
+    )
+    assert check(schema, f"<r>{value}</r>").valid is expected
+
+
 def test_data_param_facets() -> None:
     schema = grammar(
         '<start><element name="s"><data type="string">'

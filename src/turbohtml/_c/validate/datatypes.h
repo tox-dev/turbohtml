@@ -393,7 +393,7 @@ static int fixed_digits(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t count, i
     return total >= lo && total <= hi ? total : -1;
 }
 
-/* An optional trailing timezone: "Z" or (+|-)hh:mm. */
+/* An optional trailing timezone: "Z" or (+|-)hh:mm, at most 14:00 either way (Datatypes 3.2.7.3). */
 static int lex_timezone(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t len) {
     if (at == len) {
         return 1;
@@ -410,10 +410,8 @@ static int lex_timezone(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t len) {
     if (value[at + 3] != ':') {
         return 0;
     }
-    if (fixed_digits(value, at + 1, 2, 0, 23) < 0) {
-        return 0;
-    }
-    return fixed_digits(value, at + 4, 2, 0, 59) >= 0;
+    const int hour = fixed_digits(value, at + 1, 2, 0, 14);
+    return hour >= 0 && fixed_digits(value, at + 4, 2, 0, hour == 14 ? 0 : 59) >= 0;
 }
 
 /* hh:mm:ss with an optional fraction. Hour 24 is the end of the day, allowed only as 24:00:00 with a zero fraction
@@ -466,7 +464,9 @@ static int days_in_month(int month, const Py_UCS4 *year, Py_ssize_t year_len) {
     return month == 2 && year_is_leap(year, year_len) ? 29 : DAYS[month - 1];
 }
 
-static int lex_date_body(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
+/* An optional minus and at least four digits, of which a year of more than four writes no leading zero (Datatypes
+   3.2.7.1); `end` is where the digits stop. */
+static int lex_year_end(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
     Py_ssize_t index = 0;
     if (index < len && value[index] == '-') { /* a negative (BCE) year is allowed */
         index++;
@@ -475,9 +475,19 @@ static int lex_date_body(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) 
     while (index < len && is_digit(value[index])) {
         index++;
     }
-    if (index - year_start < 4 || len - index < 6) {
+    if (index - year_start < 4 || (index - year_start > 4 && value[year_start] == '0')) {
         return 0;
     }
+    *end = index;
+    return 1;
+}
+
+static int lex_date_body(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
+    Py_ssize_t index = 0;
+    if (!lex_year_end(value, len, &index) || len - index < 6) {
+        return 0;
+    }
+    const Py_ssize_t year_start = value[0] == '-';
     if (value[index] != '-' || value[index + 3] != '-') {
         return 0;
     }
@@ -643,6 +653,15 @@ static int is_base64_char(Py_UCS4 codepoint) {
     return codepoint == '+' || codepoint == '/';
 }
 
+/* The six bits a base64 character writes. */
+static unsigned b64_sextet(Py_UCS4 code) {
+    return code >= 'a'   ? code - 'a' + 26
+           : code >= 'A' ? code - 'A'
+           : code >= '0' ? code - '0' + 52
+           : code == '+' ? 62
+                         : 63;
+}
+
 static int lex_base64_binary(const Py_UCS4 *value, Py_ssize_t len) {
     Py_ssize_t count = 0, pad = 0;
     for (Py_ssize_t index = 0; index < len; index++) {
@@ -656,24 +675,19 @@ static int lex_base64_binary(const Py_UCS4 *value, Py_ssize_t len) {
         }
         count++;
     }
-    return count % 4 == 0 && pad <= 2;
-}
-
-/* An optional minus and at least four digits; `end` is where the digits stop. */
-static int lex_year_end(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
-    Py_ssize_t index = 0;
-    if (index < len && value[index] == '-') {
-        index++;
-    }
-    Py_ssize_t year_start = index;
-    while (index < len && is_digit(value[index])) {
-        index++;
-    }
-    if (index - year_start < 4) {
+    if (count % 4 != 0 || pad > 2) {
         return 0;
     }
-    *end = index;
-    return 1;
+    if (pad == 0) {
+        return 1;
+    }
+    /* the character before the padding writes no bits past the last octet: B16 before one '=', B04 before two
+       (Datatypes 3.2.16) */
+    Py_ssize_t last = len - 1;
+    while (value[last] == '=' || is_xml_space(value[last])) {
+        last--;
+    }
+    return (b64_sextet(value[last]) & ((1U << (2 * pad)) - 1)) == 0;
 }
 
 static int lex_gyear(const Py_UCS4 *value, Py_ssize_t len) {
@@ -1026,8 +1040,8 @@ static int dt_decimal_compare(const dt_decimal *a, const dt_decimal *b) {
 }
 
 /* The number the run of digits at `*at` writes, leaving `*at` on the character that ends the run or on `len`. A year
-   and a duration's counts have no length limit and may open with any number of zeros, so the run is read whole. A gYear
-   with no timezone is only its digits, so its run ends at `len` and must not read past it. */
+   and a duration's counts have no length limit, and the counts may open with any number of zeros, so the run is read
+   whole. A gYear with no timezone is only its digits, so its run ends at `len` and must not read past it. */
 static double dt_digit_run(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *at) {
     double number = 0;
     while (*at < len && is_digit(value[*at])) {
@@ -1674,6 +1688,25 @@ static void count_digits(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *total
     }
 }
 
+/* What the length facets of `facets` count in a value that passed dt_check_lexical (Datatypes 4.3.1.3): the octets of
+   a hexBinary or base64Binary, the items of a list, the characters of anything else. Base64 writes three octets in
+   four characters, a padding '=' standing in for the characters of the octets it lacks. Without a length facet nothing
+   reads the count, so a base64Binary value is not scanned for it. */
+static Py_ssize_t dt_length_units(const facetset *facets, const Py_UCS4 *value, Py_ssize_t len) {
+    const int id = facets->base_id;
+    if (id == DT_HEX_BINARY) {
+        return len / 2;
+    }
+    if (id == DT_BASE64_BINARY && (facets->has_length || facets->has_min_length || facets->has_max_length)) {
+        Py_ssize_t characters = 0;
+        for (Py_ssize_t index = 0; index < len; index++) {
+            characters += !is_xml_space(value[index]) && value[index] != '=';
+        }
+        return characters * 3 / 4;
+    }
+    return dt_is_list(id) ? dt_list_count(value, len) : len;
+}
+
 enum { FACET_LENGTH = 1, FACET_TOTAL = 2, FACET_FRACTION = 4 };
 
 static int facet_size_errors(const facetset *facets, const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units) {
@@ -1835,7 +1868,7 @@ static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssiz
         }
         return 0;
     } else if (id == DT_BASE64_BINARY) {
-        /* the octets: the lexical check leaves the bits that pad the last character free */
+        /* the octets, which the spaces between the characters do not change */
         at = dt_key_room(schema, 1 + len);
         if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;    /* GCOVR_EXCL_LINE */
@@ -1849,12 +1882,7 @@ static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssiz
             if (is_xml_space(code) || code == '=') {
                 continue;
             }
-            const unsigned sextet = code >= 'a'   ? code - 'a' + 26
-                                    : code >= 'A' ? code - 'A'
-                                    : code >= '0' ? code - '0' + 52
-                                    : code == '+' ? 62
-                                                  : 63;
-            bits = (bits << 6 | sextet) & 0xfff;
+            bits = (bits << 6 | b64_sextet(code)) & 0xfff;
             held += 6;
             if (held >= 8) {
                 held -= 8;
