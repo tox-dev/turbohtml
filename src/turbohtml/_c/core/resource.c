@@ -291,6 +291,16 @@ static PyObject *resource_fs_bytes(PyObject *path) {
     return bytes;
 }
 
+/* Whether openat() refused a component for being a symbolic link: ELOOP under O_NOFOLLOW, which FreeBSD reports as
+   EMLINK and NetBSD as EFTYPE, or ENOTDIR under O_DIRECTORY. */
+#if defined(__FreeBSD__) || defined(__DragonFly__)
+#define RESOURCE_LINK_REFUSED(error) ((error) == ELOOP || (error) == ENOTDIR || (error) == EMLINK)
+#elif defined(__NetBSD__)
+#define RESOURCE_LINK_REFUSED(error) ((error) == ELOOP || (error) == ENOTDIR || (error) == EFTYPE)
+#else
+#define RESOURCE_LINK_REFUSED(error) ((error) == ELOOP || (error) == ENOTDIR)
+#endif
+
 static int resource_open_beneath(const th_resource_policy *policy, int anchor, PyObject *path, PyObject *error_path,
                                  int require_directory) {
     PyObject *bytes = resource_fs_bytes(path);
@@ -339,7 +349,7 @@ static int resource_open_beneath(const th_resource_policy *policy, int anchor, P
             int error = errno;
             resource_descriptor_close(descriptor);
             PyMem_Free(parts);
-            if (error == ELOOP || error == ENOTDIR) {
+            if (RESOURCE_LINK_REFUSED(error)) {
                 PyErr_Format(PyExc_ValueError, "%s path escapes %s: %S", policy->what, policy->root_name, error_path);
             } else {
                 errno = error;

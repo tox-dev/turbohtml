@@ -5,7 +5,6 @@ import string
 import subprocess  # ruff:ignore[suspicious-subprocess-import]  # the test runs a fixed command in a subprocess
 import time
 from functools import partial
-from time import thread_time
 from timeit import timeit
 from typing import TYPE_CHECKING, Final
 
@@ -20,6 +19,9 @@ if TYPE_CHECKING:
     from work_steps import WorkSteps
 
 _NODE: Final[str | None] = shutil.which("node")
+
+# NetBSD gives Python no per-thread CPU clock
+_THREAD_TIME: Final[Callable[[], float]] = getattr(time, "thread_time", time.process_time)
 
 
 @pytest.mark.parametrize(
@@ -555,8 +557,8 @@ def test_inline_alias_chain_does_not_rescan_the_next_statement() -> None:
     control = source.replace("throw[", "throw[x,")
     assert minify_js(source) == f"function f(a){{throw[a{',x' * 5000}]}}"
     # The old scan counted no work steps. A read before the last alias blocks inlining in the control.
-    baseline = timeit(partial(minify_js, control), timer=thread_time, number=4)
-    assert timeit(partial(minify_js, source), timer=thread_time, number=4) < 8 * baseline + 0.1
+    baseline = timeit(partial(minify_js, control), timer=_THREAD_TIME, number=4)
+    assert timeit(partial(minify_js, source), timer=_THREAD_TIME, number=4) < 8 * baseline + 0.1
 
 
 def _alias_chain(count: int) -> str:
@@ -577,8 +579,8 @@ def test_closure_reads_do_not_rescan_large_initializers() -> None:
     control = source.replace("a=[", "b=g(),a=[").replace("],b=g(),", "],")
     assert minify_js(source).count("a()") == 1
     # The old scan counted no work steps. Compare CPU time on this thread with the same call moved before the array.
-    baseline = timeit(partial(minify_js, control), timer=thread_time, number=4)
-    assert timeit(partial(minify_js, source), timer=thread_time, number=4) < 8 * baseline + 0.1
+    baseline = timeit(partial(minify_js, control), timer=_THREAD_TIME, number=4)
+    assert timeit(partial(minify_js, source), timer=_THREAD_TIME, number=4) < 8 * baseline + 0.1
 
 
 def _closure_reads(count: int) -> str:
