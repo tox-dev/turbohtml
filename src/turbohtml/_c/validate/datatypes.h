@@ -1293,11 +1293,9 @@ static void facet_parse_bound(facet_range *range, int id) {
 /* How `value`, which has passed dt_check_lexical for the dt_is_ordered type `id`, stands to a range facet's bound:
    -1 below, 0 equal, 1 above. 2 says that the type's order relation does not place the two -- a month against a
    count of days, a value with a timezone within fourteen hours of one without (XSD 1.0 part 2 sections 3.2.6.2 and
-   3.2.7.4) -- or that the bound is no value of the type, and then no range facet holds. */
+   3.2.7.4) -- and then no range facet holds. The bound is a value of the type: both schema languages refuse one that
+   is not at compile, and facet_bound_cmp, which compares bounds before that, checks for it. */
 static int dt_order(int id, const Py_UCS4 *value, Py_ssize_t len, const facet_range *bound) {
-    if (!bound->valid) {
-        return 2;
-    }
     if (id == DT_DURATION) {
         const dt_span left = dt_span_of(value, len);
         return dt_span_cmp(&left, &bound->span);
@@ -1651,27 +1649,12 @@ static int facet_bound_ok(int id, const facetset *facets, int slot, const Py_UCS
     const facet_range *range = &facets->ranges[slot];
     int order;
     if (dt_is_decimal_family(id)) {
-        order = range->valid ? dt_decimal_compare(number, &range->digits) : 2;
+        /* both schema languages refuse, at compile, a bound that is no value of the type */
+        order = dt_decimal_compare(number, &range->digits);
     } else {
         order = dt_order(id, value, len, range);
     }
     return order == side || (inclusive && order == 0);
-}
-
-static void count_digits(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *total, Py_ssize_t *fraction) {
-    *total = 0;
-    *fraction = 0;
-    int after_point = 0;
-    for (Py_ssize_t index = 0; index < len; index++) {
-        if (value[index] == '.') {
-            after_point = 1;
-        } else if (is_digit(value[index])) {
-            (*total)++;
-            if (after_point) {
-                (*fraction)++;
-            }
-        }
-    }
 }
 
 enum { FACET_LENGTH = 1, FACET_TOTAL = 2, FACET_FRACTION = 4 };
@@ -1679,16 +1662,10 @@ enum { FACET_LENGTH = 1, FACET_TOTAL = 2, FACET_FRACTION = 4 };
 static int facet_size_errors(const facetset *facets, const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units) {
     int errors = facets->has_length && units != facets->limits->length ? FACET_LENGTH : 0;
     if (facets->has_total_digits || facets->has_fraction_digits) {
-        Py_ssize_t total, fraction;
-        /* A decimal counts the digits of its value. Other types take the digit facets only because the schema does not
-           check where they apply, and keep counting the digits they spell. */
-        if (dt_is_decimal_family(facets->base_id)) {
-            const dt_decimal number = dt_decimal_of(value, len);
-            total = Py_MAX(1, number.whole_len + number.fraction_len);
-            fraction = number.fraction_len;
-        } else {
-            count_digits(value, len, &total, &fraction);
-        }
+        /* the digit facets apply to the decimal types only (XSD 1.0 part 2 section 3.2.3) */
+        const dt_decimal number = dt_decimal_of(value, len);
+        const Py_ssize_t total = Py_MAX(1, number.whole_len + number.fraction_len);
+        const Py_ssize_t fraction = number.fraction_len;
         if (facets->has_total_digits && total > facets->limits->total_digits) {
             errors |= FACET_TOTAL;
         }
