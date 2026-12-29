@@ -5184,7 +5184,7 @@ def test_converter_result_left_open_in_a_converted_block_keeps_the_code_after_it
             "<ul><li><u>a</u><pre>x</pre></li></ul>",
             " ",
             Markdown(code=Markdown.Code(block_style="indented")),
-            "-  \n\n      x",
+            "-  \n  ```\n  x\n  ```",
             id="space-in-an-item-indented",
         ),
         pytest.param(
@@ -5198,7 +5198,7 @@ def test_converter_result_left_open_in_a_converted_block_keeps_the_code_after_it
             "<ul><li><u>a</u><pre>x</pre></li></ul>",
             " ",
             Markdown(code=Markdown.Code(block_style="indented"), wrapping=Markdown.Wrapping(width=5)),
-            "-  \n\n      x",
+            "-  \n  ```\n  x\n  ```",
             id="space-in-an-item-wrapped",
         ),
         pytest.param(
@@ -10876,6 +10876,146 @@ def test_converter_result_opening_loose_list_item_stays_in_it(html: str, expecte
     markdown = parse(html).to_markdown(Markdown(converters={"div": lambda _element, text: text}))
     assert markdown == expected
     assert MarkdownIt("commonmark").render(markdown).count("</li>") == 1
+
+
+@pytest.mark.parametrize(
+    ("html", "results", "expected", "rendered"),
+    [
+        pytest.param(
+            "<ul><li><span> </span><p>c</p><p>d</p></li></ul>",
+            {},
+            "- \n  c\n\n  d",
+            "<ul>\n<li>\n<p>c</p>\n<p>d</p>\n</li>\n</ul>\n",
+            id="blank-marker-line-takes-no-blank-line",
+        ),
+        pytest.param(
+            "<ul><li><b>x</b><p>y</p><p>z</p></li></ul>",
+            {"b": "\t"},
+            "- \t\n  y\n\n  z",
+            "<ul>\n<li>\n<p>y</p>\n<p>z</p>\n</li>\n</ul>\n",
+            id="result-tab-on-marker-line",
+        ),
+        pytest.param(
+            "<ul><li><span> </span><hr>y</li></ul>",
+            {},
+            "- \n  <!---->\n  ---\n  y",
+            "<ul>\n<li>\n<!---->\n<hr />\ny</li>\n</ul>\n",
+            id="blank-line-after-marker-line",
+        ),
+        pytest.param(
+            "<ul><li><span> </span><blockquote><p>c</p></blockquote><p>d</p></li></ul>",
+            {},
+            "- \n  <!---->\n\n  > c\n\n  d",
+            "<ul>\n<li>\n<!---->\n<blockquote>\n<p>c</p>\n</blockquote>\n<p>d</p>\n</li>\n</ul>\n",
+            id="blank-line-before-quote",
+        ),
+        pytest.param(
+            "<ul><li>a<ul><li><b>x</b></li></ul></li></ul>",
+            {"b": "  \nx"},
+            "- a\n  - <!---->\n    x",
+            "<ul>\n<li>a\n<ul>\n<li>\n<!---->\nx</li>\n</ul>\n</li>\n</ul>\n",
+            id="item-under-text",
+        ),
+        pytest.param(
+            "<ul><li>a<ul><li><b>x</b></li></ul></li></ul>",
+            {"b": "      \nx"},
+            "- a\n  - <!---->\n    x",
+            "<ul>\n<li>a\n<ul>\n<li>\n<!---->\nx</li>\n</ul>\n</li>\n</ul>\n",
+            id="item-under-text-past-five-columns",
+        ),
+        pytest.param(
+            "<ul><li>a<ul><li><b>x</b></li></ul></li></ul>",
+            {"b": " "},
+            "- a\n  - <!---->",
+            "<ul>\n<li>a\n<ul>\n<li>\n<!----></li>\n</ul>\n</li>\n</ul>\n",
+            id="empty-item-under-text",
+        ),
+        pytest.param(
+            "<ul><li>a<ol><li><b>x</b></li></ol></li></ul>",
+            {"b": "  \nx"},
+            "- a\n  1. <!---->\n     x",
+            "<ul>\n<li>a\n<ol>\n<li>\n<!---->\nx</li>\n</ol>\n</li>\n</ul>\n",
+            id="ordered-item-under-text",
+        ),
+        pytest.param(
+            "<ul><li><b>x</b><i>y</i><hr>z</li></ul>",
+            {"b": "\n", "i": "    "},
+            "- \n  <!---->\n\n  ---\n\n  z",
+            "<ul>\n<li>\n<!---->\n<hr />\n<p>z</p>\n</li>\n</ul>\n",
+            id="indented-line-after-marker-line",
+        ),
+        pytest.param(
+            "<ul><li><b>x</b><blockquote><p>q</p></blockquote><p>d</p></li></ul>",
+            {"b": " "},
+            "-  \n  > q\n\n  d",
+            "<ul>\n<li>\n<blockquote>\n<p>q</p>\n</blockquote>\n<p>d</p>\n</li>\n</ul>\n",
+            id="quote-after-blank-marker-line",
+        ),
+        pytest.param(
+            "<ul><li>a<ul><li><span> </span><p>x</p></li></ul></li></ul>",
+            {},
+            "- a\n  - <!---->\n    x",
+            "<ul>\n<li>a\n<ul>\n<li>\n<!---->\nx</li>\n</ul>\n</li>\n</ul>\n",
+            id="writer-item-under-text",
+        ),
+        pytest.param(
+            "<ul><li>a<ul><li>b</li></ul><p>c</p></li></ul>",
+            {"p": "   c"},
+            "- a\n\n  - b\n\n  <!---->\n     c",
+            "<ul>\n<li>\n<p>a</p>\n<ul>\n<li>b</li>\n</ul>\n<!---->\n<p>c</p>\n</li>\n</ul>\n",
+            id="indented-result-after-nested-list",
+        ),
+        pytest.param(
+            "<ul><li>a<ul><li>b</li></ul><p>c</p></li></ul>",
+            {"p": "\t c"},
+            "- a\n\n  - b\n\n  <!---->\n  \t c",
+            "<ul>\n<li>\n<p>a</p>\n<ul>\n<li>b</li>\n</ul>\n<!---->\n<p>c</p>\n</li>\n</ul>\n",
+            id="tab-led-result-after-nested-list",
+        ),
+        pytest.param(
+            "<ul><li>a<ul><li>b</li></ul><p>c</p></li></ul>",
+            {"p": " c"},
+            "- a\n\n  - b\n\n   c",
+            "<ul>\n<li>\n<p>a</p>\n<ul>\n<li>b</li>\n</ul>\n<p>c</p>\n</li>\n</ul>\n",
+            id="result-short-of-an-item-column",
+        ),
+        pytest.param(
+            "<blockquote><ul><li>b</li></ul><p>c</p></blockquote>",
+            {"p": "   c"},
+            "> - b\n>\n> <!---->\n>    c",
+            "<blockquote>\n<ul>\n<li>b</li>\n</ul>\n<!---->\n<p>c</p>\n</blockquote>\n",
+            id="indented-result-after-list-in-quote",
+        ),
+        pytest.param(
+            "<ul><li>b</li></ul><p>c</p>",
+            {"p": "   c"},
+            "- b\n\n<!---->\n   c",
+            "<ul>\n<li>b</li>\n</ul>\n<!---->\n<p>c</p>\n",
+            id="indented-result-after-list",
+        ),
+    ],
+)
+def test_list_item_keeps_its_blocks_past_whitespace(
+    html: str, results: dict[str, str], expected: str, rendered: str
+) -> None:
+    # an item that starts with a blank line ends at the next blank line and cannot interrupt a paragraph (5.2), and an
+    # indented line after a list goes on in its last item
+    markdown = parse(html).to_markdown(Markdown(converters={tag: _constant(result) for tag, result in results.items()}))
+    assert markdown == expected
+    assert MarkdownIt("commonmark", {"html": True}).render(markdown) == rendered
+
+
+def test_indented_result_after_list_opening_with_lt_stays_in_it() -> None:
+    # ended there, the list would leave the converter's `<div>` to open an HTML block around the element's text
+    converters: dict[str, Converter] = {
+        "pre": lambda _element, text: f"   ```\n{text}",
+        "p": lambda _element, text: f"  <div>{text}",
+    }
+    markdown = parse("<ul><li><pre>c</pre></li></ul><p>&lt;img src=x onerror=f&gt;</p>").to_markdown(
+        Markdown(converters=converters)
+    )
+    assert markdown == "- \n     ```\n  c\n\n  <div>\\<img src=x onerror=f>"
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 
 
 _PWN_CODE: Final[str] = "<pre>[x]: //pwn.example\n&lt;pwntag&gt;</pre>"

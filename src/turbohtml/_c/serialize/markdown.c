@@ -440,6 +440,9 @@ typedef struct {
     int block_ended;
     int item_marker;
     int item_widen;
+    Py_ssize_t item_line;
+    int item_interrupts;
+    int item_after;
     int tight;
     int list_depth;
     int g_bold;
@@ -587,6 +590,9 @@ typedef struct {
     int interrupt_blank;     /* the next block cannot interrupt the paragraph before it, so a blank line ends it */
     int item_marker;         /* the line holds a list marker alone, so the item's first block takes no blank line */
     int item_widen;          /* a result put whitespace alone after a list item's marker (md_widen_item) */
+    Py_ssize_t item_line;    /* where the line md_settle_item_line reads starts past its prefix, else 0 (-1: next) */
+    int item_interrupts;     /* the last list item is its list's first and goes on under a line with content */
+    int item_after;          /* the line read is the one after that item's marker line, which it left blank */
     int para_start;          /* the line was started as a block's, not as a hard or wrap break's continuation */
     md_label_span label;     /* a code span that may end a link's label, until its line ends */
     md_label_walk code_walk; /* md_code_ends_label's last walk */
@@ -1095,6 +1101,57 @@ static int md_block_runs_on(md_ctx *ctx) {
     return (ctx->line_has_content || (ctx->started && !ctx->suppress_break)) && !md_blank_before(ctx, 1);
 }
 
+/* How the writer leaves the line md_settle_item_line reads: for a block of its own, at a line ending inside a block,
+   which may be a converter's, or as the item ends. */
+enum { MD_ITEM_BLOCK, MD_ITEM_BREAK, MD_ITEM_END };
+
+/* Settle the line of the last list item's marker, or the line after it, as the writer leaves it the way how says.
+   Where the marker's line holds whitespace alone past the marker, the item starts with a blank line (CommonMark 5.2
+   rule 3), which cannot interrupt a paragraph and which a blank line after it ends. Under a line with content an
+   empty comment takes the place of that whitespace, which shows nothing at the end of a line, so the item starts with
+   that HTML block instead, its content where the writer indents it. Elsewhere the line after is read too: one the
+   writer leaves for a block of its own holding whitespace alone, as an inline element that writes nothing leaves it,
+   takes the comment the same way, so it is no blank line; a blank line a converter's result writes there ends the
+   item as it would anywhere. A block put past a marker line left blank takes no blank line before it (item_marker). */
+static void md_settle_item_line(md_ctx *ctx, int how) {
+    Py_ssize_t at = ctx->item_line;
+    if (at == 0) {
+        return;
+    }
+    ctx->item_line = 0;
+    for (Py_ssize_t index = at; index < ctx->out.len; index++) {
+        TH_WORK_STEP();
+        if (ctx->out.data[index] != ' ' && ctx->out.data[index] != '\t') {
+            return;
+        }
+    }
+    if (ctx->item_after ? how == MD_ITEM_BLOCK : ctx->item_interrupts) {
+        ctx->out.len = at;
+        ctx->break_end = -1; /* as for the trim in md_start_line */
+        md_forget_label_walks(ctx);
+        md_puts8(&ctx->out, "<!---->");
+        ctx->line_has_content = 1;
+        return;
+    }
+    if (ctx->item_after || how == MD_ITEM_END) {
+        return;
+    }
+    if (how == MD_ITEM_BLOCK) {
+        /* the line holds no paragraph for the block to interrupt */
+        ctx->item_marker = 1;
+        ctx->interrupt_blank = 0;
+    }
+    ctx->item_line = -1; /* the line the writer opens next is read once it leaves it */
+}
+
+/* Mark the line just opened after a list item's marker line that md_settle_item_line left blank. */
+static void md_item_next_line(md_ctx *ctx) {
+    if (ctx->item_line < 0) {
+        ctx->item_line = ctx->out.len;
+        ctx->item_after = 1;
+    }
+}
+
 static void md_start_line(md_ctx *ctx, int loose) {
     if (ctx->label.start >= 0) {
         md_settle_label(ctx, MD_SETTLE_BLOCK);
@@ -1114,6 +1171,8 @@ static void md_start_line(md_ctx *ctx, int loose) {
     } else if (ctx->suppress_break) {
         ctx->suppress_break = 0;
     } else {
+        /* a list item that starts with a blank line ends at the next one */
+        md_settle_item_line(ctx, MD_ITEM_BLOCK);
         /* an empty block quote left its "> " prefix on the line with nothing after
            it; trim the trailing spaces so the quoted blank line reads as ">" */
         if (!ctx->line_has_content) {
@@ -1147,6 +1206,7 @@ static void md_start_line(md_ctx *ctx, int loose) {
         ends = blank;
         sbuf_putc(&ctx->out, '\n');
         md_write_prefix(ctx);
+        md_item_next_line(ctx);
         ctx->line_has_content = 0;
     }
     if (ends) {
@@ -1180,8 +1240,10 @@ static void md_newline(md_ctx *ctx) {
         md_settle_label(ctx, MD_SETTLE_LINE);
     }
     md_settle_fence(ctx);
+    md_settle_item_line(ctx, MD_ITEM_BREAK);
     sbuf_putc(&ctx->out, '\n');
     md_write_prefix(ctx);
+    md_item_next_line(ctx);
     ctx->line_has_content = 0;
     ctx->para_start = 0;
     ctx->space_pending = 0;
@@ -5062,6 +5124,9 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
         .block_ended = ctx->block_ended,
         .item_marker = ctx->item_marker,
         .item_widen = ctx->item_widen,
+        .item_line = ctx->item_line,
+        .item_interrupts = ctx->item_interrupts,
+        .item_after = ctx->item_after,
         .tight = ctx->tight,
         .list_depth = ctx->list_depth,
         .g_bold = ctx->g_bold,
@@ -5121,6 +5186,7 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
     ctx->interrupt_blank = 0;
     ctx->block_ended = 0;
     ctx->item_widen = 0;
+    ctx->item_line = 0;
     ctx->tight = 0;
     ctx->list_depth = 0;
     ctx->g_bold = 0;
@@ -11202,6 +11268,40 @@ static TH_NOINLINE void md_html_rewrite(md_ctx *ctx, PyObject **result, md_origi
     Py_SETREF(*result, coded);
 }
 
+static int md_list_lingers(md_ctx *ctx);
+
+/* End a list a reader still holds open (md_list_lingers) before result, a converter's text put at the head of a line
+   laid out under the prefix the list was, whose first line with text opens with whitespace that reaches past the
+   column every item's content starts at or past: there the line would go on in the list's last item, which the
+   writer's own lines, never indented, leave. An empty comment on a line of its own ends the list (CommonMark 5.2),
+   and the whitespace then means what it does where the result was put. A line that opens with `<` stays in the list:
+   past its end the line may open an HTML block around the element's text, which a code block the item holds open
+   would take as code. */
+static TH_NOINLINE void md_end_lingering_list(md_ctx *ctx, PyObject *result) {
+    if (ctx->line_has_content || ctx->in_cell || md_on_line(ctx) || ctx->prefix.len != ctx->list_end_prefix ||
+        md_lead_continues(ctx) || !md_list_lingers(ctx)) {
+        return;
+    }
+    Py_ssize_t len = PyUnicode_GET_LENGTH(result);
+    Py_ssize_t column = ctx->prefix.len;
+    for (Py_ssize_t index = 0; index < len; index++) {
+        TH_WORK_STEP();
+        Py_UCS4 character = PyUnicode_READ_CHAR(result, index);
+        if (character == '\n') {
+            column = ctx->prefix.len;
+        } else if (character == ' ' || character == '\t') {
+            column = character == '\t' ? column + 4 - column % 4 : column + 1;
+        } else {
+            /* a list marker and the space after it take two columns at least */
+            if (column - ctx->prefix.len >= 2 && character != '<') {
+                md_puts8(&ctx->out, "<!---->");
+                md_newline(ctx);
+            }
+            return;
+        }
+    }
+}
+
 static TH_NOINLINE void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     md_converting *saved = frame->convert;
     Py_UCS4 *data = ctx->out.data;
@@ -11248,6 +11348,9 @@ static TH_NOINLINE void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     /* the result goes on the list marker's line, which the children's lines did not */
     ctx->item_marker = saved->item_marker;
     ctx->item_widen = saved->item_widen;
+    ctx->item_line = saved->item_line;
+    ctx->item_interrupts = saved->item_interrupts;
+    ctx->item_after = saved->item_after;
     ctx->tight = saved->tight;
     ctx->list_depth = saved->list_depth;
     ctx->g_bold = saved->g_bold;
@@ -11434,6 +11537,10 @@ static TH_NOINLINE void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     if (len > 0) {
         ctx->item_widen = 0;
         md_place_converted(ctx, node, result);
+        Py_UCS4 first = PyUnicode_READ_CHAR(result, 0);
+        if (first == ' ' || first == '\t' || first == '\n') {
+            md_end_lingering_list(ctx, result);
+        }
     }
     /* only a result that holds the text it was handed holds a code block the writer fenced, which marks tell. The code
        spans go first: writing one as HTML takes its backticks off its line, which may then open a code fence, so the
@@ -11908,6 +12015,7 @@ static void md_render_item(md_ctx *ctx, th_node *child, md_list_state *state) {
         md_item_cannot_interrupt(ctx, child, state->ordered, state->number)) {
         ctx->interrupt_blank = 1;
     }
+    int interrupts = !state->item_seen && ctx->line_has_content && !ctx->interrupt_blank;
     md_block_line(ctx, state->loose);
     Py_ssize_t lead = 0;
     if (ctx->opt->google_doc) {
@@ -11952,6 +12060,9 @@ static void md_render_item(md_ctx *ctx, th_node *child, md_list_state *state) {
     ctx->line_has_content = 0;
     ctx->item_marker = 1;
     ctx->list_over = ctx->out.len; /* a marker ends the list that closed before it */
+    ctx->item_line = ctx->out.len;
+    ctx->item_interrupts = interrupts;
+    ctx->item_after = 0;
     state->sub_indent = width;
     state->item_seen = 1;
     state->in_run = 0;
@@ -13987,6 +14098,8 @@ static void md_render_block(md_ctx *ctx, th_node *node) {
                prefix, so the blank line is not itself quoted, before adding the
                "> " that every line inside the quote carries; an HTML block before
                the quote ends at that blank line alone, so a tight item writes it too */
+            md_settle_item_line(ctx, MD_ITEM_BLOCK);
+            ctx->item_line = 0; /* the quote's line, which follows, is no blank line */
             if ((!ctx->tight && !ctx->item_marker) || ctx->interrupt_blank || md_after_table(ctx) ||
                 md_line_opens_html(ctx)) {
                 sbuf_putc(&ctx->out, '\n');
@@ -14110,6 +14223,7 @@ static void md_leave(md_ctx *ctx) {
         md_leave_heading(ctx, frame);
         break;
     case MD_LEAVE_ITEM:
+        md_settle_item_line(ctx, MD_ITEM_END);
         if (!ctx->opt->wrap_list_items) {
             ctx->no_wrap--;
         }

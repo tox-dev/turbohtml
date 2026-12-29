@@ -271,6 +271,12 @@ later lines to that column: a converter returning ``" " + content`` keeps the it
 Five or more columns start the item with an indented code block, and a first line of whitespace alone starts it with a
 blank line. In both cases the content starts one column past the marker, where the writer already indents.
 
+An item that starts with a blank line ends at the next blank line and cannot interrupt a paragraph, so the writer puts
+no blank line after such a marker line, and writes an empty comment, ``<!---->``, in its whitespace under text. A
+returned line indented to where a list's last item holds content would go on in that item, so an empty comment line ends
+the list before it, unless the line opens with ``<``, which past the list could open an HTML block around the element's
+text.
+
 The lines of an HTML block reach the page as written, so a tag that a returned block leaves open would take in the text
 after it: ``"<div title='"`` followed by the element text ``x' onclick=alert(1) y='`` puts an ``onclick`` attribute on
 the ``<div>``. The writer reads the block's lines as an HTML tokenizer does and closes such a tag at the end of the
