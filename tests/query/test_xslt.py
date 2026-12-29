@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from types import ModuleType
 
-    from traced_bytes import PeakBytes
+    from traced_bytes import PeakBytes, RetainedBytes
     from typing_extensions import TypedDict
     from work_steps import WorkSteps
 
@@ -1627,9 +1627,10 @@ def test_transform_key_over_node_set_is_a_union() -> None:
         ),
     ],
 )
-def test_transform_key_built_inside_a_select_releases_its_caches(selects: str, expected: str) -> None:
+def test_transform_key_built_inside_a_select_releases_its_caches(
+    selects: str, expected: str, retained_bytes: RetainedBytes
+) -> None:
     # the key's use expression runs a regex, so its build allocates caches while the select is still evaluating
-    tracing = pytest.importorskip("tracemalloc")
     body = (
         '<xsl:key name="k" match="item" use="replace(@cat, \'a\', \'b\')"/>'
         f'<xsl:template match="/">{selects}</xsl:template>'
@@ -1637,16 +1638,11 @@ def test_transform_key_built_inside_a_select_releases_its_caches(selects: str, e
     stylesheet = Transform(_sheet(body))
     source = parse_xml('<r><item cat="a"/><item cat="a"/></r>')
     assert stylesheet(source) == expected
-    gc.collect()
-    tracing.start()
-    try:
-        for _ in range(200):
-            stylesheet(source)
-        gc.collect()
-        retained = tracing.get_traced_memory()[0]
-    finally:
-        tracing.stop()
-    assert retained < 100_000
+    # counted by allocating frame: the xdist worker's receiver thread queues incoming test ids while this runs
+    before: Final[int] = retained_bytes()
+    for _ in range(200):
+        stylesheet(source)
+    assert retained_bytes() - before < 100_000
 
 
 def test_transform_key_built_inside_a_select_keeps_its_regex_allowance() -> None:
