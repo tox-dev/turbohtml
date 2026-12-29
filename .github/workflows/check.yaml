@@ -395,6 +395,7 @@ jobs:
         include:
           - {system: "illumos", label: "illumos", python: "3.13"}
           - {system: "freebsd", label: "FreeBSD", python: "3.11"}
+          - {system: "dragonfly", label: "DragonFly BSD", python: "3.11"}
           - {system: "netbsd", label: "NetBSD", python: "3.12"}
           - {system: "openbsd", label: "OpenBSD", python: "3.12"}
     steps:
@@ -417,6 +418,15 @@ jobs:
         uses: vmactions/freebsd-vm@v1.6.1
         with:
           release: "15.0"
+          usesh: true
+          mem: 12288
+          prepare: pkg install -y git curl bash python311 py311-sqlite3 ninja pkgconf libxml2 libxslt
+          run: bash tools/vm_ci.sh python3.11
+      - name: 🧪 Build and run the suite on DragonFly BSD
+        if: matrix.system == 'dragonfly'
+        uses: vmactions/dragonflybsd-vm@v1.3.5
+        with:
+          release: "6.4.2"
           usesh: true
           mem: 12288
           prepare: pkg install -y git curl bash python311 py311-sqlite3 ninja pkgconf libxml2 libxslt
