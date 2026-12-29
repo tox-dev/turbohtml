@@ -6138,9 +6138,16 @@ def test_simple_content_extension_narrowing_its_content_is_refused(content: str,
         XMLSchema(schema)
 
 
-def test_simple_content_extension_in_annotation_content_is_not_checked() -> None:
+@pytest.mark.parametrize(
+    "facet",
+    [
+        pytest.param('<xs:pattern value="1"/>', id="pattern"),
+        pytest.param('<xs:enumeration value="x"/>', id="enumeration-its-base-refuses"),
+    ],
+)
+def test_simple_content_extension_in_annotation_content_is_not_checked(facet: str) -> None:
     extension = (
-        '<xs:complexType><xs:simpleContent><xs:extension base="xs:int"><xs:pattern value="1"/></xs:extension>'
+        f'<xs:complexType><xs:simpleContent><xs:extension base="xs:int">{facet}</xs:extension>'
         "</xs:simpleContent></xs:complexType>"
     )
     schema = (
@@ -11645,6 +11652,15 @@ _ANNOTATED_GROUP: Final[str] = (
         pytest.param(_EMPTY_COMPLEX_CONTENT, "<r/>", True, id="named-type-empty-complex-content"),
         pytest.param(_EMPTY_COMPLEX_CONTENT, "<r><x/></r>", False, id="named-type-empty-complex-content-child"),
         pytest.param(
+            f'<xs:schema {_XS}><xs:complexType name="t"><xs:complexContent><xs:extension>'
+            '<xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence>'
+            "</xs:extension></xs:complexContent></xs:complexType>"
+            '<xs:element name="r" type="t"/></xs:schema>',
+            "<r><a>x</a></r>",
+            True,
+            id="named-type-extension-without-base",
+        ),
+        pytest.param(
             f'<xs:schema {_XS}><xs:group name="g"><!-- model --><xs:sequence>'
             '<xs:element name="x" type="xs:string"/></xs:sequence></xs:group>'
             '<xs:element name="r"><xs:complexType><xs:group ref="g"/></xs:complexType></xs:element></xs:schema>',
@@ -12840,9 +12856,20 @@ def test_attribute_use_keeping_its_declarations_fixed_value_compiles(schema: str
     assert XMLSchema(schema)
 
 
-def test_attribute_use_against_a_fixed_value_its_type_refuses_reports_the_declaration() -> None:
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(_fixed_ref('fixed="1"', fixed="x"), id="declaration-first"),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:attribute ref="a" fixed="1"/>'
+            '</xs:complexType></xs:element><xs:attribute name="a" type="xs:int" fixed="x"/></xs:schema>',
+            id="reference-first",
+        ),
+    ],
+)
+def test_attribute_use_against_a_fixed_value_its_type_refuses_reports_the_declaration(schema: str) -> None:
     with pytest.raises(ValueError, match=r"^attribute 'a' has a fixed value its type does not allow$"):
-        XMLSchema(_fixed_ref('fixed="1"', fixed="x"))
+        XMLSchema(schema)
 
 
 def test_value_constraint_check_out_of_pattern_steps_counts_as_valid() -> None:
@@ -12889,6 +12916,12 @@ def test_fixed_value_of_an_untyped_element_read_by_xsi_type(
             '<xs:maxInclusive value="x"/></xs:restriction></xs:simpleType><xs:maxInclusive value="5"/>'
             "</xs:restriction></xs:simpleType></xs:element>",
             id="bound-against-an-inline-bound-that-is-no-value",
+        ),
+        pytest.param(
+            '<xs:element name="z"><xs:simpleType><xs:restriction><xs:simpleType><xs:restriction base="xs:string">'
+            '<xs:maxInclusive value="5"/></xs:restriction></xs:simpleType><xs:maxInclusive value="4"/>'
+            "</xs:restriction></xs:simpleType></xs:element>",
+            id="bound-against-an-inline-bound-of-an-unordered-type",
         ),
         pytest.param(_restricts("a", "xs:int", '<xs:enumeration value="x"/>'), id="enumeration-off-the-base"),
         pytest.param('<xs:element name="z" type="xs:int" default="x"/>', id="element-default"),
@@ -12967,6 +13000,23 @@ def test_simple_content_narrowing_an_inline_type_compiles_in_linear_steps(work_s
 
 def _simple_content(name: str, derivation: str) -> str:
     return f'<xs:complexType name="{name}"><xs:simpleContent>{derivation}</xs:simpleContent></xs:complexType>'
+
+
+def test_restating_a_narrowed_simple_content_value_meets_its_inline_type() -> None:
+    # x's enumerations go on past its inline type's to c's, so a value restated through x is checked against both
+    with pytest.raises(ValueError, match=r"^the simple content of complex type 'e' gives enumeration the value '5'"):
+        XMLSchema(_narrowed_restatement("5"))
+    assert XMLSchema(_narrowed_restatement("4")).is_valid(parse_xml("<r>4</r>"))
+
+
+def _narrowed_restatement(value: str) -> str:
+    listed = '<xs:enumeration value="4"/><xs:enumeration value="7"/>'
+    digit = _restricts("digit", "xs:int", f'<xs:pattern value="[0-9]"/>{listed}')
+    inline = _restricts("", "digit", f'<xs:pattern value="[0-9]"/>{listed}').replace(' name=""', "")
+    base = _simple_content("c", '<xs:extension base="digit"/>')
+    narrowed = _simple_content("x", f'<xs:restriction base="c">{inline}{listed}</xs:restriction>')
+    restated = _simple_content("e", f'<xs:restriction base="x"><xs:enumeration value="{value}"/></xs:restriction>')
+    return f'<xs:schema {_XS}>{digit}{base}{narrowed}{restated}<xs:element name="r" type="e"/></xs:schema>'
 
 
 # an inline type over an inline list type: the list's chain is no built-in's, and is folded under it, a step down
@@ -13165,6 +13215,7 @@ def test_notation_enumeration_matches_by_expanded_name(document: str, *, valid: 
 
 
 _QNAME_LISTED: Final[str] = _restricts("e", "xs:QName", '<xs:enumeration value="p:a"/>')
+_NOTATION_LISTED: Final[str] = _restricts("m", "xs:NOTATION", '<xs:enumeration value="n"/>')
 
 
 @pytest.mark.parametrize(
@@ -13183,6 +13234,19 @@ _QNAME_LISTED: Final[str] = _restricts("e", "xs:QName", '<xs:enumeration value="
             '<xs:element name="r" type="xs:QName" fixed="p:a"/>', "<r>p:a</r>", False, id="element-prefix-bound-nowhere"
         ),
         pytest.param('<xs:element name="r" type="xs:QName" fixed="p:a"/>', "<r/>", True, id="element-takes-it"),
+        pytest.param(
+            '<xs:element name="r" type="xs:QName" fixed="p:a"/>',
+            '<r xmlns:q="urn:x">q:b</r>',
+            False,
+            id="element-other-local-name",
+        ),
+        pytest.param('<xs:element name="r" type="xs:QName" fixed="a"/>', "<r>a</r>", True, id="element-no-namespace"),
+        pytest.param(
+            f'<xs:notation name="n" public="n"/>{_NOTATION_LISTED}<xs:element name="r" type="m" fixed="n"/>',
+            "<r>n</r>",
+            True,
+            id="notation",
+        ),
         pytest.param(
             '<xs:element name="r"><xs:complexType><xs:attribute name="a" type="xs:QName" fixed="p:a"/>'
             "</xs:complexType></xs:element>",
