@@ -9927,8 +9927,8 @@ static PyObject *md_unspan_code(md_ctx *ctx, PyObject *result, md_origin **marke
                                 md_origin *room_marks, Py_ssize_t own) {
     md_origin *marks = *marked;
     Py_ssize_t mark_count = *marked_count;
-    /* an earlier result may have left a code fence open where the result goes */
-    if (!ctx->span_doubt || ctx->scan.at >= 0) {
+    /* an earlier result may have left a code fence open where the result goes, whose text the spans are */
+    if (!ctx->span_doubt || md_in_result_fence(ctx)) {
         return Py_NewRef(result);
     }
     int held = md_result_lt(ctx);
