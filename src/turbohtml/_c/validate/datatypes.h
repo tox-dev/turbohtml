@@ -1756,8 +1756,8 @@ static int dt_key_exact(double number) {
 
 /* Adds to the key buffer the key of a value of the built-in `id` that has passed dt_check_lexical: two values key
    alike exactly when they are equal (XSD 1.0 part 2, 4.3.5.4 and the value spaces of 3.2). The key opens with its
-   primitive, whose value spaces are disjoint. A string, anyURI, QName and NOTATION keys as written, after its
-   whitespace rule. Returns -1 when memory runs out. */
+   primitive, whose value spaces are disjoint. A string or anyURI keys as written, after its whitespace rule; a QName
+   or NOTATION keys by its expanded name, which xsd_qname_key makes. Returns -1 when memory runs out. */
 static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssize_t len) {
     Py_UCS4 *at;
     if (dt_is_decimal_family(id)) {
@@ -1888,11 +1888,7 @@ static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssiz
     if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;    /* GCOVR_EXCL_LINE */
     }
-    *at++ = id == DT_ANY_URI    ? 'U'
-            : id == DT_QNAME    ? 'Q'
-            : id == DT_NOTATION ? 'N'
-            : dt_is_ordered(id) ? 0x200 + (Py_UCS4)id
-                                : 'S';
+    *at++ = id == DT_ANY_URI ? 'U' : dt_is_ordered(id) ? 0x200 + (Py_UCS4)id : 'S';
     dt_key_digits(at, value, len);
     return 0;
 }
