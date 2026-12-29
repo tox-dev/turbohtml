@@ -12256,6 +12256,22 @@ def test_facet_that_applies_compiles(base: str, facet: str, value: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("facet", "value", "valid"),
+    [
+        pytest.param('<xs:totalDigits value="2"/>', "a1.2", True, id="total-digits-within"),
+        pytest.param('<xs:totalDigits value="2"/>', "a1.23", False, id="total-digits-over"),
+        pytest.param('<xs:fractionDigits value="1"/>', "a1.2", True, id="fraction-digits-within"),
+        pytest.param('<xs:fractionDigits value="1"/>', "1.2b3", False, id="fraction-digits-over"),
+    ],
+)
+def test_digit_facets_on_any_simple_type_count_the_digits_spelled(facet: str, value: str, *, valid: bool) -> None:
+    # xs:anySimpleType takes any facet until the schema refuses one, and a value that is no decimal counts its digits
+    types = _restricts("d", "xs:anySimpleType", facet)
+    schema = f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>'
+    assert check(schema, f"<r>{value}</r>").valid is valid
+
+
+@pytest.mark.parametrize(
     ("base", "facets", "value", "valid"),
     [
         pytest.param("xs:dateTime", "", "2000-01-01T24:00:00Z", True, id="date-time-end-of-day"),

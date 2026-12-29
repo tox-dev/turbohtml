@@ -1307,11 +1307,9 @@ static void facet_parse_bound(facet_range *range, int id) {
 /* How `value`, which has passed dt_check_lexical for the dt_is_ordered type `id`, stands to a range facet's bound:
    -1 below, 0 equal, 1 above. 2 says that the type's order relation does not place the two -- a month against a
    count of days, a value with a timezone within fourteen hours of one without (XSD 1.0 part 2 sections 3.2.6.2 and
-   3.2.7.4) -- or that the bound is no value of the type, and then no range facet holds. */
+   3.2.7.4) -- and then no range facet holds. The bound is a value of the type: both schema languages refuse one that
+   is not at compile, and facet_bound_cmp, which compares bounds before that, checks for it. */
 static int dt_order(int id, const Py_UCS4 *value, Py_ssize_t len, const facet_range *bound) {
-    if (!bound->valid) {
-        return 2;
-    }
     if (id == DT_DURATION) {
         const dt_span left = dt_span_of(value, len);
         return dt_span_cmp(&left, &bound->span);
@@ -1665,7 +1663,8 @@ static int facet_bound_ok(int id, const facetset *facets, int slot, const Py_UCS
     const facet_range *range = &facets->ranges[slot];
     int order;
     if (dt_is_decimal_family(id)) {
-        order = range->valid ? dt_decimal_compare(number, &range->digits) : 2;
+        /* both schema languages refuse, at compile, a bound that is no value of the type */
+        order = dt_decimal_compare(number, &range->digits);
     } else {
         order = dt_order(id, value, len, range);
     }
