@@ -7539,6 +7539,7 @@ static int xsd_check_expansion(th_schema *schema);
 static int xsd_check_all_extension(th_schema *schema, th_node *node);
 static int xsd_check_varieties(th_schema *schema);
 static int xsd_check_restrictions(th_schema *schema);
+static int xsd_check_inline_content(th_schema *schema);
 
 /* The schema's elementFormDefault or attributeFormDefault, a formChoice like form: 1 for qualified, 0 for unqualified
    or when absent, and -1 with an exception for any other value, which would leave every local declaration's namespace
@@ -7652,7 +7653,7 @@ static int xsd_compile(th_schema *schema) {
         return 0;
     }
     xsd_resolve_decls(schema);
-    if (xsd_build_types(schema) < 0) {
+    if (xsd_build_types(schema) < 0 || xsd_check_inline_content(schema) < 0) {
         return 0;
     }
     if (xsd_check_consistent(schema) < 0 || xsd_check_value_constraints(schema) < 0) {
@@ -8925,6 +8926,53 @@ static int xsd_check_varieties(th_schema *schema) {
             xsd_measure_root(schema, root, memo, stack) < 0) {
             return -1;
         }
+    }
+    return 0;
+}
+
+/* The content type a complex type with simple content has, as a type of schema->types: the simple type its chain of
+   simpleContent extensions starts from. -1 when a step restricts, which makes an anonymous content type, and -2 when
+   a step has no simple content, which the check of inline types leaves alone. The built-in types, xs:anyType the last
+   of them, end the chain. */
+static int xsd_simple_content_type(th_schema *schema, int type) {
+    while (type > XSD_ANY_TYPE && schema->types[type].complex) {
+        th_node *content = xsd_child(schema, schema->types[type].node, XSD_SIMPLE_CONTENT);
+        if (content == NULL) {
+            return -2;
+        }
+        if (xsd_child(schema, content, XSD_RESTRICTION) != NULL) {
+            return -1;
+        }
+        type = schema->types[type].base;
+    }
+    return type;
+}
+
+/* A simpleContent restriction of a complex type with simple content restricts the base's content type, so the inline
+   simpleType it holds must derive from that type (Structures 3.4.6 derivation-ok-restriction.5.2.2.1). A base whose
+   content type a restriction made is anonymous, and no inline type derives from it. Runs once the types are built. */
+static int xsd_check_inline_content(th_schema *schema) {
+    for (size_t index = 0; index < schema->facet_count; index++) {
+        const xfacet_entry *entry = &schema->facet_entries[index];
+        th_node *restriction = entry->inner_node != NULL && entry->base_id >= 0
+                                   ? first_schema_child(schema, entry->node, XSD_NS, "restriction")
+                                   : NULL;
+        th_node *base =
+            restriction != NULL ? xsd_xnode(schema, schema_node_qname(schema, restriction))->reference : NULL;
+        if (base == NULL) {
+            continue;
+        }
+        const int content = xsd_simple_content_type(schema, xsd_xnode(schema, schema_node_qname(schema, base))->type);
+        const int inline_type = xsd_xnode(schema, schema_node_qname(schema, entry->inner_node))->type;
+        if (content == -2 || (content >= 0 && xsd_derives(schema, inline_type, content, 0, 0)) ||
+            xsd_in_annotation(schema, entry->node)) {
+            continue;
+        }
+        char subject[256];
+        PyErr_Format(PyExc_ValueError, "%s holds an inline type that does not derive from its base's %s content type",
+                     xsd_facet_subject(schema, entry->node, subject, sizeof(subject)),
+                     content == -1 ? "anonymous" : "simple");
+        return -1;
     }
     return 0;
 }

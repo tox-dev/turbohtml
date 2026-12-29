@@ -8202,6 +8202,98 @@ def test_inline_variety_can_restrict_untyped_content(definition: str, base: str)
     assert [schema.is_valid(parse_xml(f"<t>{text}</t>")) for text in ("1 2", "x")] == [True, False]
 
 
+def _extends(name: str, base: str) -> str:
+    return (
+        f'<xs:complexType name="{name}"><xs:simpleContent><xs:extension base="{base}"/></xs:simpleContent>'
+        "</xs:complexType>"
+    )
+
+
+def _narrowed_content(base: str, inline: str) -> str:
+    return (
+        f'<xs:complexType name="d"><xs:simpleContent><xs:restriction base="{base}"><xs:simpleType>{inline}'
+        "</xs:simpleType></xs:restriction></xs:simpleContent></xs:complexType>"
+    )
+
+
+_INLINE_SHORT: Final[str] = '<xs:restriction base="xs:short"/>'
+
+
+@pytest.mark.parametrize(
+    ("types", "content"),
+    [
+        pytest.param(
+            _extends("b", "xs:int") + _narrowed_content("b", '<xs:restriction base="xs:string"/>'),
+            "simple",
+            id="primitive-of-another-type",
+        ),
+        pytest.param(
+            _restricts("t", "xs:string", '<xs:maxLength value="5" fixed="true"/>')
+            + _extends("b", "t")
+            + _narrowed_content("b", '<xs:restriction base="xs:string"><xs:maxLength value="9"/></xs:restriction>'),
+            "simple",
+            id="sibling-of-a-fixed-facet",
+        ),
+        pytest.param(
+            _extends("b", "xs:string") + _narrowed_content("b", '<xs:list itemType="xs:int"/>'),
+            "simple",
+            id="list-over-a-string",
+        ),
+        pytest.param(
+            f'{_extends("a", "xs:int")}<xs:complexType name="b"><xs:simpleContent><xs:restriction base="a">'
+            '<xs:maxInclusive value="9"/></xs:restriction></xs:simpleContent></xs:complexType>'
+            f"{_narrowed_content('b', _INLINE_SHORT)}",
+            "anonymous",
+            id="content-a-restriction-made",
+        ),
+    ],
+)
+def test_inline_type_not_derived_from_the_base_content_is_refused(types: str, content: str) -> None:
+    # Structures 3.4.6 derivation-ok-restriction.5.2.2.1: "The {content type} of the {base type definition} must be a
+    # simple type definition from which the {content type} is validly derived given the empty set"
+    message = f"holds an inline type that does not derive from its base's {content} content type$"
+    with pytest.raises(ValueError, match=f"^the simple content of complex type 'd' {message}"):
+        XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    ("types", "values"),
+    [
+        pytest.param(
+            _extends("b", "xs:int") + _narrowed_content("b", _INLINE_SHORT),
+            {"5": True, "99999": False},
+            id="restriction-of-the-content-type",
+        ),
+        pytest.param(
+            _restricts("t", "xs:int", "")
+            + _extends("b", "t")
+            + _extends("c", "b")
+            + _narrowed_content("c", '<xs:restriction base="t"><xs:maxInclusive value="9"/></xs:restriction>'),
+            {"5": True, "10": False},
+            id="through-extensions",
+        ),
+        pytest.param(
+            '<xs:simpleType name="u"><xs:union memberTypes="xs:int xs:date"/></xs:simpleType>'
+            f"{_extends('b', 'u')}{_narrowed_content('b', _INLINE_SHORT)}",
+            {"5": True, "2000-01-01": False},
+            id="member-of-a-union-content-type",
+        ),
+    ],
+)
+def test_inline_type_derived_from_the_base_content_compiles(types: str, values: dict[str, bool]) -> None:
+    schema = XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+    assert {text: schema.is_valid(parse_xml(f"<r>{text}</r>")) for text in values} == values
+
+
+def test_inline_type_in_annotation_content_is_not_checked_against_the_base_content() -> None:
+    narrowed = _narrowed_content("b", '<xs:restriction base="xs:string"/>')
+    schema = (
+        f"<xs:schema {_XS}>{_extends('b', 'xs:int')}<xs:annotation><xs:appinfo>{narrowed}</xs:appinfo>"
+        '</xs:annotation><xs:element name="r" type="b"/></xs:schema>'
+    )
+    assert check(schema, "<r>5</r>").valid
+
+
 def test_union_reports_one_error_for_a_value_no_member_accepts() -> None:
     schema: Final[XMLSchema] = XMLSchema(
         f'<xs:schema {_XS}><xs:simpleType name="u"><xs:union memberTypes="xs:int xs:boolean xs:date"/></xs:simpleType>'
@@ -12887,8 +12979,8 @@ _NESTED_INTS: Final[str] = (
 @pytest.mark.parametrize(
     ("base", "inner", "own", "value", "valid"),
     [
-        pytest.param("by-digit", _restricts("", "xs:int", ""), "", "5", True, id="both-pass"),
-        pytest.param("by-digit", _restricts("", "xs:int", ""), "", "7", False, id="base-pattern"),
+        pytest.param("by-digit", _restricts("", "digit", ""), "", "5", True, id="both-pass"),
+        pytest.param("by-digit", _restricts("", "digit", ""), "", "7", False, id="base-pattern"),
         pytest.param(
             "by-digit", _restricts("", "digit", '<xs:pattern value="[3-9]"/>'), "", "2", False, id="inner-pattern"
         ),
@@ -12908,7 +13000,6 @@ _NESTED_INTS: Final[str] = (
             True,
             id="inner-space",
         ),
-        pytest.param("short", _restricts("", "words", ""), "", "abcde", False, id="base-length"),
         pytest.param("by-ints", _NESTED_INTS, "", "1 2", True, id="inline-list"),
         pytest.param("by-ints", _NESTED_INTS, "", "1 2 3", False, id="inline-list-length"),
     ],
@@ -12922,7 +13013,6 @@ def test_simple_content_restriction_applies_its_base_and_inline_type(
         _restricts("words", "xs:string", '<xs:pattern value="[a-z ]+"/>'),
         _simple_content("by-digit", '<xs:extension base="digit"/>'),
         _simple_content("by-string", '<xs:extension base="xs:string"/>'),
-        _simple_content("short", '<xs:restriction base="by-string"><xs:maxLength value="4"/></xs:restriction>'),
         '<xs:simpleType name="ints"><xs:list itemType="xs:int"/></xs:simpleType>',
         _simple_content("by-ints", '<xs:extension base="ints"/>'),
     ))
@@ -12930,24 +13020,6 @@ def test_simple_content_restriction_applies_its_base_and_inline_type(
     narrowed = _simple_content("x", f'<xs:restriction base="{base}">{inline}{own}</xs:restriction>')
     schema = f'<xs:schema {_XS}>{types}{narrowed}<xs:element name="r" type="x"/></xs:schema>'
     assert check(schema, f"<r>{value}</r>").valid is valid
-
-
-def test_restating_a_narrowed_simple_content_value_meets_its_base() -> None:
-    # x lists 4 and 7, checked against its inline type alone; restating 7 through x still meets c's pattern
-    with pytest.raises(ValueError, match=r"^the simple content of complex type 'e' gives enumeration the value '7'"):
-        XMLSchema(_narrowed_restatement("7"))
-    assert XMLSchema(_narrowed_restatement("4")).is_valid(parse_xml("<r>4</r>"))
-
-
-def _narrowed_restatement(value: str) -> str:
-    # digit lists 4 and 7 too, so x's enumerations go on past the inline type's to c's
-    listed = '<xs:enumeration value="4"/><xs:enumeration value="7"/>'
-    digit = _restricts("digit", "xs:int", f'<xs:pattern value="[0-5]"/>{listed}')
-    inline = _restricts("", "xs:int", f'<xs:pattern value="[0-9]"/>{listed}').replace(' name=""', "")
-    base = _simple_content("c", '<xs:extension base="digit"/>')
-    narrowed = _simple_content("x", f'<xs:restriction base="c">{inline}{listed}</xs:restriction>')
-    restated = _simple_content("e", f'<xs:restriction base="x"><xs:enumeration value="{value}"/></xs:restriction>')
-    return f'<xs:schema {_XS}>{digit}{base}{narrowed}{restated}<xs:element name="r" type="e"/></xs:schema>'
 
 
 def test_chain_restating_its_enumeration_compiles_in_linear_steps(work_steps: WorkSteps) -> None:

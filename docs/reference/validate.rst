@@ -54,18 +54,19 @@ A simple-type restriction may only narrow its base. Compilation raises :class:`V
 bound or digit facet that widens what the base allows, including the bounds of the built-in integer types, so
 ``xs:byte`` with ``maxInclusive="1000"`` fails, and for a facet the base marks ``fixed`` that the restriction changes.
 In an ``xs:simpleContent`` restriction that holds an inline ``xs:simpleType``, that inline type is the base of the
-facets beside it. No restriction may name ``xs:anySimpleType`` as its base, nor restrict simple content that extends it
-without an inline type, since only a list or union derives from it. A facet must apply to the base: ``length`` on
-``xs:int``, a bound on a list, or ``whiteSpace`` on a union fails. A bound must be a value of the built-in type the
-restriction derives from, so ``maxInclusive="x"`` on ``xs:int`` fails; the base's own facets do not limit it, as a
-restriction may restate the base's ``maxExclusive``. An ``enumeration`` value must be a value of the base, its facets
-included, so a value outside the base's own ``enumeration`` fails. Values match an ``enumeration`` by value, not as
-written: ``01`` and ``+1`` equal ``1`` for ``xs:int``, ``1.0`` equals ``1`` for ``xs:decimal``, ``2000-01-01+00:00``
-equals ``2000-01-01Z``, and ``PT24H`` equals ``P1D``. A string, ``xs:anyURI``, ``xs:QName`` or ``xs:NOTATION`` value
-matches as written after its whitespace rule: a QName's prefix is not resolved, so ``q:a`` does not match ``p:a`` even
-when both prefixes name one namespace. A date or time whose year lies beyond about 285 million either way, and a
-duration of more than 2^53 seconds or months, also match only as written. A bound the base's order cannot place against
-the base's bound, such as ``NaN``, is not compared.
+facets beside it, and it must derive from the simple type the base's content extends: a base whose content a restriction
+made has an anonymous content type, from which no inline type derives. No restriction may name ``xs:anySimpleType`` as
+its base, nor restrict simple content that extends it without an inline type, since only a list or union derives from
+it. A facet must apply to the base: ``length`` on ``xs:int``, a bound on a list, or ``whiteSpace`` on a union fails. A
+bound must be a value of the built-in type the restriction derives from, so ``maxInclusive="x"`` on ``xs:int`` fails;
+the base's own facets do not limit it, as a restriction may restate the base's ``maxExclusive``. An ``enumeration``
+value must be a value of the base, its facets included, so a value outside the base's own ``enumeration`` fails. Values
+match an ``enumeration`` by value, not as written: ``01`` and ``+1`` equal ``1`` for ``xs:int``, ``1.0`` equals ``1``
+for ``xs:decimal``, ``2000-01-01+00:00`` equals ``2000-01-01Z``, and ``PT24H`` equals ``P1D``. A string, ``xs:anyURI``,
+``xs:QName`` or ``xs:NOTATION`` value matches as written after its whitespace rule: a QName's prefix is not resolved, so
+``q:a`` does not match ``p:a`` even when both prefixes name one namespace. A date or time whose year lies beyond about
+285 million either way, and a duration of more than 2^53 seconds or months, also match only as written. A bound the
+base's order cannot place against the base's bound, such as ``NaN``, is not compared.
 
 An ``xs:any`` particle matches one child element for each occurrence its ``minOccurs`` and ``maxOccurs`` allow, when the
 ``namespace`` attribute admits the element's namespace. ``processContents="strict"``, the default, requires a global
