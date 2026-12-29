@@ -6159,6 +6159,18 @@ def test_simple_content_extension_narrowing_its_content_is_refused(content: str,
         XMLSchema(schema)
 
 
+def test_simple_content_extension_holding_an_annotation_compiles() -> None:
+    extension = (
+        '<xs:extension base="xs:int"><xs:annotation><xs:documentation>units</xs:documentation></xs:annotation>'
+        '<xs:attribute name="u"/></xs:extension>'
+    )
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:simpleContent>{extension}</xs:simpleContent>'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert [check(schema, f'<r u="m">{text}</r>').valid for text in ("42", "x")] == [True, False]
+
+
 @pytest.mark.parametrize(
     "facet",
     [
