@@ -4848,7 +4848,9 @@ static int xml_resolve_declarations(th_tree *tree, th_node *context, PyObject *d
     for (th_node *scope = context; remaining > 0 && scope != NULL && scope->type == TH_NODE_ELEMENT;
          scope = scope->parent) {
         TH_WORK_STEP();
-        Py_ssize_t resolved = scope->attr_count <= remaining
+        /* an element an HTML tree made declares nothing */
+        Py_ssize_t resolved = scope->html_attrs ? 0
+                              : scope->attr_count <= remaining
                                   ? scan_scope_declarations(tree, scope, declarations)
                                   : find_scope_declarations(tree, scope, declarations, pending, &count);
         if (resolved < 0) {      /* GCOVR_EXCL_BR_LINE: allocation failure */

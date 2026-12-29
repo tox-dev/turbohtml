@@ -36,6 +36,40 @@ static int c14n_name_is_nsdecl(const char *name, Py_ssize_t len) {
     return (len == 5 && memcmp(name, "xmlns", 5) == 0) || (len > 6 && memcmp(name, "xmlns:", 6) == 0);
 }
 
+/* Whether a namespace URI is absolute: an empty one, a urn: or http(s): one, or one with a scheme before its colon. */
+static int c14n_absolute_uri(const Py_UCS4 *uri, Py_ssize_t len) {
+    if (len == 0) {
+        return 1;
+    }
+    if (len >= 4 && uri[0] == 'u' && uri[1] == 'r' && uri[2] == 'n' && uri[3] == ':') {
+        return 1;
+    }
+    if (len >= 5 && uri[0] == 'h' && uri[1] == 't' && uri[2] == 't' && uri[3] == 'p' &&
+        (uri[4] == ':' || (len >= 6 && uri[4] == 's' && uri[5] == ':'))) {
+        return 1;
+    }
+    Py_UCS4 first = uri[0] | 0x20;
+    if (first < 'a' || first > 'z') {
+        return 0;
+    }
+    for (Py_ssize_t index = 1; index < len; index++) {
+        TH_WORK_STEP();
+        Py_UCS4 character = uri[index] | 0x20;
+        if (character == ':') {
+            return 1;
+        }
+        if ((character < 'a' || character > 'z') && (character < '0' || character > '9') && character != '+' &&
+            character != '-' && character != '.') {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static int c14n_ns_copy_funded(const sbuf *out, Py_ssize_t copied, Py_ssize_t cost) {
+    return c14n_ns_copy_funded_at(out, copied, cost, out->len);
+}
+
 typedef struct {
     const char *prefix;
     Py_ssize_t prefix_len;
@@ -71,7 +105,7 @@ typedef struct {
 
 static int c14n_xml_uris_add(c14n_xml_uris *uris, const th_node *node) {
     TH_WORK_STEP();
-    if (node->type != TH_NODE_ELEMENT) {
+    if (node->type != TH_NODE_ELEMENT || node->html_attrs) {
         return 0;
     }
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
@@ -294,6 +328,10 @@ static Py_ssize_t c14n_xml_prefix_intern(c14n_xml_scope *scope, const char *name
    binding a declaration hides there does not count as the one its written ancestor has. */
 static int c14n_xml_scope_declare(c14n_xml_scope *scope, th_tree *tree, const th_node *element, int inherited,
                                   Py_ssize_t chain) {
+    /* an element an HTML tree made declares nothing, and only a tree that took a copy from one holds such an element */
+    if (tree->has_html_attrs && element->html_attrs) {
+        return 0;
+    }
     for (Py_ssize_t index = 0; index < element->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, element->attrs[index].name_atom, &name_len);
@@ -459,7 +497,7 @@ static int c14n_xml_name_left_out(c14n_xml_scope *scope, th_tree *tree, th_node 
     if (bytes < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return -1;   /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+    for (Py_ssize_t index = 0; !node->html_attrs && index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
         if (name_len == bytes + 6 && memcmp(name, "xmlns:", 6) == 0 &&

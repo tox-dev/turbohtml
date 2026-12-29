@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Final, NoReturn, cast
 
 import pytest
 
-from turbohtml import CData, Comment, Document, DocumentFragment, Element, Text, parse
+from turbohtml import CData, Comment, Document, DocumentFragment, Element, Html, Text, parse
 from turbohtml._html import _reconstruct, _reconstruct_tree
 
 if TYPE_CHECKING:
@@ -26,6 +26,30 @@ def _kind(node: Node) -> int:
     reduced = node.__reduce__()
     assert isinstance(reduced, tuple)
     return reduced[1][0][0][0]  # the kind of the first (kind, data, child count) record
+
+
+def test_reconstruct_marks_an_html_element_only_in_an_xml_tree() -> None:
+    # a crafted record that marks an element of an HTML tree changes nothing: there its xmlns attribute declares nothing
+    node = _reconstruct(_kind(Element("div")), ("div", {"xmlns:p": "urn:p"}, 0, True), [])
+    assert isinstance(node, Element)
+    assert node.serialize(Html(xml=True)) == '<div xmlns="http://www.w3.org/1999/xhtml"/>'
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(("svg", {"xmlns:xlink": "urn:o", "xlink:href": "u"}, 1, True), id="marked"),
+        pytest.param(("svg", {"xmlns:xlink": "urn:o", "xlink:href": "u"}, 1), id="foreign-of-an-older-release"),
+    ],
+)
+def test_reconstruct_marks_an_svg_element_of_an_xml_tree(data: tuple[str | dict[str, str] | int | bool, ...]) -> None:
+    # in an XML tree only an HTML parse makes an SVG element, whose xmlns:xlink declares nothing and whose xlink:href
+    # adjust foreign attributes put in XLink; an older release pickled it without the mark
+    node = _reconstruct(_kind(Element("div")), data, [], 1)
+    assert isinstance(node, Element)
+    assert node.serialize(Html(xml=True)) == (
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="u"/>'
+    )
 
 
 def test_reconstruct_rejects_malformed_arguments() -> None:
@@ -62,13 +86,13 @@ _DOCTYPE: Final[Node] = parse("<!DOCTYPE html>").children[0]
         pytest.param(
             Element("div"),
             None,
-            r"a pickled element must be a \(tag, attrs\[, ns\]\) tuple, not NoneType",
+            r"a pickled element must be a \(tag, attrs\[, ns\[, html_attrs\]\]\) tuple, not NoneType",
             id="element-none",
         ),
         pytest.param(
             Element("div"),
             ["div", {}],
-            r"a pickled element must be a \(tag, attrs\[, ns\]\) tuple, not list",
+            r"a pickled element must be a \(tag, attrs\[, ns\[, html_attrs\]\]\) tuple, not list",
             id="element-list",
         ),
         pytest.param(Element("div"), (5, {}), "argument 1 must be str, not int", id="element-int-tag"),

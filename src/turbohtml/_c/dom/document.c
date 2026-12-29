@@ -3381,6 +3381,10 @@ static PyObject *node_pickle_data(PyObject *self, th_node *node) {
         if (attrs == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             return NULL;     /* GCOVR_EXCL_LINE: allocation-failure path */
         }
+        if (node->html_attrs) {
+            /* an element an HTML tree made keeps attributes that declare nothing (th_node.html_attrs) */
+            return Py_BuildValue("(NNii)", element_get_tag(self, NULL), attrs, (int)node->ns, 1);
+        }
         if (node->ns == TH_NS_HTML) {
             return Py_BuildValue("(NN)", element_get_tag(self, NULL), attrs);
         }
@@ -3662,12 +3666,14 @@ static PyObject *reconstruct_node(PyObject *module, module_state *state, int kin
         PyObject *tag;
         PyObject *element_attrs;
         int ns = TH_NS_HTML; /* an HTML element omits the namespace; a foreign one appends it */
+        int html_attrs = 0;
         if (!PyTuple_Check(data)) {
-            PyErr_Format(PyExc_TypeError, "a pickled element must be a (tag, attrs[, ns]) tuple, not %.100s",
+            PyErr_Format(PyExc_TypeError,
+                         "a pickled element must be a (tag, attrs[, ns[, html_attrs]]) tuple, not %.100s",
                          Py_TYPE(data)->tp_name);
             return NULL;
         }
-        if (!PyArg_ParseTuple(data, "UO|i", &tag, &element_attrs, &ns)) {
+        if (!PyArg_ParseTuple(data, "UO|ip", &tag, &element_attrs, &ns, &html_attrs)) {
             return NULL;
         }
         if (ns < TH_NS_HTML || ns > TH_NS_MATHML) { /* guard the namespaces[] index against a crafted payload */
@@ -3679,6 +3685,11 @@ static PyObject *reconstruct_node(PyObject *module, module_state *state, int kin
             ((NodeObject *)node)->node->ns = (uint8_t)ns;
             if (ns != TH_NS_HTML) {
                 th_tree_note_foreign(tree_of(node));
+            }
+            /* in an XML tree only an element an HTML tree made has a foreign namespace, which older pickles leave
+               unmarked */
+            if (xml && (html_attrs || ns != TH_NS_HTML)) {
+                th_node_note_html_attrs(tree_of(node), ((NodeObject *)node)->node);
             }
         }
         break;

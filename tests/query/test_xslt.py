@@ -14050,32 +14050,79 @@ def test_transform_copied_foreign_xlink_attribute_stays_in_xlink(source: str, bo
 
 
 @pytest.mark.parametrize(
-    ("opening", "expected"),
+    ("body", "expected"),
     [
-        pytest.param("<o>", '<o xmlns:xlink="urn:o" xlink:href="#a"/>', id="copied-declaration"),
         pytest.param(
-            '<o><xsl:copy-of select="//svg/@*"/>', '<o xmlns:xlink="urn:o" xlink:href="#a"/>', id="copied-twice"
+            '<xsl:for-each select="//p"><xsl:copy/></xsl:for-each>', '<p xmlns:h="urn:r"/>', id="namespace-nodes"
         ),
-        pytest.param('<o xmlns:xlink="urn:o">', '<o xmlns:xlink="urn:o" xlink:href="#a"/>', id="same-declaration"),
         pytest.param(
-            '<o xmlns:xlink="urn:other">',
-            '<o xmlns:xlink="urn:other" xmlns:ns_1="urn:o" ns_1:href="#a"/>',
-            id="own-declaration-kept",
+            '<xsl:for-each select="//p"><o><xsl:copy-of select="@*"/></o></xsl:for-each>',
+            '<o xmlns:u="urn:r"{attributes}/>',
+            id="attributes",
+        ),
+        pytest.param(
+            '<xsl:apply-templates select="//p/*/@*"/></xsl:template><xsl:template match="@u:a"><hit/>',
+            '<hit xmlns:u="urn:r"/>',
+            id="pattern-under-the-element",
         ),
     ],
 )
-def test_transform_copied_xlink_attribute_in_xml_document_follows_its_declaration(opening: str, expected: str) -> None:
-    # adjust foreign attributes belongs to HTML parsing: an XML document resolves xlink: by declarations, also on an
-    # SVG element moved in from an HTML parse
+@pytest.mark.parametrize("width", [pytest.param(0, id="climbed"), pytest.param(200, id="indexed")])
+def test_transform_xmlns_attribute_of_a_moved_html_element_declares_nothing(
+    body: str, expected: str, width: int
+) -> None:
+    # the HTML parser fixed the namespaces of the element it made, so in the XML document it moves into its xmlns:h
+    # attribute is an attribute in no namespace, which binds no prefix for itself or for an XML element below it
+    page = turbohtml.parse_xml('<r xmlns:h="urn:r"><h:x h:a="1"/></r>')
+    root = page.find("r")
+    attributes = "".join(f' a{index}="1"' for index in range(width))
+    moved = turbohtml.parse(f'<p xmlns:h="urn:p"{attributes}></p>').find("p")
+    assert root is not None
+    assert moved is not None
+    root.append(moved)
+    moved.append(root.children[0])
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="xml", declare='xmlns:u="urn:r"')
+    assert Transform(sheet)(page) == expected.format(attributes=attributes)
+
+
+def test_transform_html_output_keeps_the_xmlns_attribute_of_a_moved_html_element() -> None:
+    # the HTML output method writes an attribute in no namespace by its name, as from an HTML parse
     page = turbohtml.parse_xml("<r/>")
+    moved = turbohtml.parse('<p xmlns:h="urn:p"></p>').find("p")
+    assert page.root is not None
+    assert moved is not None
+    page.root.append(moved)
+    sheet = _sheet('<xsl:template match="/"><o><xsl:copy-of select="//p/@*"/></o></xsl:template>', method="html")
+    assert Transform(sheet)(page) == '<o xmlns:h="urn:p"></o>'
+
+
+@pytest.mark.parametrize(
+    ("holder", "body", "expected"),
+    [
+        pytest.param(
+            "<r/>",
+            '<o><xsl:copy-of select="//svg/@*"/></o>',
+            f'<o xmlns:xlink="{_XLINK_URI}" xlink:href="#a"/>',
+            id="attribute",
+        ),
+        pytest.param(
+            "<r/>",
+            '<o><xsl:copy-of select="//svg/@*"/><xsl:copy-of select="//svg/@*"/></o>',
+            f'<o xmlns:xlink="{_XLINK_URI}" xlink:href="#a"/>',
+            id="attribute-twice",
+        ),
+    ],
+)
+def test_transform_copied_xlink_attribute_of_a_moved_svg_stays_in_xlink(holder: str, body: str, expected: str) -> None:
+    # HTML "adjust foreign attributes" put xlink:href in XLink, which the attribute keeps in the XML document the SVG
+    # element moves into, whatever binds xlink there; the element's own xmlns:xlink declares nothing
+    page = turbohtml.parse_xml(holder)
     root = page.find("r")
     svg = turbohtml.parse('<svg xmlns:xlink="urn:o" xlink:href="#a"></svg>').find("svg")
     assert root is not None
     assert svg is not None
     root.append(svg)
-    sheet = _sheet(
-        f'<xsl:template match="/">{opening}<xsl:copy-of select="//svg/@*"/></o></xsl:template>', method="xml"
-    )
+    sheet = _sheet(f'<xsl:template match="/">{body}</xsl:template>', method="xml")
     assert Transform(sheet)(page) == expected
 
 

@@ -120,9 +120,10 @@ element and its descendants, written or left out, and part of the tree keeps the
 ``xmlns`` is never an element's prefix.
 
 Elements an HTML parse or :class:`~turbohtml.Element` made keep their names when they move into a
-:func:`~turbohtml.parse_xml` tree, and that tree's writers read each prefix as XML does: ``xmlns:`` attributes as
-declarations, ``xml:`` and ``xlink:`` names in the XML and XLink namespaces. XPath reads them only when the tree also
-holds a declaration of its own, so the two can disagree about such an element's namespace.
+:func:`~turbohtml.parse_xml` tree, and the namespaces the HTML parser fixed. Their ``xmlns`` and ``xmlns:`` attributes
+declare nothing there, for them or for the XML elements later put below them, so the writers leave them out as in an
+HTML tree. Their ``xml:`` and ``xlink:`` names and element names with a colon are still read through the declarations in
+scope, which XPath reads only when the tree holds a declaration of its own, so the two can disagree about those.
 
 **********************
  Minifying JavaScript

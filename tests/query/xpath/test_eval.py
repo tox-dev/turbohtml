@@ -2756,6 +2756,21 @@ def test_html_element_moved_into_an_xml_tree_reports_no_namespace() -> None:
     assert document.xpath("//h:p", namespaces={"h": _XHTML}) == []
 
 
+@pytest.mark.parametrize(
+    "holder", [pytest.param("<r/>", id="no-declarations"), pytest.param('<r xmlns:z="urn:z"/>', id="declarations")]
+)
+def test_xmlns_attribute_of_an_html_element_moved_into_an_xml_tree_declares_nothing(holder: str) -> None:
+    # the HTML parser fixed the namespace of each name it made, so an xmlns:h attribute binds nothing (DOM, "create an
+    # element"), wherever the element moves
+    document = parse_xml(holder)
+    moved = parse('<p xmlns:h="http://www.w3.org/1999/xhtml"><h:script>x</h:script></p>').select_one("p")
+    assert moved is not None
+    one(document, "/r").append(moved)
+    assert document.xpath("//h:script", namespaces={"h": _XHTML}) == []
+    assert document.xpath("concat('[', namespace-uri(//p/*), ']')") == "[]"
+    assert document.xpath("count(//p/namespace::h)") == 0
+
+
 def test_prefix_bound_to_an_empty_uri_matches_nothing() -> None:
     assert parse_xml('<r xmlns="urn:a"><e/></r>').xpath("//p:e", namespaces={"p": ""}) == []
 

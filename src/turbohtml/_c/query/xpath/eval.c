@@ -665,7 +665,7 @@ static int ns_prefixed_id(struct xp_ns_index *index, struct th_tree *tree, const
    binds only the prefixes no nearer element bound. */
 static int ns_declare(struct xp_ns_index *index, struct th_tree *tree, struct th_node *node, int outer) {
     th_node_attr *attrs;
-    Py_ssize_t count = th_node_attributes(node, &attrs);
+    Py_ssize_t count = node->html_attrs ? 0 : th_node_attributes(node, &attrs);
     for (Py_ssize_t at = 0; at < count; at++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attrs[at].name_atom, &name_len);
@@ -740,7 +740,7 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
         return -1;      /* GCOVR_EXCL_LINE */
     }
     size_t run = (size_t)count + 1;
-    for (Py_ssize_t at = 0; at < count; at++) {
+    for (Py_ssize_t at = 0; !node->html_attrs && at < count; at++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attrs[at].name_atom, &name_len);
         run += (size_t)ns_is_declaration(name, name_len);
@@ -758,7 +758,9 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
     for (Py_ssize_t at = 0; at < count; at++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attrs[at].name_atom, &name_len);
-        const char *attr_colon = memchr(name, ':', (size_t)name_len);
+        int declaration = ns_is_declaration(name, name_len);
+        /* on an element an HTML tree made, an xmlns:P attribute is one name in no namespace */
+        const char *attr_colon = declaration && node->html_attrs ? NULL : memchr(name, ':', (size_t)name_len);
         const char *attr_local = name;
         Py_ssize_t attr_local_len = name_len;
         ns_pair pair = {NS_NONE, 0};
@@ -783,7 +785,7 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
             return -1;         /* GCOVR_EXCL_LINE */
         }
         index->pairs[slot->attrs + (size_t)at] = pair;
-        if (ns_is_declaration(name, name_len)) {
+        if (declaration && !node->html_attrs) {
             index->pairs[declared++] = (ns_pair){ns_latest(index, attrs[at].name_atom), attrs[at].name_atom};
         }
     }
@@ -1299,9 +1301,12 @@ static int names_xmlns(const xn *step) {
     return prefix_len == 5 && memcmp(step->str, xmlns, sizeof(xmlns)) == 0;
 }
 
-/* Which declarations an element's attribute axis leaves out: an HTML element of an HTML tree has none. */
+/* Which declarations an element's attribute axis leaves out: an HTML element of an HTML tree has none, and an element
+   an HTML tree made keeps that tree's rule in an XML tree. */
 static XP_STEP_INLINE int element_declarations(const step_match *match, const struct th_node *element) {
-    return match->declarations == XP_DECLS_FOREIGN && element->ns == TH_NS_HTML ? XP_DECLS_NONE : match->declarations;
+    int declarations =
+        match->declarations == XP_DECLS_XML && element->html_attrs ? XP_DECLS_FOREIGN : match->declarations;
+    return declarations == XP_DECLS_FOREIGN && element->ns == TH_NS_HTML ? XP_DECLS_NONE : declarations;
 }
 
 /* No static atom spells a declaration, so only a dynamic atom's name needs reading. */

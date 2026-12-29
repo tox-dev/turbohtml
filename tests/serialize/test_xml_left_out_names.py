@@ -8,6 +8,7 @@ from xml.etree import (  # ruff:ignore[suspicious-xml-etree-import]  # parsing t
 import pytest
 
 from turbohtml import Canonical, Element, Html, Indent, Minify, Text, parse, parse_xml
+from turbohtml.build import ElementMaker
 from turbohtml.transform import Transform
 
 if TYPE_CHECKING:
@@ -19,6 +20,7 @@ _XHTML: Final[str] = "{http://www.w3.org/1999/xhtml}"
 _SVG: Final[str] = "{http://www.w3.org/2000/svg}"
 _MATHML: Final[str] = "{http://www.w3.org/1998/Math/MathML}"
 _XLINK_HREF: Final[str] = "{http://www.w3.org/1999/xlink}href"
+_XML_E: Final[ElementMaker] = ElementMaker(xml=True)
 
 _SERIALIZERS: Final[tuple[pytest.ParameterSet, ...]] = (
     pytest.param(lambda node: node.serialize(Html(xml=True)), id="serialize"),
@@ -120,10 +122,13 @@ _HTML_CASES: Final[tuple[pytest.ParameterSet, ...]] = (
 _XML_CASES: Final[tuple[pytest.ParameterSet, ...]] = (
     pytest.param(
         lambda: _under_xml(
-            Element(
+            _XML_E(
                 "1a",
                 {"xmlns:p": "urn:p", "xmlns": "urn:b"},
-                children=[Element("p:x"), Element("y", children=[Element("z")]), Element("q:z"), Element("div")],
+                _XML_E("p:x"),
+                _XML_E("y", _XML_E("z")),
+                _XML_E("q:z"),
+                _XML_E("div"),
             )
         ),
         [
@@ -139,23 +144,19 @@ _XML_CASES: Final[tuple[pytest.ParameterSet, ...]] = (
     ),
     pytest.param(
         lambda: _under_xml(
-            Element(
+            _XML_E(
                 "1a",
                 {"xmlns:p": "urn:outer"},
-                children=[
-                    Element("2b", {"xmlns:p": "urn:inner"}, children=[Element("p:x")]),
-                    Element("p:y"),
-                    Element("p:w", {"xmlns:p": "urn:r"}),
-                ],
+                _XML_E("2b", {"xmlns:p": "urn:inner"}, _XML_E("p:x")),
+                _XML_E("p:y"),
+                _XML_E("p:w", {"xmlns:p": "urn:r"}),
             )
         ),
         [("{urn:a}r", []), ("{urn:a}s", []), ("{urn:inner}x", []), ("{urn:outer}y", []), ("{urn:r}w", [])],
         id="redeclared-in-left-out-run",
     ),
     pytest.param(
-        lambda: _left_out_in_xml(
-            Element("1a", {"xmlns:p": "urn:p", "xmlns": "urn:b"}, children=[Element("p:x"), Element("y")])
-        ),
+        lambda: _left_out_in_xml(_XML_E("1a", {"xmlns:p": "urn:p", "xmlns": "urn:b"}, _XML_E("p:x"), _XML_E("y"))),
         [("{urn:p}x", []), ("{urn:b}y", [])],
         id="left-out-root-in-xml-tree",
     ),
@@ -188,49 +189,114 @@ def _names(output: str) -> list[tuple[str, list[str]]]:
     return [(element.tag, sorted(element.attrib)) for element in wrapper.iter()][1:]
 
 
+def _below_a_run(declarations: dict[str, str], markup: str, *children: Element) -> Element:
+    # the moved element's own xmlns attributes declare nothing, so what is below it takes the run's bindings
+    moved = parse(markup).select_one("body > *")
+    assert moved is not None
+    run = _XML_E("1a", declarations)
+    run.append(moved)
+    for child in children:
+        moved.append(child)
+    return run
+
+
+@pytest.mark.parametrize("write", [*_SERIALIZERS, *_CANONICALIZERS])
+@pytest.mark.parametrize(
+    ("children", "expected"),
+    [
+        pytest.param(
+            lambda: _XML_E(
+                "1a",
+                {"xmlns:p": "urn:p", "xmlns:e": "", "class": "c"},
+                _XML_E("p:x", "t"),
+                _XML_E("p:y", {"xmlns:p": "urn:own"}),
+            ),
+            [("w", []), ("{urn:p}x", []), ("{urn:own}y", [])],
+            id="prefix",
+        ),
+        pytest.param(
+            lambda: _XML_E(
+                "div",
+                {"xmlns:p": "urn:p"},
+                _XML_E(
+                    "1a",
+                    {"xmlns:p": "urn:outer"},
+                    _XML_E("1c", {"xmlns:p": "urn:inner"}, _XML_E("p:x")),
+                    _XML_E("p:y"),
+                ),
+                _XML_E("1e", {"xmlns:p": "urn:leaf"}),
+                _XML_E("p:z"),
+            ),
+            [("w", []), ("div", []), ("{urn:inner}x", []), ("{urn:outer}y", []), ("{urn:p}z", [])],
+            id="nested-run-redeclares",
+        ),
+        pytest.param(
+            lambda: _XML_E("div", {"xmlns:p": "urn:p"}, _XML_E("1a", {"xmlns:p": "urn:p"}, _XML_E("p:x"))),
+            [("w", []), ("div", []), ("{urn:p}x", [])],
+            id="run-repeats-the-binding-in-scope",
+        ),
+        pytest.param(
+            lambda: _XML_E("1a", {"xmlns": "urn:b", "xmlns:p": "urn:p"}, _XML_E("p:x", _XML_E("z"))),
+            [("w", []), ("{urn:p}x", []), ("{urn:b}z", [])],
+            id="default-below-a-prefixed-child",
+        ),
+        pytest.param(
+            lambda: _below_a_run({"xmlns:p": "urn:p"}, '<b xmlns:p="urn:w"></b>', _XML_E("p:i")),
+            [("w", []), ("b", []), ("{urn:p}i", [])],
+            id="html-element-below-the-run",
+        ),
+    ],
+)
+def test_children_bind_the_prefix_a_left_out_element_declares(
+    write: Callable[[Node], str], children: Callable[[], Element], expected: list[tuple[str, list[str]]]
+) -> None:
+    holder = parse_xml("<w/>").root
+    assert holder is not None
+    holder.append(children())
+    assert _names(write(holder)) == expected
+
+
+@pytest.mark.parametrize("write", _SERIALIZERS)
+def test_child_of_a_left_out_element_writes_its_binding_over_an_empty_declaration(write: Callable[[Node], str]) -> None:
+    # Namespaces in XML 1.0 gives a prefix no empty binding and 1 is no prefix, so the child's own xmlns:p="" and
+    # xmlns:1 are left out, and it takes the run's binding
+    holder = parse_xml("<w/>").root
+    assert holder is not None
+    holder.append(_XML_E("1a", {"xmlns:p": "urn:p"}, _XML_E("p:x", {"xmlns:p": "", "xmlns:1": "urn:x"})))
+    assert _names(write(holder)) == [("w", []), ("{urn:p}x", [])]
+
+
 @pytest.mark.parametrize("write", [*_SERIALIZERS, *_CANONICALIZERS])
 @pytest.mark.parametrize(
     ("markup", "expected"),
     [
         pytest.param(
-            "<a\x01b xmlns:p='urn:p' xmlns:e='' class='c'><p:x>t</p:x><p:y xmlns:p='urn:own'/></a\x01b>",
-            [("w", []), ("{urn:p}x", []), ("{urn:own}y", [])],
-            id="prefix",
+            "<a\x01b xmlns:p='urn:p' class='c'><p:x>t</p:x><p:y xmlns:p='urn:own'/></a\x01b>",
+            [("w", [])],
+            id="left-out-element",
         ),
         pytest.param(
             "<svg><foreignObject><d< xmlns:p='urn:p'><b xmlns='urn:own' xmlns:e=''><p:i></p:i></b></d<>"
             "</foreignObject></svg>",
-            [
-                ("w", []),
-                (f"{_SVG}svg", []),
-                (f"{_SVG}foreignObject", []),
-                ("b", []),
-                ("{urn:p}i", []),
-            ],
-            id="child-declarations-not-written",
+            [("w", []), (f"{_SVG}svg", []), (f"{_SVG}foreignObject", []), ("b", [])],
+            id="html-element-below-a-foreign-one",
         ),
         pytest.param(
-            "<div xmlns:p='urn:p'><a\x01b xmlns:p='urn:outer'><c\x01d xmlns:p='urn:inner'><p:x></p:x></c\x01d>"
-            "<p:y></p:y></a\x01b><e\x01f xmlns:p='urn:leaf'></e\x01f><p:z></p:z></div>",
-            [("w", []), ("div", []), ("{urn:inner}x", []), ("{urn:outer}y", []), ("{urn:p}z", [])],
-            id="nested-run-redeclares",
-        ),
-        pytest.param(
-            "<div xmlns:p='urn:p'><a\x01b xmlns:p='urn:p'><p:x></p:x></a\x01b></div>",
-            [("w", []), ("div", []), ("{urn:p}x", [])],
-            id="run-repeats-the-binding-in-scope",
+            "<div xmlns='urn:d' xmlns:p='urn:p'><p:x></p:x><b>t</b></div>",
+            [("w", []), ("div", []), ("b", [])],
+            id="written-element",
         ),
     ],
 )
-def test_moved_children_bind_the_prefix_a_left_out_element_declares(
+def test_moved_html_namespace_attributes_declare_nothing(
     write: Callable[[Node], str], markup: str, expected: list[tuple[str, list[str]]]
 ) -> None:
     assert _names(write(_moved_body(markup))) == expected
 
 
 def _moved_body(markup: str) -> Node:
-    # an HTML parse's xmlns:P attributes declare nothing, but an XML tree the elements move into reads them as
-    # declarations
+    # the HTML parser fixed the namespaces of what it made, so its xmlns and xmlns:P attributes declare nothing in the
+    # XML tree the elements move into either
     holder = parse_xml("<w/>").root
     assert holder is not None
     for child in list(_body(markup).children):
@@ -277,7 +343,7 @@ def test_canonicalize_follows_a_renamed_element(
     ],
 )
 def test_inner_xml_binds_what_a_left_out_child_declares(inner: Callable[[Node], str]) -> None:
-    left_out = Element("1a", {"xmlns:p": "urn:p"}, children=[Element("p:x"), Element("q:y")])
+    left_out = _XML_E("1a", {"xmlns:p": "urn:p"}, _XML_E("p:x"), _XML_E("q:y"))
     _under_xml(left_out)
     holder = left_out.parent
     assert holder is not None
@@ -293,22 +359,11 @@ def test_foreign_child_of_left_out_xml_element_keeps_its_namespace() -> None:
 
 def test_serialize_xml_skips_declarations_a_child_has_or_cannot_use() -> None:
     declarations = {f"xmlns:n{index:02}": f"urn:n{index}" for index in range(20)}
-    run = Element(
+    own = {"xmlns:n07": "urn:own", "xmlns:zz": "urn:zz", "xmlns:aa": "urn:aa", "xmlns:n0x": "urn:0x"}
+    run = _XML_E(
         "1a",
         {**declarations, "xmlns:nn": "urn:nn", "xmlns:xlink": "urn:other", "xmlns:e": ""},
-        children=[
-            Element(
-                "2b",
-                {"xmlns:n05": "urn:inner"},
-                children=[
-                    Element(
-                        "n05:x",
-                        {"xmlns:n07": "urn:own", "xmlns:zz": "urn:zz", "xmlns:aa": "urn:aa", "xmlns:n0x": "urn:0x"},
-                        children=[Text("t")],
-                    )
-                ],
-            )
-        ],
+        _XML_E("2b", {"xmlns:n05": "urn:inner"}, _XML_E("n05:x", own, "t")),
     )
     names = _names(_under_xml(run).serialize(Html(xml=True)))
     assert names == [("{urn:a}r", []), ("{urn:a}s", []), ("{urn:inner}x", [])]
@@ -326,10 +381,10 @@ def test_deep_left_out_run_keeps_the_outermost_declaration(write: Callable[[Node
 
 
 def _deep_left_out_run(depth: int) -> Element:
-    node = Element("p:x")
+    node = _XML_E("p:x")
     for level in range(depth):
-        node = Element(f"{level}d", {f"xmlns:d{level}": f"urn:d{level}"}, children=[node])
-    return Element("0e", {"xmlns:p": "urn:p"}, children=[node])
+        node = _XML_E(f"{level}d", {f"xmlns:d{level}": f"urn:d{level}"}, node)
+    return _XML_E("0e", {"xmlns:p": "urn:p"}, node)
 
 
 @pytest.mark.parametrize(
@@ -340,9 +395,9 @@ def _deep_left_out_run(depth: int) -> Element:
     ],
 )
 def test_serialize_xml_refuses_declaration_copies_past_their_allowance(write: Callable[[Node], str]) -> None:
-    declarations = " ".join(f'xmlns:n{index}="urn:{"x" * 60}{index}"' for index in range(64))
+    declarations = {f"xmlns:n{index}": f"urn:{'x' * 60}{index}" for index in range(64)}
     with pytest.raises(ValueError, match="elements left out for their names exceed the allowance"):
-        write(_moved_body(f"<a\x01b {declarations}>{'<i></i>' * 64}</a\x01b>"))
+        write(_under_xml(_XML_E("1a", declarations, *(_XML_E("i") for _ in range(64)))))
 
 
 def test_xslt_reports_declaration_copies_past_their_allowance() -> None:
@@ -398,8 +453,7 @@ def test_minify_xml_keeps_xml_and_xlink_names_inside_raw_text() -> None:
 def test_escaped_declaration_copies_count_toward_allowance() -> None:
     # each child's text funds less than its escaped copies add and more than the unescaped estimate leaves out, so the
     # allowance runs out between the estimate and the escaped count
-    declarations = " ".join(f'xmlns:n{index}="{"&amp;" * 300}"' for index in range(5))
-    child = f"<i>{'x' * 50}</i>"
-    page = _moved_body(f"<a\x01b {declarations}>{child * 32}</a\x01b>")
+    declarations = {f"xmlns:n{index}": "&" * 300 for index in range(5)}
+    page = _under_xml(_XML_E("1a", declarations, *(_XML_E("i", "x" * 50) for _ in range(32))))
     with pytest.raises(ValueError, match="elements left out for their names exceed the allowance"):
         page.serialize(Html(xml=True))

@@ -72,7 +72,9 @@ SVG or MathML element moved there from an HTML parse keeps the namespace the par
 around it bind. An adjusted attribute on it such as ``xlink:href`` keeps its namespace only while no declaration in
 scope binds the prefix. Under an ancestor's ``xmlns:xlink="urn:o"``, name tests, ``namespace-uri()``, XSLT patterns and
 the XML serializer all put it in ``urn:o``, because the tree records no difference between it and an attribute set under
-that binding. HTML elements below the moved element still read the declarations in scope.
+that binding. The ``xmlns`` and ``xmlns:prefix`` attributes of any element an HTML parse made declare nothing in the XML
+tree: they stay on its attribute axis, as in the HTML tree, and stay out of the namespace axis of the element and of the
+XML elements below it.
 
 A :func:`~turbohtml.parse_xml` tree keeps each ``xmlns`` and ``xmlns:prefix`` declaration in
 :attr:`~turbohtml.Element.attrs` (see :doc:`/explanation/xml`), but the attribute axis leaves them out, as XPath 1.0

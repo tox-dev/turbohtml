@@ -5,12 +5,14 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from turbohtml import Element, HTMLParseError, Range, parse, parse_xml
+from turbohtml import Element, Html, HTMLParseError, Range, parse, parse_xml
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from work_steps import WorkSteps
+
+    from turbohtml import Node
 
 
 def test_xml_element_in_html_tree_folds_its_names() -> None:
@@ -104,6 +106,44 @@ def test_html_script_in_xml_tree_escapes_its_text() -> None:
     assert root.html == "<r><script>a&lt;b</script></r>"
 
 
+def _second_tree_by_append(first: Element) -> list[Node]:
+    return [first.children[1]]
+
+
+def _second_tree_by_range_clone(first: Element) -> list[Node]:
+    selection = Range(first)
+    text = first.children[0].children[0]
+    bold = first.children[1].children[0]
+    assert isinstance(bold, Element)
+    selection.set_start(text, 0)
+    selection.set_end(bold.children[0], 1)
+    return list(selection.clone_contents().children)
+
+
+@pytest.mark.parametrize(
+    ("transfer", "expected"),
+    [
+        pytest.param(_second_tree_by_append, '<s xmlns:h="urn:s"><p><b>xy</b></p></s>', id="append"),
+        pytest.param(_second_tree_by_range_clone, '<s xmlns:h="urn:s"><t>a</t><p><b>x</b></p></s>', id="range-clone"),
+    ],
+)
+def test_html_element_declares_nothing_in_a_second_xml_tree(
+    transfer: Callable[[Element], list[Node]], expected: str
+) -> None:
+    # an element an HTML tree made keeps its xmlns attributes ones that declare nothing when copied on into another
+    # XML tree
+    first = _xml_root("<r><t>a</t></r>")
+    moved = parse('<p xmlns:h="urn:p"><b>xy</b></p>').select_one("p")
+    assert moved is not None
+    first.append(moved)
+    second = parse_xml('<s xmlns:h="urn:s"/>')
+    assert second.root is not None
+    for node in transfer(first):
+        second.root.append(node)
+    assert second.serialize(Html(xml=True)) == expected
+    assert second.xpath("count(//p/namespace::*[. = 'urn:p'])") == 0
+
+
 def test_xml_set_inner_html_parses_as_xml() -> None:
     child = _xml_child()
     child.set_inner_html('<p:x y="1">t &amp; u</p:x><Z/>')
@@ -134,6 +174,20 @@ def test_xml_set_inner_html_on_a_detached_element() -> None:
 def test_xml_set_inner_html_undeclared_prefix_is_rejected() -> None:
     with pytest.raises(HTMLParseError):
         _xml_child().extract().set_inner_html("<p:x/>")
+
+
+def test_xml_set_inner_html_under_an_html_element_takes_none_of_its_xmlns_attributes() -> None:
+    # the HTML parser fixed the namespaces of the element it made, so its xmlns:p attribute declares nothing in the XML
+    # tree it moved into
+    root = _xml_root('<r xmlns:p="urn:r"/>')
+    moved = parse('<div xmlns:p="urn:p" xmlns="urn:d"></div>').select_one("div")
+    assert moved is not None
+    root.append(moved)
+    inner = root.children[0]
+    assert isinstance(inner, Element)
+    inner.set_inner_html("<p:x/><y/>")
+    assert root.xpath("namespace-uri(//*[local-name() = 'x'])") == "urn:r"
+    assert root.xpath("concat('[', namespace-uri(//*[local-name() = 'y']), ']')") == "[]"
 
 
 def test_xml_set_inner_html_keeps_case() -> None:

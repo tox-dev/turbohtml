@@ -22,6 +22,7 @@ from turbohtml import (
     Document,
     DocumentFragment,
     Element,
+    Html,
     HTMLParseError,
     IncrementalParser,
     Node,
@@ -1223,6 +1224,18 @@ def test_pickled_fragment_is_the_root_of_its_tree() -> None:
 def test_pickled_xml_document_round_trips() -> None:
     document = parse_xml('<R a="1"><Q/>t</R>')
     assert _roundtrip(document).equals(document)
+
+
+def test_pickled_xml_document_keeps_an_html_element_declaring_nothing() -> None:
+    # an element an HTML parse made keeps its xmlns:p attribute an attribute that binds nothing across the round trip
+    document = parse_xml('<r xmlns:q="urn:q"/>')
+    moved = parse('<p xmlns:p="urn:p"><p:x>t</p:x></p>').select_one("p")
+    assert document.root is not None
+    assert moved is not None
+    document.root.append(moved)
+    clone = _roundtrip(document)
+    assert clone.equals(document)
+    assert clone.serialize(Html(xml=True)) == document.serialize(Html(xml=True)) == '<r xmlns:q="urn:q"><p>t</p></r>'
 
 
 _SHARES_WRAPPERS: Final[bool] = not sysconfig.get_config_var("Py_GIL_DISABLED")

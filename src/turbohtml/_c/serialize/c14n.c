@@ -16,7 +16,6 @@
 
 #include "serialize/internal.h"
 #include "serialize/c14n_base.h"
-#include "serialize/c14n_uri.h"
 
 #include "core/work_steps.h"
 #include "dom/tree.h"
@@ -153,16 +152,10 @@ static int c14n_xlink_in_scope(th_tree *tree, th_node *node) {
 #define C14N_NOINLINE
 #endif
 
-/* The scope of an XML tree holding xmlns:P attributes no XML parse declared (c14n_scoped.h), NULL otherwise. */
-typedef struct c14n_ns c14n_ns;
-static Py_ssize_t c14n_ns_copied(const c14n_ns *scope);
-
-typedef struct {
-    Py_ssize_t xlink, xml;
-} c14n_fixed_ranks;
-
-static c14n_fixed_ranks c14n_ns_fixed_ranks(const c14n_ns *scope);
-static Py_ssize_t c14n_ns_prefix_rank(const c14n_ns *scope, const char *name, Py_ssize_t len);
+/* The ranks of the namespace URIs an attribute can be in here, in the order c14n sorts them: none, then XLink's, which
+   sorts before the XML namespace's. */
+#define C14N_RANK_XLINK 1
+#define C14N_RANK_XML 2
 
 /* One attribute queued for the sorted emission, resolved to the (namespace URI,
    local name) key c14n orders on and holding the qualified name and value to write. */
@@ -177,31 +170,24 @@ typedef struct {
     Py_ssize_t position; /* order gathered: the element's own attributes, then the nearest ancestor's first */
 } c14n_attr;
 
-static c14n_attr c14n_make_ref(const char *name, Py_ssize_t name_len, const Py_UCS4 *value, Py_ssize_t value_len,
-                               c14n_fixed_ranks ranks) {
+static c14n_attr c14n_make_ref(const char *name, Py_ssize_t name_len, const Py_UCS4 *value, Py_ssize_t value_len) {
     c14n_attr ref = {name, name_len, 0, name, name_len, value, value_len, 0};
     if (name_len > 4 && memcmp(name, "xml:", 4) == 0) {
-        ref.uri_rank = ranks.xml;
+        ref.uri_rank = C14N_RANK_XML;
         ref.local = name + 4;
         ref.local_len = name_len - 4;
     } else if (c14n_name_is_xlink(name, name_len)) {
-        ref.uri_rank = ranks.xlink;
+        ref.uri_rank = C14N_RANK_XLINK;
         ref.local = name + 6;
         ref.local_len = name_len - 6;
     }
     return ref;
 }
 
-static C14N_NOINLINE int c14n_attr_unbound(const c14n_ns *scope, c14n_attr *ref) {
-    const char *colon = memchr(ref->name, ':', (size_t)ref->name_len);
-    if (colon == NULL || ref->uri_rank != 0) {
-        return 0;
-    }
-    Py_ssize_t prefix_len = colon - ref->name;
-    ref->uri_rank = scope == NULL ? -1 : c14n_ns_prefix_rank(scope, ref->name, prefix_len);
-    ref->local = colon + 1;
-    ref->local_len -= prefix_len + 1;
-    return ref->uri_rank < 0;
+/* Whether nothing binds the prefix of an attribute name: a tree this walk canonicalizes declares no prefix, so only xml
+   and xlink are bound. */
+static C14N_NOINLINE int c14n_attr_unbound(const c14n_attr *ref) {
+    return ref->uri_rank == 0 && memchr(ref->name, ':', (size_t)ref->name_len) != NULL;
 }
 
 static int c14n_key_cmp(const c14n_attr *left, const c14n_attr *right) {
@@ -264,13 +250,11 @@ static Py_ssize_t c14n_drop_shadowed(c14n_attr *attrs, Py_ssize_t own, Py_ssize_
 #define C14N_STACK_ATTRS 32
 
 /* An element whose name XML cannot spell, which the canonical form leaves out as serialize(xml) does, while the walk
-   is inside it: the default namespace its children are written against, whether they stand in for the apex, and, for
-   the walk of a tree with prefixed declarations, where the declarations of the left-out run it ends start. */
+   is inside it: the default namespace its children are written against, and whether they stand in for the apex. */
 typedef struct {
     const th_node *node;
     uint8_t ns;
     int apex;
-    Py_ssize_t run;
 } c14n_left_out;
 
 /* The left-out elements the walk is inside, innermost last. */
@@ -321,10 +305,6 @@ static Py_ssize_t c14n_tag_prefix_len(const th_node *node) {
     return colon == node->text_len ? 0 : colon;
 }
 
-static Py_ssize_t c14n_ns_cost(const c14n_ns *scope, Py_ssize_t count);
-static int c14n_ns_put(sbuf *out, c14n_ns *scope, const th_node *node, Py_ssize_t count, int render_xlink);
-static void c14n_ns_leave(c14n_ns *scope, const th_node *node);
-
 static void c14n_put_xlink_decl(sbuf *out) {
     sbuf_puts(out, " xmlns:xlink=\"");
     sbuf_puts(out, C14N_XLINK);
@@ -338,8 +318,8 @@ static void c14n_put_xlink_decl(sbuf *out) {
    nothing binds is left out. An apex other than `apex` stands in for a left-out one, once per child, so what it
    inherits is charged as a copy. */
 static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *node, const th_node *apex, int is_apex,
-                                            uint8_t parent_ns, const th_c14n_opts *opts, const th_node **xlink_binding,
-                                            c14n_ns *scope, Py_ssize_t ns_count) {
+                                            uint8_t parent_ns, const th_c14n_opts *opts,
+                                            const th_node **xlink_binding) {
     sbuf_putc(out, '<');
     sbuf_put_ucs4(out, node->text, node->text_len);
 
@@ -366,7 +346,7 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
             }
         }
     }
-    if (scope == NULL && capacity == 0 && node->atom != TH_TAG_UNKNOWN && (!is_apex || *xlink_binding == NULL)) {
+    if (capacity == 0 && node->atom != TH_TAG_UNKNOWN && (!is_apex || *xlink_binding == NULL)) {
         if (node->tag_flags & TH_ELEM_IMPLIED) {
             ser_clone_first(out, node);
         }
@@ -378,7 +358,6 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
     if (attrs == NULL) { /* GCOVR_EXCL_BR_LINE: only the heap path can fail, and OOM is unforceable */
         return;          /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    c14n_fixed_ranks ranks = scope == NULL ? (c14n_fixed_ranks){1, 2} : c14n_ns_fixed_ranks(scope);
     Py_ssize_t count = 0;
     int needs_base_fixup = 0;
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
@@ -388,8 +367,8 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
             ser_xml_attr_reserved_unnamespaced(tree, node, name, name_len)) {
             continue;
         }
-        attrs[count] = c14n_make_ref(name, name_len, node->attrs[index].value, node->attrs[index].value_len, ranks);
-        if (tree->has_prefixed_attr && c14n_attr_unbound(scope, &attrs[count])) {
+        attrs[count] = c14n_make_ref(name, name_len, node->attrs[index].value, node->attrs[index].value_len);
+        if (tree->has_prefixed_attr && c14n_attr_unbound(&attrs[count])) {
             continue;
         }
         count++;
@@ -414,8 +393,7 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
                 if (opts->version == 1 && !c14n_1_1_inherits_xml_attribute(name, name_len)) {
                     continue;
                 }
-                attrs[count++] =
-                    c14n_make_ref(name, name_len, anc->attrs[index].value, anc->attrs[index].value_len, ranks);
+                attrs[count++] = c14n_make_ref(name, name_len, anc->attrs[index].value, anc->attrs[index].value_len);
             }
         }
         if (count > own) {
@@ -460,16 +438,12 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
     int has_xlink = c14n_has_xlink(tree, node, visible_only);
     Py_ssize_t clone_start = ser_clone_start(out, node);
     if (clone_start >= 0) {
-        Py_ssize_t cost = scope == NULL ? 0 : c14n_ns_cost(scope, ns_count);
+        Py_ssize_t cost = 0;
         for (Py_ssize_t index = 0; index < count; index++) {
             cost += attrs[index].name_len + attrs[index].value_len;
         }
         if (!ser_clone_admit(out, clone_start, node, cost)) {
             count = 0;
-            ns_count = 0;
-            if (scope != NULL) {
-                c14n_ns_leave(scope, node);
-            }
             if (visible_only) {
                 has_xlink = ser_xml_qname_uses(node->text, node->text_len, "xlink", 5);
             }
@@ -479,12 +453,7 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
     if (render_xlink && *xlink_binding == NULL) {
         *xlink_binding = node;
     }
-    if (scope != NULL) {
-        if (c14n_ns_put(out, scope, node, ns_count, render_xlink) < 0) {
-            out->failed = 1;
-            count = 0;
-        }
-    } else if (render_xlink) {
+    if (render_xlink) {
         c14n_put_xlink_decl(out);
     }
     for (Py_ssize_t index = 0; index < count; index++) {
@@ -498,7 +467,7 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
         if (node != apex && is_apex &&
             (attrs[index].position >= own || (fixed_base != NULL && attrs[index].value == fixed_base))) {
             Py_ssize_t cost = out->len - start;
-            if (!c14n_ns_copy_funded_at(out, scope == NULL ? 0 : c14n_ns_copied(scope), cost, start)) {
+            if (!c14n_ns_copy_funded_at(out, 0, cost, start)) {
                 out->failed = 1;
                 break;
             }
@@ -522,7 +491,7 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
 static void c14n_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_node *apex, const th_c14n_opts *opts,
                           const th_node **xlink_binding) {
     uint8_t parent_ns = node == apex ? C14N_NS_NONE : c14n_written_parent_ns(node, apex);
-    c14n_open_tag_as(out, tree, node, apex, node == apex, parent_ns, opts, xlink_binding, NULL, 0);
+    c14n_open_tag_as(out, tree, node, apex, node == apex, parent_ns, opts, xlink_binding);
 }
 
 /* The start tag of node in a walk leaving elements out: a child of a left-out element (left_out, NULL otherwise) is
@@ -532,8 +501,8 @@ static C14N_NOINLINE void c14n_left_out_open_tag(sbuf *out, th_tree *tree, th_no
                                                  const c14n_left_out *left_out, const th_c14n_opts *opts,
                                                  const th_node **xlink_binding) {
     int is_apex = c14n_is_apex(node, apex, left_out);
-    c14n_open_tag_as(out, tree, node, apex, is_apex, c14n_parent_ns(node, apex, is_apex, left_out), opts, xlink_binding,
-                     NULL, 0);
+    c14n_open_tag_as(out, tree, node, apex, is_apex, c14n_parent_ns(node, apex, is_apex, left_out), opts,
+                     xlink_binding);
 }
 
 static void c14n_close_tag(sbuf *out, const th_node *node) {
@@ -560,7 +529,7 @@ static void c14n_put_pi(sbuf *out, const th_node *node) {
 /* Enter node, which the canonical form leaves out, its children standing in for it; left_out is the left-out element
    node is a child of, or NULL. */
 static int c14n_left_out_push(c14n_left_outs *left_outs, const th_node *node, const th_node *apex,
-                              const c14n_left_out *left_out, Py_ssize_t run) {
+                              const c14n_left_out *left_out) {
     int is_apex = c14n_is_apex(node, apex, left_out);
     uint8_t ns = c14n_parent_ns(node, apex, is_apex, left_out);
     c14n_left_out *items = ser_reserve(left_outs->items, left_outs->len, &left_outs->cap, sizeof(*items));
@@ -568,7 +537,7 @@ static int c14n_left_out_push(c14n_left_outs *left_outs, const th_node *node, co
         return -1;       /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     left_outs->items = items;
-    left_outs->items[left_outs->len++] = (c14n_left_out){node, ns, is_apex, run};
+    left_outs->items[left_outs->len++] = (c14n_left_out){node, ns, is_apex};
     return 0;
 }
 
@@ -600,7 +569,7 @@ static TH_TREE_INLINE th_node *c14n_step(sbuf *out, th_tree *tree, th_node *node
                 if (node->first_child == NULL) {
                     break;
                 }
-                if (c14n_left_out_push(left_outs, node, apex, left_out, 0) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
+                if (c14n_left_out_push(left_outs, node, apex, left_out) < 0) { /* GCOVR_EXCL_BR_LINE: OOM */
                     out->failed = 1; /* GCOVR_EXCL_LINE: allocation-failure path */
                     return NULL;     /* GCOVR_EXCL_LINE: allocation-failure path */
                 }
@@ -721,14 +690,9 @@ static void c14n_document(sbuf *out, th_tree *tree, th_node *doc, const th_c14n_
     }
 }
 
-#include "serialize/c14n_scoped.h"
-
 Py_UCS4 *th_node_canonicalize(th_tree *tree, th_node *node, const th_c14n_opts *opts, Py_ssize_t *out_len) {
     if (tree->has_xml_ns) {
         return th_node_canonicalize_xml(tree, node, opts, out_len);
-    }
-    if (tree->xml && tree->has_prefix_decl) {
-        return c14n_scoped_canonicalize(tree, node, opts, out_len);
     }
     sbuf out = {0};
     if (node->type == TH_NODE_DOCUMENT) {

@@ -6781,6 +6781,25 @@ def test_datatype_boundary_edges(
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
 
 
+_ANY_ATTRIBUTES: Final[str] = (
+    f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:sequence><xs:element name="v">'
+    '<xs:complexType><xs:simpleContent><xs:extension base="xs:string"><xs:anyAttribute processContents="skip"/>'
+    "</xs:extension></xs:simpleContent></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element>"
+    "</xs:schema>"
+)
+
+
+def test_xmlns_attribute_of_a_moved_html_element_declares_nothing() -> None:
+    # the HTML parser fixed the namespaces of the element it made, so its xmlns attribute binds nothing in the XML tree
+    # it moved into, and the element's name stays in no namespace there
+    instance = parse_xml("<r/>")
+    moved = parse('<v xmlns="urn:v">y</v>').select_one("v")
+    assert instance.root is not None
+    assert moved is not None
+    instance.root.append(moved)
+    assert XMLSchema(_ANY_ATTRIBUTES).is_valid(instance)
+
+
 @pytest.mark.parametrize("type_name", ["xs:Name", "xs:NCName", "xs:QName"])
 @pytest.mark.parametrize(
     ("codepoint", "expected"),
