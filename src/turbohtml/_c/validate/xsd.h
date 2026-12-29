@@ -1650,7 +1650,8 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
     if (xsd) {
         if (xsd_check_names(schema, node, name, kind) < 0 ||
             (kind == XSD_SIMPLE_TYPE && parent->kind == XSD_RESTRICTION && xsd_require_one_base(schema, node) < 0) ||
-            ((kind == XSD_SIMPLE_TYPE || kind == XSD_CHILD_KINDS) && parent != NULL && parent->kind == XSD_EXTENSION &&
+            (parent != NULL && parent->kind == XSD_EXTENSION && parent->up->kind == XSD_SIMPLE_CONTENT &&
+             (kind == XSD_SIMPLE_TYPE || kind == XSD_CHILD_KINDS) &&
              xsd_require_bare_extension(schema, node, name, kind) < 0)) {
             return NULL;
         }
@@ -2112,12 +2113,12 @@ static TH_NOINLINE int xsd_is_builtin_type(const Py_UCS4 *local, Py_ssize_t loca
 
 /* The schema for schemas gives a simpleContent extension the content (annotation?, ((attribute | attributeGroup)*,
    anyAttribute?)) (Structures 3.4.2): its content type is its base's, so it states no facet and no inline type. Read at
-   an XSD child of an extension, whose walk already knows its parent's kind. */
+   an XSD child of such an extension, which the walk tells by the kinds of the child's parent and grandparent. */
 static int xsd_require_bare_extension(th_schema *schema, th_node *node, const qname *name, int kind) {
     if ((kind != XSD_SIMPLE_TYPE && facet_fix_bit(name->local, name->local_len) == 0 &&
          !u_eq_ascii(name->local, name->local_len, "pattern") &&
          !u_eq_ascii(name->local, name->local_len, "enumeration")) ||
-        !is_schema_el(schema, node->parent->parent, XSD_NS, "simpleContent") || xsd_in_annotation(schema, node)) {
+        xsd_in_annotation(schema, node)) {
         return 0;
     }
     char buffer[32];
