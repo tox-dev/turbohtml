@@ -25,6 +25,10 @@ if TYPE_CHECKING:
 
 _SHAPE: Final[Shape] = Shape(kind="repeat", left="ab")
 
+pytestmark = pytest.mark.skipif(
+    not hasattr(time, "thread_time"), reason="the amplifier times calls on the per-thread CPU clock, which NetBSD lacks"
+)
+
 
 @pytest.fixture
 def clock(mocker: MockerFixture) -> list[float]:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -12,6 +13,10 @@ if TYPE_CHECKING:
 
 _SHAPE: Final[Shape] = Shape(kind="repeat", left="ab")
 _MILLISECOND: Final[float] = 0.001
+
+pytestmark = pytest.mark.skipif(
+    not hasattr(time, "thread_time"), reason="the amplifier times calls on the per-thread CPU clock, which NetBSD lacks"
+)
 
 
 @pytest.fixture
