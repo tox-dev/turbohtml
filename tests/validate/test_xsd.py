@@ -1750,14 +1750,6 @@ _NO_MATCH: Final[str] = "content of element does not match its content model"
             [_NO_MATCH, "element 'm' is abstract"],
             id="abstract-member",
         ),
-        pytest.param(
-            "",
-            '<xs:sequence><xs:sequence minOccurs="2" maxOccurs="2"><xs:element name="b" type="xs:int" maxOccurs="2"/>'
-            '</xs:sequence><xs:any namespace="##targetNamespace" processContents="skip" minOccurs="0"/></xs:sequence>',
-            "<t:b>1</t:b><t:b>1</t:b><t:b>1</t:b><t:b>x</t:b>",
-            ["value 'x' is not a valid int"],
-            id="counted-rounds-before-a-wildcard",
-        ),
     ],
 )
 def test_wildcard_claim_on_a_path_that_dies_leaves_the_child_to_its_particle(
@@ -10279,6 +10271,51 @@ _UPA_SMALL_HEADS: Final[str] = (
             _UPA_ELEMENT.format("a"),
             id="wide-groups-sharing-a-name",
         ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:sequence minOccurs="2" maxOccurs="2"><xs:element name="c" minOccurs="3"'
+            ' maxOccurs="unbounded"/></xs:sequence><xs:element name="a" minOccurs="0"/>'
+            '<xs:element name="c" minOccurs="0"/></xs:sequence>',
+            _UPA_ELEMENT.format("c"),
+            id="repeat-in-counted-rounds-meets-what-follows",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:choice minOccurs="2" maxOccurs="2"><xs:element name="e" minOccurs="2" maxOccurs="3"/>'
+            '</xs:choice><xs:element name="e" minOccurs="0"/></xs:sequence>',
+            _UPA_ELEMENT.format("e"),
+            id="counted-element-in-counted-rounds-meets-what-follows",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="b" maxOccurs="2"/></xs:sequence></xs:group>',
+            '<xs:sequence><xs:group ref="g" minOccurs="2" maxOccurs="2"/><xs:element name="b" minOccurs="0"/>'
+            "</xs:sequence>",
+            _UPA_ELEMENT.format("b"),
+            id="group-in-counted-rounds-meets-what-follows",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:sequence minOccurs="2" maxOccurs="2"><xs:element name="b" maxOccurs="2"/>'
+            '</xs:sequence><xs:any namespace="##local" processContents="skip" minOccurs="0"/></xs:sequence>',
+            _UPA_WILDCARD.format("b"),
+            id="wildcard-after-counted-rounds-of-a-repeat",
+        ),
+        pytest.param(
+            '<xs:complexType name="b"><xs:sequence minOccurs="2" maxOccurs="2"><xs:element name="b" minOccurs="3"'
+            ' maxOccurs="unbounded"/></xs:sequence></xs:complexType>',
+            '<xs:complexContent><xs:extension base="b"><xs:sequence><xs:element name="b"/></xs:sequence>'
+            "</xs:extension></xs:complexContent>",
+            _UPA_ELEMENT.format("b"),
+            id="extension-after-a-repeat-in-counted-rounds",
+        ),
+        pytest.param(
+            '<xs:complexType name="b"><xs:choice minOccurs="2" maxOccurs="2"><xs:any namespace="urn:x"'
+            ' processContents="skip" maxOccurs="3"/><xs:element name="b" maxOccurs="3"/></xs:choice></xs:complexType>',
+            '<xs:complexContent><xs:extension base="b"><xs:sequence><xs:any namespace="urn:y urn:x"'
+            ' processContents="skip"/></xs:sequence></xs:extension></xs:complexContent>',
+            _UPA_WILDCARDS.format("urn:x", "urn:y urn:x"),
+            id="extension-wildcard-after-a-wildcard-in-counted-rounds",
+        ),
     ],
 )
 def test_unique_particle_attribution_refuses(definitions: str, content: str, clash: str) -> None:
@@ -10568,6 +10605,61 @@ def test_unique_particle_attribution_names_the_element_of_an_anonymous_type(body
             "</xs:sequence></xs:complexType>",
             "<z/>",
             id="abstract-head-without-members-twice",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence><xs:sequence minOccurs="2" maxOccurs="2">'
+            '<xs:element name="c" minOccurs="0"/><xs:element name="a" minOccurs="2" maxOccurs="3"/></xs:sequence>'
+            '<xs:element name="c" minOccurs="0"/></xs:sequence></xs:complexType>',
+            "<a/><a/><a/><a/><a/><c/>",
+            id="counted-rounds-whose-count-ends-them",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence><xs:sequence minOccurs="2" maxOccurs="2">'
+            '<xs:sequence minOccurs="3" maxOccurs="3"><xs:element name="a" maxOccurs="unbounded"/>'
+            '<xs:element name="x" minOccurs="0"/></xs:sequence><xs:element name="y" minOccurs="0"/></xs:sequence>'
+            '<xs:element name="z" minOccurs="0"/></xs:sequence></xs:complexType>',
+            "<a/><a/><a/><a/><a/><a/><y/><z/>",
+            id="repeat-in-nested-counted-rounds",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:choice minOccurs="2" maxOccurs="2"><xs:any namespace="##local urn:x"'
+            ' processContents="skip" maxOccurs="unbounded"/></xs:choice></xs:complexType>',
+            "<a/><b/>",
+            id="repeated-wildcard-in-counted-rounds",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:choice minOccurs="2" maxOccurs="5"><xs:sequence minOccurs="3" maxOccurs="3">'
+            '<xs:element name="e" maxOccurs="2"/></xs:sequence></xs:choice></xs:complexType>',
+            "<e/><e/><e/><e/><e/><e/>",
+            id="counted-rounds-in-open-rounds",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence minOccurs="3" maxOccurs="3"><xs:sequence minOccurs="0"'
+            ' maxOccurs="2"><xs:element name="c" maxOccurs="2"/></xs:sequence><xs:element name="a"/></xs:sequence>'
+            "</xs:complexType>",
+            "<c/><a/><a/><c/><c/><a/>",
+            id="open-rounds-in-counted-rounds",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="b"/></xs:sequence></xs:group><xs:complexType name="c">'
+            '<xs:sequence minOccurs="2" maxOccurs="2"><xs:group ref="g" minOccurs="2" maxOccurs="3"/>'
+            '<xs:group ref="g"/></xs:sequence></xs:complexType>',
+            "<b/><b/><b/><b/><b/><b/>",
+            id="group-twice-in-counted-rounds",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:any namespace="urn:x" processContents="skip"/></xs:sequence>'
+            '</xs:group><xs:complexType name="c"><xs:choice minOccurs="2" maxOccurs="2"><xs:choice'
+            ' maxOccurs="unbounded"><xs:group ref="g"/></xs:choice></xs:choice></xs:complexType>',
+            '<x:a xmlns:x="urn:x"/><x:b xmlns:x="urn:x"/>',
+            id="group-wildcard-repeated-in-counted-rounds",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:choice><xs:sequence><xs:element name="c" minOccurs="2" maxOccurs="2"/>'
+            '<xs:any namespace="" processContents="skip"/></xs:sequence><xs:element name="d"/></xs:choice>'
+            "</xs:complexType>",
+            "<d/>",
+            id="counted-element-before-a-wildcard-that-takes-nothing",
         ),
     ],
 )
