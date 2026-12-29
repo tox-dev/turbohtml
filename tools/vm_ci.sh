@@ -23,14 +23,20 @@ bash tools/ci_test_data.sh
 . "$work/venv/bin/activate"
 python -m pip install --quiet --upgrade pip
 # PyPI has no wheel of ninja for these systems and its source build fails on illumos; the build finds the system one
+# psutil, which pyperf depends on and can run without, refuses to build on DragonFly BSD
 python - > "$work/requirements.txt" << 'PY'
+import sys
 import tomllib
 
 with open("pyproject.toml", "rb") as file:
     groups = tomllib.load(file)["dependency-groups"]
-print("\n".join(line for line in groups["test"] + groups["test-native"] if not line.startswith("ninja")))
+skipped = ("ninja", "pyperf") if sys.platform.startswith("dragonfly") else ("ninja",)
+print("\n".join(line for line in groups["test"] + groups["test-native"] if not line.startswith(skipped)))
 PY
 python -m pip install --quiet --requirement "$work/requirements.txt" "lxml>=6.1.3"
+if [ "$(uname -s)" = DragonFly ]; then
+  python -m pip install --quiet --no-deps pyperf
+fi
 python -m pip install --quiet --no-deps .
 PYTHONHASHSEED=0 python -m pytest -n logical --dist worksteal --durations 10 -p no:cacheprovider \
   --ignore=tests/conformance --ignore=tests/_html/fuzz/test_self_test.py tests

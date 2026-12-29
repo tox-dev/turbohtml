@@ -3050,7 +3050,7 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
                DT_NAMES[facets->base_id].name);
         return -1;
     }
-    const Py_ssize_t units = dt_is_list(facets->base_id) ? dt_list_count(norm, norm_len) : norm_len;
+    const Py_ssize_t units = dt_length_units(facets, norm, norm_len);
     int passed;
     if (ctx->want_key || levels->enum_count > 0) {
         /* the key is made only when asked for, or when an enumeration does not list the value as written; the text of

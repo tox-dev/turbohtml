@@ -64,6 +64,8 @@ _XS: Final[str] = 'xmlns:xs="http://www.w3.org/2001/XMLSchema"'
         pytest.param("xs:date", "-0044-03-15Z", id="date-bce-tz"),
         pytest.param("xs:dateTime", "2020-01-31T12:00:00.5Z", id="dateTime"),
         pytest.param("xs:time", "23:59:59+01:00", id="time-tz"),
+        pytest.param("xs:time", "23:59:59-14:00", id="time-tz-14"),
+        pytest.param("xs:dateTime", "2020-01-31T12:00:00+13:59", id="dateTime-tz-13-59"),
         pytest.param("xs:duration", "-P1Y2M3DT4H5M6S", id="duration"),
         pytest.param("xs:anyURI", "http://x/ y", id="anyURI"),
         pytest.param("xs:QName", "xs:foo", id="qname"),
@@ -73,12 +75,18 @@ _XS: Final[str] = 'xmlns:xs="http://www.w3.org/2001/XMLSchema"'
         pytest.param("xs:language", "en-US", id="language"),
         pytest.param("xs:hexBinary", "0aFF", id="hexBinary"),
         pytest.param("xs:base64Binary", "aGVsbG8=", id="base64Binary"),
+        pytest.param("xs:base64Binary", "QQ ==", id="base64Binary-b04-before-two-pads"),
+        pytest.param("xs:base64Binary", "AAE=", id="base64Binary-b16-before-one-pad"),
+        pytest.param("xs:base64Binary", "AAAB", id="base64Binary-no-pad"),
         pytest.param("xs:anySimpleType", "éè", id="anySimpleType-unicode"),
         pytest.param("xs:ID", "abc", id="ID"),
         pytest.param("xs:ENTITY", "a.b", id="ENTITY"),
         pytest.param("xs:NOTATION", "xs:foo", id="NOTATION"),
         pytest.param("xs:gYear", "-0044Z", id="gYear-bce-tz"),
         pytest.param("xs:gYear", "2000-01:00", id="gYear-offset"),
+        pytest.param("xs:gYear", "12000", id="gYear-five-digits"),
+        pytest.param("xs:gYear", "0200", id="gYear-four-digits-leading-zero"),
+        pytest.param("xs:date", "-12000-01-01", id="date-bce-five-digits"),
         pytest.param("xs:gYearMonth", "2000-12", id="gYearMonth"),
         pytest.param("xs:gMonth", "--12+01:00", id="gMonth-offset"),
         pytest.param("xs:gMonthDay", "--02-29", id="gMonthDay-leap-day"),
@@ -148,6 +156,10 @@ def test_schema_stack_guard_rejects_non_integer(
         pytest.param("xs:date", "2020-01-40", id="date-bad-day"),
         pytest.param("xs:dateTime", "2020-01-01 12:00:00", id="dateTime-space"),
         pytest.param("xs:time", "25:00:00", id="time-bad-hour"),
+        pytest.param("xs:dateTime", "2000-01-01T00:00:00+15:00", id="dateTime-timezone-past-14"),
+        pytest.param("xs:time", "12:00:00-14:01", id="time-timezone-past-14"),
+        pytest.param("xs:date", "2000-01-01-23:59", id="date-timezone-past-14"),
+        pytest.param("xs:gYear", "2000+14:30", id="gYear-timezone-past-14"),
         pytest.param("xs:duration", "P", id="duration-empty"),
         pytest.param("xs:QName", "a:b:c", id="qname"),
         pytest.param("xs:NCName", "has:colon", id="ncname"),
@@ -155,6 +167,10 @@ def test_schema_stack_guard_rejects_non_integer(
         pytest.param("xs:language", "toolonglang", id="language"),
         pytest.param("xs:hexBinary", "0aF", id="hexBinary-odd"),
         pytest.param("xs:base64Binary", "a===", id="base64-badpad"),
+        pytest.param("xs:base64Binary", "QR==", id="base64-bits-past-octet-before-two-pads"),
+        pytest.param("xs:base64Binary", "QR ==", id="base64-bits-past-octet-before-spaced-pads"),
+        pytest.param("xs:base64Binary", "AAB=", id="base64-bits-past-octet-before-one-pad"),
+        pytest.param("xs:base64Binary", "AA B=", id="base64-bits-past-octet-after-space"),
         pytest.param("xs:ID", "1abc", id="ID-digit-start"),
         pytest.param("xs:IDREF", "a:b", id="IDREF-colon"),
         pytest.param("xs:ENTITY", "has space", id="ENTITY-space"),
@@ -164,6 +180,11 @@ def test_schema_stack_guard_rejects_non_integer(
         pytest.param("xs:gYear", "", id="gYear-empty"),
         pytest.param("xs:gYear", "20", id="gYear-short"),
         pytest.param("xs:gYear", "2000-01", id="gYear-month"),
+        pytest.param("xs:gYear", "02000", id="gYear-five-digits-leading-zero"),
+        pytest.param("xs:gYear", "-02000", id="gYear-bce-five-digits-leading-zero"),
+        pytest.param("xs:gYearMonth", "02000-01", id="gYearMonth-five-digits-leading-zero"),
+        pytest.param("xs:date", "02000-01-01", id="date-five-digits-leading-zero"),
+        pytest.param("xs:dateTime", "00001-01-01T00:00:00", id="dateTime-five-digits-leading-zero"),
         pytest.param("xs:gYearMonth", "20-01", id="gYearMonth-short-year"),
         pytest.param("xs:gYearMonth", "2000", id="gYearMonth-no-month"),
         pytest.param("xs:gYearMonth", "2000/12", id="gYearMonth-separator"),
@@ -213,8 +234,8 @@ def test_builtin_datatype_invalid(type_name: str, value: str) -> None:
         pytest.param("xs:date", "0000-02-29", True, id="date-year-zero-leap"),
         pytest.param("xs:date", "-0004-02-29", True, id="date-bce-leap"),
         pytest.param("xs:date", "-0001-02-29", False, id="date-bce-common"),
-        pytest.param("xs:date", f"{'0' * 70}2024-02-29", True, id="date-padded-leap"),
-        pytest.param("xs:date", f"{'0' * 70}2023-02-29", False, id="date-padded-common"),
+        pytest.param("xs:date", f"1{'0' * 66}2024-02-29", True, id="date-long-leap-by-last-digits"),
+        pytest.param("xs:date", f"1{'0' * 66}2023-02-29", False, id="date-long-common-by-last-digits"),
         pytest.param("xs:date", f"1{'0' * 400}-02-29", True, id="date-long-leap"),
         pytest.param("xs:date", f"1{'0' * 399}1-02-29", False, id="date-long-common"),
         pytest.param("xs:date", "2023-02-30Z", False, id="date-zoned-february-30"),
@@ -239,6 +260,14 @@ def test_builtin_date_calendar_day(type_name: str, value: str, *, valid: bool) -
         pytest.param('<xs:length value="3"/>', "xs:string", "ab", False, id="length-bad"),
         pytest.param('<xs:minLength value="2"/>', "xs:string", "a", False, id="minLength-bad"),
         pytest.param('<xs:maxLength value="2"/>', "xs:string", "abc", False, id="maxLength-bad"),
+        pytest.param('<xs:length value="2"/>', "xs:hexBinary", "0A0b", True, id="length-hex-octets"),
+        pytest.param('<xs:length value="4"/>', "xs:hexBinary", "0A0b", False, id="length-hex-not-characters"),
+        pytest.param('<xs:maxLength value="1"/>', "xs:hexBinary", "0A", True, id="maxLength-hex-octets"),
+        pytest.param('<xs:minLength value="2"/>', "xs:hexBinary", "0A", False, id="minLength-hex-octets"),
+        pytest.param('<xs:length value="1"/>', "xs:base64Binary", "AQ==", True, id="length-base64-two-pads"),
+        pytest.param('<xs:length value="2"/>', "xs:base64Binary", "AQ E=", True, id="length-base64-space-one-pad"),
+        pytest.param('<xs:length value="3"/>', "xs:base64Binary", "AQID", True, id="length-base64-no-pad"),
+        pytest.param('<xs:maxLength value="2"/>', "xs:base64Binary", "AQID", False, id="maxLength-base64-octets"),
         pytest.param('<xs:minInclusive value="0"/>', "xs:int", "0", True, id="minInclusive-ok"),
         pytest.param('<xs:minInclusive value="1"/>', "xs:int", "0", False, id="minInclusive-bad"),
         pytest.param('<xs:maxInclusive value="10"/>', "xs:int", "11", False, id="maxInclusive-bad"),
@@ -373,8 +402,8 @@ def test_validation_does_not_rescan_padded_bounds(work_steps: WorkSteps, kind: s
         pytest.param("xs:date", "maxInclusive", "2100-02-28", "2100-03-01", False, id="date-century-not-leap"),
         pytest.param("xs:date", "minInclusive", "-0044-03-15", "-0045-01-01", False, id="date-bce-below"),
         pytest.param("xs:date", "minInclusive", "-0044-03-15", "0001-01-01", True, id="date-bce-above"),
-        pytest.param("xs:date", "maxInclusive", "2060-12-31", f"{'0' * 70}2777-07-07", False, id="date-padded-above"),
-        pytest.param("xs:date", "maxInclusive", "2060-12-31", f"{'0' * 70}2029-01-01", True, id="date-padded-below"),
+        pytest.param("xs:date", "maxInclusive", "2060-12-31", f"-1{'0' * 70}-01-01", True, id="date-long-bce-below"),
+        pytest.param("xs:date", "minInclusive", "-0044-03-15", f"-1{'0' * 70}-01-01", False, id="date-long-bce-under"),
         pytest.param("xs:date", "maxInclusive", "2060-12-31", f"1{'0' * 70}-01-01", False, id="date-long-year"),
         pytest.param("xs:date", "maxInclusive", "2060-12-31", f"1{'0' * 400}-01-01", False, id="date-huge-year"),
         pytest.param("xs:date", "maxInclusive", " 2060-12-31\n", "2060-12-31", True, id="date-bound-space"),
@@ -12505,6 +12534,22 @@ def test_simple_content_of_any_simple_type_narrows_to_an_inline_type() -> None:
 
 
 @pytest.mark.parametrize(
+    ("facet", "value", "valid"),
+    [
+        pytest.param('<xs:totalDigits value="2"/>', "a1.2", True, id="total-digits-within"),
+        pytest.param('<xs:totalDigits value="2"/>', "a1.23", False, id="total-digits-over"),
+        pytest.param('<xs:fractionDigits value="1"/>', "a1.2", True, id="fraction-digits-within"),
+        pytest.param('<xs:fractionDigits value="1"/>', "1.2b3", False, id="fraction-digits-over"),
+    ],
+)
+def test_digit_facets_on_any_simple_type_count_the_digits_spelled(facet: str, value: str, *, valid: bool) -> None:
+    # xs:anySimpleType takes any facet until the schema refuses one, and a value that is no decimal counts its digits
+    types = _restricts("d", "xs:anySimpleType", facet)
+    schema = f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>'
+    assert check(schema, f"<r>{value}</r>").valid is valid
+
+
+@pytest.mark.parametrize(
     ("base", "facets", "value", "valid"),
     [
         pytest.param("xs:dateTime", "", "2000-01-01T24:00:00Z", True, id="date-time-end-of-day"),
@@ -12550,6 +12595,8 @@ _ENUM_BASES: Final[str] = (
     _restricts("letters", "xs:string", '<xs:enumeration value="a"/><xs:enumeration value="b"/>')
     + _restricts("short", "xs:string", '<xs:maxLength value="2"/><xs:pattern value="[a-c]+"/>')
     + _restricts("digits", "xs:decimal", '<xs:totalDigits value="2"/>')
+    + _restricts("hex-octet", "xs:hexBinary", '<xs:length value="1"/>')
+    + _restricts("base64-octet", "xs:base64Binary", '<xs:maxLength value="1"/>')
     + _LIST_OF_INT
     + _INT_OR_DATE
 )
@@ -12563,6 +12610,7 @@ _ENUM_BASES: Final[str] = (
         pytest.param("short", "abc", id="past-the-base-max-length"),
         pytest.param("short", "z", id="past-the-base-pattern"),
         pytest.param("digits", "123", id="past-the-base-total-digits"),
+        pytest.param("hex-octet", "0A0B", id="past-the-base-octet-length"),
         pytest.param("xs:QName", "q:a", id="unbound-prefix"),
         pytest.param("l", "1 x", id="list-item"),
         pytest.param("u", "x", id="no-union-member"),
@@ -12587,6 +12635,8 @@ def test_enumeration_value_outside_its_base_is_refused(base: str, value: str) ->
         pytest.param('base="l"><xs:enumeration value="1 2"/>', id="list"),
         pytest.param('base="u"><xs:enumeration value="2000-01-01"/>', id="union-member"),
         pytest.param('base="xs:token"><xs:enumeration value=" a  b "/>', id="token"),
+        pytest.param('base="hex-octet"><xs:enumeration value="0A"/>', id="hex-binary-octet-length"),
+        pytest.param('base="base64-octet"><xs:enumeration value="AQ=="/>', id="base64-binary-octet-length"),
     ],
 )
 def test_enumeration_value_of_its_base_compiles(enumeration: str) -> None:
