@@ -13,7 +13,10 @@ workflows:
         - 'astral-sh/setup-uv@v10.4.2'
         - 'themrmilchmann/setup-msvc-dev@v4.1.1'
         - 'tox-dev/github-workflows@6.9.0'
+        - 'vmactions/freebsd-vm@v1.6.1'
+        - 'vmactions/netbsd-vm@v1.5.3'
         - 'vmactions/omnios-vm@v1.3.8'
+        - 'vmactions/openbsd-vm@v1.4.9'
     '.github/workflows/codeql.yaml':
         - 'actions/checkout@v7.0.1'
         - 'astral-sh/setup-uv@v10.4.2'
@@ -127,8 +130,23 @@ dependencies:
         commit: 'sha1-b9f1edf8ded87a4b7cf02bf504b23b3deac0309f'
         owner_id: 20345659
         repo_id: 1426182029
+    'vmactions/freebsd-vm@v1.6.1':
+        ref: 'v1.6.1'
+        commit: 'sha1-ce0e1b31d546d0c27ad43c9ec18f10bca2487915'
+        owner_id: 71690866
+        repo_id: 300290246
+    'vmactions/netbsd-vm@v1.5.3':
+        ref: 'v1.5.3'
+        commit: 'sha1-5957cf330aef2e6ddc63c604364c99ce2e02b91d'
+        owner_id: 71690866
+        repo_id: 324264532
     'vmactions/omnios-vm@v1.3.8':
         ref: 'v1.3.8'
         commit: 'sha1-aeee92416495d9685b2997d954f6b063ae5b832d'
         owner_id: 71690866
         repo_id: 727424989
+    'vmactions/openbsd-vm@v1.4.9':
+        ref: 'v1.4.9'
+        commit: 'sha1-f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3'
+        owner_id: 71690866
+        repo_id: 300542254
