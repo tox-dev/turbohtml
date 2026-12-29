@@ -1685,7 +1685,7 @@ static int xsd_require_whitespace(th_schema *schema, th_node *node);
 static int xsd_in_annotation(th_schema *schema, th_node *node);
 static int xsd_is_definition(th_schema *schema, th_node *node);
 static int xsd_require_members(th_schema *schema, th_node *node, const char *attr, int list);
-static int xsd_require_base(th_schema *schema, th_node *node);
+static int xsd_require_base(th_schema *schema, th_node *node, int kind);
 
 /* The content model of a complexType, or of the complexContent extension or restriction that holds one. */
 static int xsd_is_content_slot(th_schema *schema, th_node *node) {
@@ -1815,7 +1815,7 @@ static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, 
         if (kind == XSD_EXTENSION && is_schema_el(schema, node->parent, XSD_NS, "complexContent")) {
             schema->complex_extension = 1;
         }
-        return xsd_require_base(schema, node);
+        return xsd_require_base(schema, node, kind);
     }
     return 0;
 }
@@ -2105,7 +2105,39 @@ static TH_NOINLINE int xsd_is_builtin_type(const Py_UCS4 *local, Py_ssize_t loca
     return 0;
 }
 
-static int xsd_require_base(th_schema *schema, th_node *node) {
+/* The schema for schemas gives a simpleContent extension the content (annotation?, ((attribute | attributeGroup)*,
+   anyAttribute?)) (Structures 3.4.2): its content type is its base's, so it states no facet and no inline type. */
+static int xsd_require_bare_extension(th_schema *schema, th_node *node) {
+    for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
+        if (child->type != TH_NODE_ELEMENT) {
+            continue;
+        }
+        const qname *name = schema_node_qname(schema, child);
+        if (!is_xsd_uri(name->uri, name->uri_len)) {
+            continue;
+        }
+        if (!xsd_fixable_facet(name->local, name->local_len) && !u_eq_ascii(name->local, name->local_len, "pattern") &&
+            !u_eq_ascii(name->local, name->local_len, "enumeration") &&
+            !u_eq_ascii(name->local, name->local_len, "simpleType")) {
+            continue;
+        }
+        if (xsd_in_annotation(schema, node)) {
+            return 0;
+        }
+        char buffer[32];
+        PyErr_Format(PyExc_ValueError,
+                     "an xs:extension of simple content cannot hold xs:%s; narrow the content in an xs:restriction",
+                     name_utf8(name->local, name->local_len, buffer, sizeof(buffer)));
+        return -1;
+    }
+    return 0;
+}
+
+static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
+    if (kind == XSD_EXTENSION && is_schema_el(schema, node->parent, XSD_NS, "simpleContent") &&
+        xsd_require_bare_extension(schema, node) < 0) {
+        return -1;
+    }
     xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
     own->reference = NULL;
     th_tree *tree = schema->tree;

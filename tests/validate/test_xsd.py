@@ -6080,6 +6080,42 @@ def test_simple_content_extension_and_mixed() -> None:
     assert not check(schema, '<r u="x"><child/></r>').valid
 
 
+@pytest.mark.parametrize(
+    ("content", "child"),
+    [
+        pytest.param('<xs:maxInclusive value="5"/>', "maxInclusive", id="bound"),
+        pytest.param('<xs:attribute name="u"/><xs:pattern value="1"/>', "pattern", id="pattern-after-an-attribute"),
+        pytest.param('<f:enumeration/> <xs:enumeration value="1"/>', "enumeration", id="enumeration-after-another"),
+        pytest.param(
+            '<xs:simpleType><xs:restriction base="xs:short"/></xs:simpleType>', "simpleType", id="inline-type"
+        ),
+    ],
+)
+def test_simple_content_extension_narrowing_its_content_is_refused(content: str, child: str) -> None:
+    # Structures 3.4.2 gives a simpleContent extension the content (annotation?, ((attribute | attributeGroup)*,
+    # anyAttribute?)): its content type is its base's
+    schema = (
+        f'<xs:schema {_XS} xmlns:f="urn:f"><xs:element name="r"><xs:complexType><xs:simpleContent>'
+        f'<xs:extension base="xs:int">{content}</xs:extension></xs:simpleContent></xs:complexType></xs:element>'
+        "</xs:schema>"
+    )
+    message = f"^an xs:extension of simple content cannot hold xs:{child}; narrow the content in an xs:restriction$"
+    with pytest.raises(ValueError, match=message):
+        XMLSchema(schema)
+
+
+def test_simple_content_extension_in_annotation_content_is_not_checked() -> None:
+    extension = (
+        '<xs:complexType><xs:simpleContent><xs:extension base="xs:int"><xs:pattern value="1"/></xs:extension>'
+        "</xs:simpleContent></xs:complexType>"
+    )
+    schema = (
+        f"<xs:schema {_XS}><xs:annotation><xs:appinfo>{extension}</xs:appinfo></xs:annotation>"
+        '<xs:element name="r" type="xs:int"/></xs:schema>'
+    )
+    assert check(schema, "<r>42</r>").valid
+
+
 _PERCENT: Final[str] = (
     '<xs:simpleType name="percent"><xs:restriction base="xs:integer">'
     '<xs:minInclusive value="0"/><xs:maxInclusive value="100"/></xs:restriction></xs:simpleType>'
@@ -12390,12 +12426,6 @@ def test_enumeration_value_of_its_base_compiles(enumeration: str) -> None:
             '<xs:enumeration value="7x"/></xs:restriction></xs:simpleContent></xs:complexType>',
             "the simple content of complex type 'd'",
             id="simple-content",
-        ),
-        pytest.param(
-            '<xs:complexType name="d"><xs:simpleContent><xs:extension base="xs:int"><xs:enumeration value="7x"/>'
-            "</xs:extension></xs:simpleContent></xs:complexType>",
-            "the simple content of complex type 'd'",
-            id="extension",
         ),
     ],
 )
