@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 _SHAPE: Final[Shape] = Shape(kind="repeat", left="ab")
 _MILLISECOND: Final[float] = 0.001
 
-pytestmark = pytest.mark.skipif(
+pytestmark: Final[pytest.MarkDecorator] = pytest.mark.skipif(
     not hasattr(time, "thread_time"), reason="the amplifier times calls on the per-thread CPU clock, which NetBSD lacks"
 )
 
