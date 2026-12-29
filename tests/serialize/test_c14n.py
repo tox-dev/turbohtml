@@ -2552,6 +2552,74 @@ def test_xml_tree_undeclares_the_default_for_an_element_below_a_moved_foreign_on
     )
 
 
+_SVG_NS: Final[str] = "{http://www.w3.org/2000/svg}"
+_MOVED_OPTIONS: Final[tuple[pytest.ParameterSet, ...]] = (
+    pytest.param(Canonical(), id="inclusive"),
+    pytest.param(Canonical(exclusive=True), id="exclusive"),
+    pytest.param(Canonical(version="1.1"), id="1.1"),
+)
+_HOLDERS: Final[tuple[pytest.ParameterSet, ...]] = (
+    pytest.param("<w/>", id="no-declaration"),
+    pytest.param('<w xmlns="urn:d"/>', id="default"),
+    pytest.param('<w xmlns:z="urn:z"/>', id="prefix"),
+    pytest.param('<w xmlns:xlink="urn:o"/>', id="xlink"),
+)
+
+
+@pytest.mark.parametrize("options", _MOVED_OPTIONS)
+@pytest.mark.parametrize("holder", _HOLDERS)
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        pytest.param(
+            "<svg><g/><foreignObject><p>x</p></foreignObject></svg>",
+            [f"{_SVG_NS}svg", f"{_SVG_NS}g", f"{_SVG_NS}foreignObject", "p"],
+            id="svg",
+        ),
+        pytest.param(
+            '<svg xmlns="urn:x" xmlns:xlink="urn:l"><a/></svg>',
+            [f"{_SVG_NS}svg", f"{_SVG_NS}a"],
+            id="svg-with-xmlns-attributes",
+        ),
+        pytest.param(
+            "<math><mi>x</mi></math>",
+            ["{http://www.w3.org/1998/Math/MathML}math", "{http://www.w3.org/1998/Math/MathML}mi"],
+            id="mathml",
+        ),
+    ],
+)
+def test_foreign_element_moved_into_an_xml_tree_keeps_its_namespace(
+    holder: str, markup: str, expected: list[str], options: Canonical
+) -> None:
+    # the HTML parser put the element in its namespace (HTML, "insert a foreign element"), which a declaration in scope
+    # where it moves does not change, so its canonical form declares that namespace
+    document = parse_xml(holder)
+    assert document.root is not None
+    document.root.append(_one(markup, "svg, math"))
+    canonical = document.canonicalize(options)
+    assert canonical == parse_xml(document.serialize(Html(xml=True))).canonicalize(options)
+    subtree = document.root.children[0].canonicalize(options)
+    for output in (canonical, subtree, document.root.children[0].extract().canonicalize(options)):
+        tags = [element.tag for element in ET.fromstring(output).iter()]  # ruff:ignore[suspicious-xml-element-tree-usage]  # our own output
+        assert tags[-len(expected) :] == expected
+
+
+@pytest.mark.parametrize("options", _MOVED_OPTIONS)
+def test_xml_c14n_detached_element_keeps_its_own_declarations(options: Canonical) -> None:
+    # a detached element has no parent to take a namespace from: an XML one keeps its declarations, and one an HTML
+    # parse made declares nothing
+    root = parse_xml('<r xmlns:p="urn:p"><a xmlns="urn:a"><b/></a></r>').root
+    assert root is not None
+    root.append(_one('<p xmlns="urn:x" xmlns:q="urn:q"><i>t</i></p>', "p"))
+    xml_element, moved = root.children
+    assert isinstance(xml_element, Element)
+    assert isinstance(moved, Element)
+    assert (xml_element.extract().canonicalize(options), moved.extract().canonicalize(options)) == (
+        b'<a xmlns="urn:a"><b></b></a>',
+        b"<p><i>t</i></p>",
+    )
+
+
 def test_versions_coincide_for_a_complete_subtree() -> None:
     node = _one("<p z=1 a=2 xml:lang=en>x", "p")
     assert node.canonicalize(Canonical(version="1.1")) == node.canonicalize(Canonical(version="1.0"))

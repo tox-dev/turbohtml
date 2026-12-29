@@ -245,6 +245,11 @@ def _below_a_run(declarations: dict[str, str], markup: str, *children: Element) 
             [("w", []), ("b", []), ("{urn:p}i", [])],
             id="html-element-below-the-run",
         ),
+        pytest.param(
+            lambda: _below_a_run({"xmlns": "urn:b"}, '<svg xmlns="urn:w"><g></g></svg>'),
+            [("w", []), (f"{_SVG}svg", []), (f"{_SVG}g", [])],
+            id="svg-below-a-run-declaring-a-default",
+        ),
     ],
 )
 def test_children_bind_the_prefix_a_left_out_element_declares(
