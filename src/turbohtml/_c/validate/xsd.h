@@ -8254,12 +8254,12 @@ static const char *xsd_facet_subject(th_schema *schema, th_node *node, char *buf
     return buffer;
 }
 
-/* The folded facets a derivation restricts: its named base's, its inline type's when it has no base attribute, or a
-   built-in type's, with the integer types' fractionDigits of 0 that Datatypes 3.3.13 fixes. NULL for a simple content
-   restriction that names a base and narrows an inline type too, whose inline type need not derive from that base. */
+/* The folded facets a derivation restricts: its inline type's, its named base's, or a built-in type's, with the integer
+   types' fractionDigits of 0 that Datatypes 3.3.13 fixes. A simple content restriction that names a base and holds an
+   inline type restricts the inline type with its facets (Structures 3.4.2, {content type} clause 1.1). */
 static const facetset *xsd_restricted(const xfacet_entry *entry, facetset *builtin, facet_limits *limits) {
     if (entry->inner != NULL) {
-        return entry->base_id < 0 ? &entry->inner->facets : NULL;
+        return &entry->inner->facets;
     }
     if (entry->base != NULL) {
         return &entry->base->facets;

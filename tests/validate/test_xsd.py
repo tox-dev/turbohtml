@@ -2291,6 +2291,40 @@ def test_restriction_changing_a_fixed_facet_is_refused(types: str, facet: str) -
 
 
 @pytest.mark.parametrize(
+    ("fixed", "length", "message"),
+    [
+        pytest.param(' fixed="true"', "3", "changes maxLength, which its base type fixes", id="fixed"),
+        pytest.param("", "9", "gives maxLength a value its base type does not allow", id="widened"),
+    ],
+)
+def test_simple_content_facet_beside_an_inline_type_is_checked_against_it(
+    fixed: str, length: str, message: str
+) -> None:
+    # Structures 3.4.2 {content type} clause 1.1: the content restricts the inline type with the facets beside it
+    content = (
+        '<xs:complexType name="b"><xs:simpleContent><xs:extension base="t"/></xs:simpleContent></xs:complexType>'
+        '<xs:complexType name="d"><xs:simpleContent><xs:restriction base="b"><xs:simpleType>'
+        f'<xs:restriction base="t"/></xs:simpleType><xs:maxLength value="{length}"/></xs:restriction>'
+        "</xs:simpleContent></xs:complexType>"
+    )
+    types = _restricts("t", "xs:string", f'<xs:maxLength value="5"{fixed}/>') + content
+    with pytest.raises(ValueError, match=f"^the simple content of complex type 'd' {message}$"):
+        XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+def test_simple_content_facet_narrowing_an_inline_type_compiles() -> None:
+    content = (
+        '<xs:complexType name="b"><xs:simpleContent><xs:extension base="t"/></xs:simpleContent></xs:complexType>'
+        '<xs:complexType name="d"><xs:simpleContent><xs:restriction base="b"><xs:simpleType>'
+        '<xs:restriction base="t"/></xs:simpleType><xs:maxLength value="3"/></xs:restriction>'
+        "</xs:simpleContent></xs:complexType>"
+    )
+    types = _restricts("t", "xs:string", '<xs:maxLength value="5"/>') + content
+    compiled = XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+    assert [compiled.is_valid(parse_xml(f"<r>{text}</r>")) for text in ("abc", "abcd")] == [True, False]
+
+
+@pytest.mark.parametrize(
     ("types", "value"),
     [
         pytest.param(
