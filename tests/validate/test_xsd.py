@@ -12216,14 +12216,72 @@ def test_facet_that_does_not_apply_is_refused(base: str, facet: str, name: str) 
         pytest.param("u", '<xs:enumeration value="1"/>', "1", id="enumeration-on-union"),
         pytest.param("u", '<xs:pattern value="1"/>', "1", id="pattern-on-union"),
         pytest.param("xs:anyURI", '<xs:maxLength value="9"/>', "a", id="length-on-any-uri"),
-        pytest.param("xs:anySimpleType", '<xs:length value="1"/>', "a", id="any-simple-type-unchecked"),
-        pytest.param("a", '<xs:maxInclusive value="9"/>', "7", id="any-simple-type-bounds-not-compared"),
     ],
 )
 def test_facet_that_applies_compiles(base: str, facet: str, value: str) -> None:
-    types = _LIST_OF_INT + _INT_OR_DATE + _restricts("a", "xs:anySimpleType", '<xs:maxInclusive value="5"/>')
-    types += _restricts("d", base, facet)
+    types = _LIST_OF_INT + _INT_OR_DATE + _restricts("d", base, facet)
     assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', f"<r>{value}</r>").valid
+
+
+_ANY_SIMPLE_CONTENT: Final[str] = (
+    '<xs:complexType name="c"><xs:simpleContent><xs:extension base="xs:anySimpleType"/></xs:simpleContent>'
+    "</xs:complexType>"
+)
+
+
+def _restricted_content(name: str, base: str, content: str) -> str:
+    return (
+        f'<xs:complexType name="{name}"><xs:simpleContent><xs:restriction base="{base}">{content}</xs:restriction>'
+        "</xs:simpleContent></xs:complexType>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("types", "subject"),
+    [
+        pytest.param(_restricts("d", "xs:anySimpleType", ""), "simple type 'd'", id="named"),
+        pytest.param(_restricts("d", "xs:anySimpleType", '<xs:length value="1"/>'), "simple type 'd'", id="facet"),
+        # d comes first, so the check meets the type that restricts a before a itself
+        pytest.param(
+            _restricts("d", "a", "") + _restricts("a", "xs:anySimpleType", ""), "simple type 'a'", id="through-a-type"
+        ),
+        pytest.param(
+            '<xs:simpleType name="d"><xs:restriction><xs:simpleType><xs:restriction base="xs:anySimpleType"/>'
+            "</xs:simpleType></xs:restriction></xs:simpleType>",
+            "an anonymous simple type",
+            id="inline",
+        ),
+        pytest.param(
+            _ANY_SIMPLE_CONTENT + _restricted_content("d", "c", '<xs:maxLength value="1"/>'),
+            "the simple content of complex type 'd'",
+            id="simple-content-extending-it",
+        ),
+        # Structures 3.4.2: the content type restricts the base's content, xs:anySimpleType, with no facets, so its
+        # {variety} is absent as well (st-props-correct.1)
+        pytest.param(
+            _ANY_SIMPLE_CONTENT + _restricted_content("d", "c", ""),
+            "the simple content of complex type 'd'",
+            id="simple-content-extending-it-restated",
+        ),
+        pytest.param(
+            _restricted_content("d", "xs:anySimpleType", ""),
+            "the simple content of complex type 'd'",
+            id="simple-content-naming-it",
+        ),
+    ],
+)
+def test_restriction_of_any_simple_type_is_refused(types: str, subject: str) -> None:
+    # Structures 3.14.1: the simple ur-type definition must not be named as the base type definition of any atomic
+    # type; cos-st-restricts.1.1 asks an atomic type's base to be atomic or primitive
+    with pytest.raises(ValueError, match=f"^{subject} restricts xs:anySimpleType; restrict a primitive type"):
+        XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+def test_simple_content_of_any_simple_type_narrows_to_an_inline_type() -> None:
+    inline = '<xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType>'
+    types = _ANY_SIMPLE_CONTENT + _restricted_content("d", "c", inline)
+    schema = XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+    assert [schema.is_valid(parse_xml(f"<r>{text}</r>")) for text in ("1", "x")] == [True, False]
 
 
 @pytest.mark.parametrize(
@@ -12583,6 +12641,7 @@ def test_fixed_value_of_an_untyped_element_read_by_xsi_type(
         pytest.param('<xs:attribute name="z" default="a" use="required"/>', id="attribute-default-required"),
         pytest.param('<xs:element ref="r" default="a"/>', id="element-ref-default"),
         pytest.param('<xs:group name="g"/>', id="group-without-model"),
+        pytest.param(_restricts("a", "xs:anySimpleType", ""), id="restriction-of-any-simple-type"),
     ],
 )
 def test_schema_checks_skip_annotation_content(content: str, holder: str) -> None:

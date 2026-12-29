@@ -8580,10 +8580,34 @@ static int xsd_bound_outside_type(const xfacet_entry *entry) {
     return -1;
 }
 
+/* Whether a derivation restricts xs:anySimpleType itself, which no atomic type may name as its base (Structures 3.14.1,
+   cos-st-restricts.1.1): a simpleType restriction of it, or a simpleContent restriction of a type whose content an
+   extension of it gives. A restriction of a schema type that restricts xs:anySimpleType is refused at that type. */
+static int xsd_restricts_any_simple_type(th_schema *schema, const xfacet_entry *entry) {
+    if (entry->facets.base_id != DT_ANY_SIMPLE_TYPE || entry->root != NULL || entry->inner != NULL) {
+        return 0;
+    }
+    if (!is_schema_el(schema, entry->node, XSD_NS, "simpleType") &&
+        first_schema_child(schema, entry->node, XSD_NS, "restriction") == NULL) {
+        return 0;
+    }
+    return entry->base == NULL || first_schema_child(schema, entry->base->node, XSD_NS, "extension") != NULL;
+}
+
 /* A derivation states only facets that apply to its base, keeps each facet its base fixes at the base's value
    (Datatypes 4.3.1-4.3.12, {fixed}) and narrows the rest. Runs once the facets are folded, so each side reads as its
    whole chain does. */
 static int xsd_check_restrictions(th_schema *schema) {
+    /* first, so the checks below never read xs:anySimpleType's facets, which it has none of, as a base's */
+    for (size_t index = 0; index < schema->facet_count; index++) {
+        const xfacet_entry *entry = &schema->facet_entries[index];
+        if (xsd_restricts_any_simple_type(schema, entry) && !xsd_in_annotation(schema, entry->node)) {
+            char subject[256];
+            PyErr_Format(PyExc_ValueError, "%s restricts xs:anySimpleType; restrict a primitive type such as xs:string",
+                         xsd_facet_subject(schema, entry->node, subject, sizeof(subject)));
+            return -1;
+        }
+    }
     for (size_t index = 0; index < schema->facet_count; index++) {
         const xfacet_entry *entry = &schema->facet_entries[index];
         const unsigned stated = entry->own != NULL ? facet_stated(entry->own) : 0;
