@@ -653,6 +653,15 @@ static int is_base64_char(Py_UCS4 codepoint) {
     return codepoint == '+' || codepoint == '/';
 }
 
+/* The six bits a base64 character writes. */
+static unsigned b64_sextet(Py_UCS4 code) {
+    return code >= 'a'   ? code - 'a' + 26
+           : code >= 'A' ? code - 'A'
+           : code >= '0' ? code - '0' + 52
+           : code == '+' ? 62
+                         : 63;
+}
+
 static int lex_base64_binary(const Py_UCS4 *value, Py_ssize_t len) {
     Py_ssize_t count = 0, pad = 0;
     for (Py_ssize_t index = 0; index < len; index++) {
@@ -666,7 +675,19 @@ static int lex_base64_binary(const Py_UCS4 *value, Py_ssize_t len) {
         }
         count++;
     }
-    return count % 4 == 0 && pad <= 2;
+    if (count % 4 != 0 || pad > 2) {
+        return 0;
+    }
+    if (pad == 0) {
+        return 1;
+    }
+    /* the character before the padding writes no bits past the last octet: B16 before one '=', B04 before two
+       (Datatypes 3.2.16) */
+    Py_ssize_t last = len - 1;
+    while (value[last] == '=' || is_xml_space(value[last])) {
+        last--;
+    }
+    return (b64_sextet(value[last]) & ((1U << (2 * pad)) - 1)) == 0;
 }
 
 static int lex_gyear(const Py_UCS4 *value, Py_ssize_t len) {
@@ -1847,7 +1868,7 @@ static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssiz
         }
         return 0;
     } else if (id == DT_BASE64_BINARY) {
-        /* the octets: the lexical check leaves the bits that pad the last character free */
+        /* the octets, which the spaces between the characters do not change */
         at = dt_key_room(schema, 1 + len);
         if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;    /* GCOVR_EXCL_LINE */
@@ -1861,12 +1882,7 @@ static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssiz
             if (is_xml_space(code) || code == '=') {
                 continue;
             }
-            const unsigned sextet = code >= 'a'   ? code - 'a' + 26
-                                    : code >= 'A' ? code - 'A'
-                                    : code >= '0' ? code - '0' + 52
-                                    : code == '+' ? 62
-                                                  : 63;
-            bits = (bits << 6 | sextet) & 0xfff;
+            bits = (bits << 6 | b64_sextet(code)) & 0xfff;
             held += 6;
             if (held >= 8) {
                 held -= 8;
