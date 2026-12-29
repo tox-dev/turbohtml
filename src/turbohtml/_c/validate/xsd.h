@@ -1482,6 +1482,7 @@ static int xsd_gather_facets(th_schema *schema, xfacet_entry *entry, int content
 
 static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, int kind);
 static int xsd_require_one_base(th_schema *schema, th_node *node);
+static int xsd_require_bare_extension(th_schema *schema, th_node *node, const qname *name, int kind);
 static int xsd_check_all_slot(th_schema *schema, th_node *node);
 static int xsd_record_facets(th_schema *schema, th_node *node, int content);
 static int xsd_child_kind(const qname *name);
@@ -1648,7 +1649,9 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
     }
     if (xsd) {
         if (xsd_check_names(schema, node, name, kind) < 0 ||
-            (kind == XSD_SIMPLE_TYPE && parent->kind == XSD_RESTRICTION && xsd_require_one_base(schema, node) < 0)) {
+            (kind == XSD_SIMPLE_TYPE && parent->kind == XSD_RESTRICTION && xsd_require_one_base(schema, node) < 0) ||
+            ((kind == XSD_SIMPLE_TYPE || kind == XSD_CHILD_KINDS) && parent != NULL && parent->kind == XSD_EXTENSION &&
+             xsd_require_bare_extension(schema, node, name, kind) < 0)) {
             return NULL;
         }
         if (kind == XSD_SIMPLE_CONTENT || kind == XSD_SIMPLE_TYPE) {
@@ -2108,31 +2111,20 @@ static TH_NOINLINE int xsd_is_builtin_type(const Py_UCS4 *local, Py_ssize_t loca
 }
 
 /* The schema for schemas gives a simpleContent extension the content (annotation?, ((attribute | attributeGroup)*,
-   anyAttribute?)) (Structures 3.4.2): its content type is its base's, so it states no facet and no inline type. */
-static int xsd_require_bare_extension(th_schema *schema, th_node *node) {
-    for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
-        if (child->type != TH_NODE_ELEMENT) {
-            continue;
-        }
-        const qname *name = schema_node_qname(schema, child);
-        if (!is_xsd_uri(name->uri, name->uri_len)) {
-            continue;
-        }
-        if (facet_fix_bit(name->local, name->local_len) == 0 && !u_eq_ascii(name->local, name->local_len, "pattern") &&
-            !u_eq_ascii(name->local, name->local_len, "enumeration") &&
-            !u_eq_ascii(name->local, name->local_len, "simpleType")) {
-            continue;
-        }
-        if (xsd_in_annotation(schema, node)) {
-            return 0;
-        }
-        char buffer[32];
-        PyErr_Format(PyExc_ValueError,
-                     "an xs:extension of simple content cannot hold xs:%s; narrow the content in an xs:restriction",
-                     name_utf8(name->local, name->local_len, buffer, sizeof(buffer)));
-        return -1;
+   anyAttribute?)) (Structures 3.4.2): its content type is its base's, so it states no facet and no inline type. Read at
+   an XSD child of an extension, whose walk already knows its parent's kind. */
+static int xsd_require_bare_extension(th_schema *schema, th_node *node, const qname *name, int kind) {
+    if ((kind != XSD_SIMPLE_TYPE && facet_fix_bit(name->local, name->local_len) == 0 &&
+         !u_eq_ascii(name->local, name->local_len, "pattern") &&
+         !u_eq_ascii(name->local, name->local_len, "enumeration")) ||
+        !is_schema_el(schema, node->parent->parent, XSD_NS, "simpleContent") || xsd_in_annotation(schema, node)) {
+        return 0;
     }
-    return 0;
+    char buffer[32];
+    PyErr_Format(PyExc_ValueError,
+                 "an xs:extension of simple content cannot hold xs:%s; narrow the content in an xs:restriction",
+                 name_utf8(name->local, name->local_len, buffer, sizeof(buffer)));
+    return -1;
 }
 
 /* A restriction without a base attribute restricts nothing, unless it is a simple type's with an inline simpleType:
@@ -2166,10 +2158,6 @@ static int xsd_require_one_base(th_schema *schema, th_node *node) {
 }
 
 static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
-    if (kind == XSD_EXTENSION && is_schema_el(schema, node->parent, XSD_NS, "simpleContent") &&
-        xsd_require_bare_extension(schema, node) < 0) {
-        return -1;
-    }
     xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
     own->reference = NULL;
     th_tree *tree = schema->tree;
