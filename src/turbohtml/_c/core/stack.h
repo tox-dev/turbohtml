@@ -35,9 +35,14 @@
 #define TH_FRAME_ADDRESS() ((uintptr_t)__builtin_frame_address(0))
 #endif
 
-#if (defined(__linux__) || defined(__APPLE__) || defined(_WIN32) || defined(__sun)) && !defined(TH_NO_STACK_BOUNDS)
+#if defined(__FreeBSD__) || defined(__DragonFly__) || defined(__NetBSD__) || defined(__OpenBSD__)
+#define TH_STACK_BSD 1
+#endif
+
+#if (defined(__linux__) || defined(__APPLE__) || defined(_WIN32) || defined(__sun) || defined(TH_STACK_BSD)) &&        \
+    !defined(TH_NO_STACK_BOUNDS)
 /* The platforms whose threads report their stack bounds; elsewhere callers fall back to a level count.
-   TH_NO_STACK_BOUNDS builds that fallback on a platform that has bounds, so CI compiles what the BSDs do. */
+   TH_NO_STACK_BOUNDS builds that fallback on a platform that has bounds, so CI compiles it. */
 #define TH_STACK_FLOOR 1
 
 #if defined(_WIN32)
@@ -58,7 +63,14 @@ __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(th_ulong_ptr *l
 #include <signal.h>
 #include <thread.h>
 #endif
+#if defined(__FreeBSD__) || defined(__DragonFly__) || defined(__OpenBSD__)
+#include <pthread_np.h>
+#endif
+#if defined(__OpenBSD__)
+#include <signal.h>
+#endif
 #if defined(__linux__) && !defined(__GLIBC__) && !defined(__ANDROID__)
+#define TH_STACK_MUSL 1
 #include <string.h>
 #include <sys/auxv.h>
 #include <sys/resource.h>
@@ -88,28 +100,44 @@ static TH_NOINLINE TH_STACK_UNUSED uintptr_t th_stack_floor(void) {
     pthread_t self = pthread_self();
     size_t size = pthread_get_stacksize_np(self);
     uintptr_t lowest = (uintptr_t)pthread_get_stackaddr_np(self) - size; /* the address is the stack's high end */
-#elif defined(__sun)
+#elif defined(__sun) || defined(__OpenBSD__)
     stack_t segment;
-    if (thr_stksegment(&segment) != 0 || segment.ss_size >= (uintptr_t)segment.ss_sp) {
+#if defined(__sun)
+    int failed = thr_stksegment(&segment);
+#else
+    int failed = pthread_stackseg_np(pthread_self(), &segment);
+#endif
+    if (failed != 0 || segment.ss_size >= (uintptr_t)segment.ss_sp) {
         return known = 1; /* no bounds, or a first thread whose stack has no limit: no frame lies below 1 */
     }
     size_t size = segment.ss_size;
-    uintptr_t lowest = (uintptr_t)segment.ss_sp - size; /* illumos reports the stack's high end */
+    uintptr_t lowest = (uintptr_t)segment.ss_sp - size; /* illumos and OpenBSD report the stack's high end */
 #else
     pthread_attr_t attr;
+#if defined(__FreeBSD__) || defined(__DragonFly__)
+    /* these two fill an attribute object the caller made */
+    if (pthread_attr_init(&attr) != 0) {
+        return known = 1;
+    }
+    if (pthread_attr_get_np(pthread_self(), &attr) != 0) {
+        pthread_attr_destroy(&attr);
+        return known = 1;
+    }
+#else
     if (pthread_getattr_np(pthread_self(), &attr) != 0) { /* GCOVR_EXCL_BR_LINE: fails only without /proc or memory */
         return known = 1;                                 /* GCOVR_EXCL_LINE: no frame lies below 1, so no trip */
     }
+#endif
     void *bottom = NULL;
     size_t size = 0;
     pthread_attr_getstack(&attr, &bottom, &size);
     uintptr_t lowest = (uintptr_t)bottom;
-#if !defined(__GLIBC__) && !defined(__ANDROID__)
+#if defined(TH_STACK_MUSL)
     size_t guard = 0;
     pthread_attr_getguardsize(&attr, &guard);
 #endif
     pthread_attr_destroy(&attr);
-#if !defined(__GLIBC__) && !defined(__ANDROID__)
+#if defined(TH_STACK_MUSL)
     /* musl keeps no bounds for the process's first thread and reports only the part of its stack mapped so far, which
        the kernel grows on demand until the mapping spans RLIMIT_STACK. That thread is the one with no guard page: a
        thread forked into a child keeps its guard, and the thread id rules out one started on a stack its creator
