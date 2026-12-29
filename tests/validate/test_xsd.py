@@ -7494,11 +7494,25 @@ def test_restriction_without_base_is_refused(declaration: str, message: str) -> 
         XMLSchema(f'<xs:schema {_XS}><xs:element name="v">{declaration}</xs:element></xs:schema>')
 
 
-def test_restriction_without_base_in_annotation_content_is_not_checked() -> None:
-    restriction = '<xs:simpleType><xs:restriction><xs:minLength value="2"/></xs:restriction></xs:simpleType>'
+def test_simple_type_restriction_with_base_and_inline_type_is_refused() -> None:
+    # Structures 3.14.6 src-simple-type.2: a base [attribute] or a <simpleType> among its [children], "but not both"
+    simple_type = f'<xs:simpleType><xs:restriction base="xs:int">{_INLINE_STRING}</xs:restriction></xs:simpleType>'
+    message = r"^an xs:restriction of a simple type takes a base attribute or an inline xs:simpleType, not both$"
+    with pytest.raises(ValueError, match=message):
+        XMLSchema(f'<xs:schema {_XS}><xs:element name="v">{simple_type}</xs:element></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    "restriction",
+    [
+        pytest.param('<xs:restriction><xs:minLength value="2"/></xs:restriction>', id="without-base"),
+        pytest.param(f'<xs:restriction base="xs:int">{_INLINE_STRING}</xs:restriction>', id="base-and-inline-type"),
+    ],
+)
+def test_restriction_base_in_annotation_content_is_not_checked(restriction: str) -> None:
     schema = (
-        f"<xs:schema {_XS}><xs:annotation><xs:appinfo>{restriction}</xs:appinfo></xs:annotation>"
-        '<xs:element name="v" type="xs:string"/></xs:schema>'
+        f"<xs:schema {_XS}><xs:annotation><xs:appinfo><xs:simpleType>{restriction}</xs:simpleType></xs:appinfo>"
+        '</xs:annotation><xs:element name="v" type="xs:string"/></xs:schema>'
     )
     assert xsd_ok(schema, "<v>a</v>")
 

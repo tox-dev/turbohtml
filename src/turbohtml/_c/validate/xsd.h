@@ -2162,10 +2162,18 @@ static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
     if (base == NULL) {
         return kind == XSD_RESTRICTION ? xsd_require_restricted(schema, node) : 0;
     }
+    th_node *parent = node->parent;
+    /* src-simple-type.2 again: a base attribute or an inline simpleType, "but not both" */
+    if (kind == XSD_RESTRICTION && is_schema_el(schema, parent, XSD_NS, "simpleType") &&
+        first_schema_child(schema, node, XSD_NS, "simpleType") != NULL && !xsd_in_annotation(schema, node)) {
+        PyErr_SetString(
+            PyExc_ValueError,
+            "an xs:restriction of a simple type takes a base attribute or an inline xs:simpleType, not both");
+        return -1;
+    }
     const qname written = schema_node_entry(schema, node)->base;
     const Py_UCS4 *local = written.local;
     Py_ssize_t local_len = written.local_len;
-    th_node *parent = node->parent;
     int found;
     if (xsd_names_builtin(schema, &written)) {
         found = xsd_is_builtin_type(local, local_len);
