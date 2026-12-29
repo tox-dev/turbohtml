@@ -2970,6 +2970,45 @@ static int xsd_check_union(valctx *ctx, th_node *node, const xfacet_entry *choic
     return passed ? ws : -1;
 }
 
+/* Characters past the last code point, so no text holds them: one parts a QName key's namespace from its local name,
+   the other opens the key of a QName whose prefix is bound nowhere. */
+enum { XSD_QNAME_APART = 0x110000, XSD_QNAME_UNBOUND = 0x110001 };
+
+/* Adds to the key buffer the key of a QName or NOTATION value: its expanded name (Datatypes 3.2.18 and 3.2.19), so
+   q:a and p:a key alike when both prefixes name one namespace. The prefix resolves on the schema element
+   ctx->qname_scope, else in the instance's scope. A value whose prefix is bound nowhere keys as written, behind
+   XSD_QNAME_UNBOUND, and equals no resolved name. Returns -1 when memory runs out. */
+static int xsd_qname_key(valctx *ctx, int primitive, const Py_UCS4 *value, Py_ssize_t len) {
+    th_schema *schema = ctx->schema;
+    const qname name = ctx->qname_scope != NULL ? node_qname(schema->tree_ns, ctx->qname_scope, value, len)
+                                                : node_qname_scoped(schema, value, len, 0);
+    const int unbound = name.uri == NULL && name.local != value;
+    Py_UCS4 *at = dt_key_room(schema, 2 + (unbound ? len : name.uri_len + name.local_len));
+    if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;    /* GCOVR_EXCL_LINE */
+    }
+    *at++ = primitive == DT_QNAME ? 'Q' : 'N';
+    if (unbound) {
+        *at++ = XSD_QNAME_UNBOUND;
+        dt_key_digits(at, value, len);
+        return 0;
+    }
+    at = dt_key_digits(at, name.uri, name.uri_len);
+    *at++ = XSD_QNAME_APART;
+    dt_key_digits(at, name.local, name.local_len);
+    return 0;
+}
+
+/* Whether a key holds an expanded name, whose text does not tell it apart from another. */
+static int xsd_key_expanded(const strspan *key) {
+    for (Py_ssize_t index = 0; index < key->len; index++) {
+        if (key->ptr[index] >= XSD_QNAME_APART) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Check a value against a simple type (built-in id, or a named/inline simpleType node, or the simpleContent node of a
    complexType), reporting on `node`. `item` says the value is one item of a list, which holds no whitespace to
    normalize. Returns the whitespace rule the value was normalized with, or -1 when it is not valid. */
@@ -3006,16 +3045,20 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
     const Py_ssize_t units = dt_is_list(facets->base_id) ? dt_list_count(norm, norm_len) : norm_len;
     int passed;
     if (ctx->want_key || levels->enum_count > 0) {
-        /* the key is made only when asked for, or when an enumeration does not list the value as written */
+        /* the key is made only when asked for, or when an enumeration does not list the value as written; the text of
+           a QName or NOTATION does not tell its expanded name, so an enumeration always compares its key */
+        const int expanded = facets->base_id == DT_QNAME || facets->base_id == DT_NOTATION;
         const Py_ssize_t key_start = schema->key_len;
         strspan key = {NULL, 0, NULL};
-        if (ctx->want_key) {
-            if (dt_value_key(schema, facets->base_id, norm, norm_len) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
-                return -1;                                                   /* GCOVR_EXCL_LINE */
+        if (ctx->want_key || expanded) {
+            const int made = expanded ? xsd_qname_key(ctx, facets->base_id, norm, norm_len)
+                                      : dt_value_key(schema, facets->base_id, norm, norm_len);
+            if (made < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM */
+                return -1;  /* GCOVR_EXCL_LINE */
             }
             key = (strspan){schema->key_buffer + key_start, schema->key_len - key_start, NULL};
         }
-        passed = facet_check(ctx, node, facets, levels, norm, norm_len, units, &key, 1);
+        passed = facet_check(ctx, node, facets, levels, norm, norm_len, units, &key, !expanded);
         if (!ctx->want_key) {
             schema->key_len = key_start;
         }
@@ -3031,11 +3074,22 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
     return facets->ws;
 }
 
-static int xsd_matches_fixed(th_schema *schema, int builtin, th_node *simple, int ws, const Py_UCS4 *value,
-                             Py_ssize_t len, const Py_UCS4 *fixed, Py_ssize_t fixed_len) {
+/* Whether a value equals the fixed value the schema element `decl` states. A QName or NOTATION compares its expanded
+   name, the instance's prefix resolved in the instance's scope and the fixed value's on `decl`. */
+static int xsd_matches_fixed(th_schema *schema, th_node *decl, int builtin, th_node *simple, int ws,
+                             const Py_UCS4 *value, Py_ssize_t len, const Py_UCS4 *fixed, Py_ssize_t fixed_len) {
+    if (value == fixed) {
+        return 1;
+    }
     value = dt_normalize_ws_arena(&schema->mem, ws, value, len, &len);
     fixed = dt_normalize_ws(schema, ws, fixed, fixed_len, &fixed_len);
     const int type = simple == NULL ? builtin : xsd_facet_entry(schema, simple)->facets.base_id;
+    if (type == DT_QNAME || type == DT_NOTATION) {
+        const qname got = node_qname_scoped(schema, value, len, 0);
+        const qname want = node_qname(schema->tree_ns, decl, fixed, fixed_len);
+        return (got.uri != NULL || got.local == value) && u_eq_u(got.uri, got.uri_len, want.uri, want.uri_len) &&
+               u_eq_u(got.local, got.local_len, want.local, want.local_len);
+    }
     if (dt_is_decimal_family(type)) {
         const dt_decimal number = dt_decimal_of(value, len);
         dt_decimal expected;
@@ -3208,7 +3262,7 @@ static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *eff
     Py_ssize_t fixed_len = 0;
     const Py_UCS4 *fixed = xsd_attr(tree, effective, "fixed", &fixed_len);
     if (fixed != NULL && ws >= 0 &&
-        !xsd_matches_fixed(schema, base_id, named, ws, value, value_len, fixed, fixed_len)) {
+        !xsd_matches_fixed(schema, effective, base_id, named, ws, value, value_len, fixed, fixed_len)) {
         report(ctx, instance, "structure", "attribute '%s' must equal its fixed value", name_bytes);
     }
 }
@@ -4661,17 +4715,21 @@ static void xsd_element_value(valctx *ctx, th_node *instance, th_node *decl, int
     if (len == 0 && fixed != NULL) {
         value = fixed;
         len = fixed_len;
+        ctx->qname_scope = decl;
     } else if (len == 0) {
         Py_ssize_t default_len = 0;
         const Py_UCS4 *preset = xsd_attr(ctx->schema->tree, decl, "default", &default_len);
         if (preset != NULL) {
             value = preset;
             len = default_len;
+            ctx->qname_scope = decl;
         }
     }
+    /* a value the declaration gives is a QName of the schema, whose prefixes resolve where it is written */
     const int ws = xsd_check_simple(ctx, instance, builtin, simple, value, len, 0);
+    ctx->qname_scope = NULL;
     if (fixed != NULL && ws >= 0 &&
-        !xsd_matches_fixed(ctx->schema, builtin, simple, ws, value, len, fixed, fixed_len)) {
+        !xsd_matches_fixed(ctx->schema, decl, builtin, simple, ws, value, len, fixed, fixed_len)) {
         report(ctx, instance, "structure", "element must equal its fixed value");
     }
 }
@@ -8469,7 +8527,7 @@ static int xsd_value_primitive(const th_schema *schema, int builtin, th_node *si
 static th_schema *xsd_value_session(xsd_value_check *check, th_schema *schema) {
     if (!check->open) {
         schema_session(&check->session, schema);
-        check->ctx = (valctx){NULL, schema->tree, &check->session, {NULL, 0, 0}, 0, 0, 0, 0, NULL, NULL};
+        check->ctx = (valctx){NULL, schema->tree, &check->session, {NULL, 0, 0}, 0, 0, 0, 0, NULL, NULL, NULL};
         check->open = 1;
     }
     return &check->session;
@@ -8490,6 +8548,7 @@ static int xsd_value_valid(xsd_value_check *check, th_schema *schema, th_node *a
     check->ctx.want_key = key != NULL;
     check->ctx.passed_enums = passed != NULL ? passed->enums : NULL;
     check->ctx.passed_patterns = passed != NULL ? passed->patterns : NULL;
+    check->ctx.qname_scope = at;
     session->key_len = 0;
     xsd_check_simple(&check->ctx, at, builtin, simple, value, len, 0);
     if (key != NULL) {
@@ -8602,8 +8661,10 @@ static th_node *xsd_stray_enumeration(xsd_value_check *check, th_schema *schema,
             return NULL;    /* GCOVR_EXCL_LINE */
         }
         memcpy(copy, key.ptr, (size_t)key.len * sizeof(Py_UCS4));
-        texts[keyed] = text;
-        keys[keyed++] = (strspan){copy, key.len, NULL};
+        keys[keyed] = (strspan){copy, key.len, NULL};
+        /* a QName written alike may name another namespace, so its text is its key, which no written value matches */
+        texts[keyed] = xsd_key_expanded(&keys[keyed]) ? keys[keyed] : text;
+        keyed++;
     }
     if (keyed == entry->own->enum_count) {
         /* sorted, the texts and keys answer a value, or each value of a restriction that restates them, in log steps */

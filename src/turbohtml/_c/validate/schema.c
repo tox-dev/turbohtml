@@ -691,6 +691,8 @@ typedef struct {
     int want_key; /* the XSD simple-type check under way leaves its value's key in the key buffer */
     /* the tails of the enumeration and pattern levels the value under check is known to pass, or NULL */
     const struct facet_level *passed_enums, *passed_patterns;
+    /* the schema element a QName value under check is written on, which resolves its prefix; NULL for the instance */
+    th_node *qname_scope;
 } valctx;
 
 static void report(valctx *ctx, th_node *node, const char *type, const char *fmt, ...) {
@@ -1901,7 +1903,7 @@ static TH_NOINLINE PyObject *schema_validate(PyObject *module, PyObject *args, P
         }
         memcpy(local.defines.items, schema->defines.items, bytes);
     }
-    valctx ctx = {errors, tree, &local, {NULL, 0, 0}, 0, collect_errors, 0, 0, NULL, NULL};
+    valctx ctx = {errors, tree, &local, {NULL, 0, 0}, 0, collect_errors, 0, 0, NULL, NULL, NULL};
     th_node *root = node->type == TH_NODE_DOCUMENT ? document_root(tree) : node;
     local.instance_root = root;
     Py_BEGIN_CRITICAL_SECTION(turbohtml_node_handle(node_obj));

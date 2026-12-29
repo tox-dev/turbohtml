@@ -62,11 +62,13 @@ bound must be a value of the built-in type the restriction derives from, so ``ma
 the base's own facets do not limit it, as a restriction may restate the base's ``maxExclusive``. An ``enumeration``
 value must be a value of the base, its facets included, so a value outside the base's own ``enumeration`` fails. Values
 match an ``enumeration`` by value, not as written: ``01`` and ``+1`` equal ``1`` for ``xs:int``, ``1.0`` equals ``1``
-for ``xs:decimal``, ``2000-01-01+00:00`` equals ``2000-01-01Z``, and ``PT24H`` equals ``P1D``. A string, ``xs:anyURI``,
-``xs:QName`` or ``xs:NOTATION`` value matches as written after its whitespace rule: a QName's prefix is not resolved, so
-``q:a`` does not match ``p:a`` even when both prefixes name one namespace. A date or time whose year lies beyond about
-285 million either way, and a duration of more than 2^53 seconds or months, also match only as written. A bound the
-base's order cannot place against the base's bound, such as ``NaN``, is not compared.
+for ``xs:decimal``, ``2000-01-01+00:00`` equals ``2000-01-01Z``, and ``PT24H`` equals ``P1D``. A string or ``xs:anyURI``
+value matches as written after its whitespace rule. An ``xs:QName`` or ``xs:NOTATION`` value matches by its expanded
+name, its prefix resolved where it is written, in the schema or in the instance, so ``q:a`` matches ``p:a`` when both
+prefixes name one namespace; a ``fixed`` value compares the same way, and an instance prefix bound nowhere matches
+nothing. A date or time whose year lies beyond about 285 million either way, and a duration of more than 2^53 seconds or
+months, also match only as written. A bound the base's order cannot place against the base's bound, such as ``NaN``, is
+not compared.
 
 An ``xs:any`` particle matches one child element for each occurrence its ``minOccurs`` and ``maxOccurs`` allow, when the
 ``namespace`` attribute admits the element's namespace. ``processContents="strict"``, the default, requires a global

@@ -13121,6 +13121,133 @@ def test_enumeration_matches_in_the_value_space(base: str, enumeration: str, val
     assert check(schema, f"<r>{value}</r>").valid is valid
 
 
+@pytest.mark.parametrize(
+    ("base", "enumeration", "document", "valid"),
+    [
+        pytest.param("xs:QName", 'value="p:a"', '<r xmlns:q="urn:x">q:a</r>', True, id="other-prefix-one-namespace"),
+        pytest.param("xs:QName", 'value="p:a"', '<r xmlns:p="urn:y">p:a</r>', False, id="one-prefix-other-namespace"),
+        pytest.param("xs:QName", 'value="p:a"', "<r>p:a</r>", False, id="prefix-bound-nowhere"),
+        pytest.param("xs:QName", 'xmlns="urn:x" value="a"', "<r>a</r>", False, id="default-namespace-of-the-schema"),
+        pytest.param("xs:QName", 'value="a"', "<r>a</r>", True, id="no-namespace"),
+        pytest.param("names", 'value="p:a p:b"', '<r xmlns:q="urn:x">q:a q:b</r>', True, id="list-other-prefix"),
+        pytest.param("names", 'value="p:a p:b"', '<r xmlns:p="urn:y">p:a p:b</r>', False, id="list-other-namespace"),
+        pytest.param("name-or-int", 'value="p:a"', '<r xmlns:q="urn:x">q:a</r>', True, id="union-other-prefix"),
+        pytest.param("name-or-int", 'value="p:a"', '<r xmlns:p="urn:y">p:a</r>', False, id="union-other-namespace"),
+    ],
+)
+def test_qname_enumeration_matches_by_expanded_name(base: str, enumeration: str, document: str, *, valid: bool) -> None:
+    # Datatypes 3.2.18: the value space of QName is the set of tuples {namespace name, local part}, so the prefix a
+    # value is written with only names its namespace, in the schema and in the instance alike
+    types = (
+        '<xs:simpleType name="names"><xs:list itemType="xs:QName"/></xs:simpleType>'
+        '<xs:simpleType name="name-or-int"><xs:union memberTypes="xs:QName xs:int"/></xs:simpleType>'
+        f"{_restricts('e', base, f'<xs:enumeration {enumeration}/>')}"
+    )
+    schema = f'<xs:schema {_XS} xmlns:p="urn:x">{types}<xs:element name="r" type="e"/></xs:schema>'
+    assert check(schema, document).valid is valid
+
+
+@pytest.mark.parametrize(
+    ("document", "valid"),
+    [
+        pytest.param('<q:r xmlns:q="urn:x">q:n</q:r>', True, id="other-prefix-one-namespace"),
+        pytest.param('<q:r xmlns:q="urn:x" xmlns:p="urn:y">p:n</q:r>', False, id="one-prefix-other-namespace"),
+    ],
+)
+def test_notation_enumeration_matches_by_expanded_name(document: str, *, valid: bool) -> None:
+    # Datatypes 3.2.19: NOTATION's value space is the QNames of the notations declared in the schema
+    notations = _restricts("e", "xs:NOTATION", '<xs:enumeration value="p:n"/>')
+    schema = (
+        f'<xs:schema {_XS} targetNamespace="urn:x" xmlns:p="urn:x"><xs:notation name="n" public="n"/>{notations}'
+        '<xs:element name="r" type="p:e"/></xs:schema>'
+    )
+    assert check(schema, document).valid is valid
+
+
+_QNAME_LISTED: Final[str] = _restricts("e", "xs:QName", '<xs:enumeration value="p:a"/>')
+
+
+@pytest.mark.parametrize(
+    ("declaration", "document", "valid"),
+    [
+        pytest.param(
+            '<xs:element name="r" type="xs:QName" fixed="p:a"/>', '<r xmlns:q="urn:x">q:a</r>', True, id="element"
+        ),
+        pytest.param(
+            '<xs:element name="r" type="xs:QName" fixed="p:a"/>',
+            '<r xmlns:p="urn:y">p:a</r>',
+            False,
+            id="element-other-namespace",
+        ),
+        pytest.param(
+            '<xs:element name="r" type="xs:QName" fixed="p:a"/>', "<r>p:a</r>", False, id="element-prefix-bound-nowhere"
+        ),
+        pytest.param('<xs:element name="r" type="xs:QName" fixed="p:a"/>', "<r/>", True, id="element-takes-it"),
+        pytest.param(
+            '<xs:element name="r"><xs:complexType><xs:attribute name="a" type="xs:QName" fixed="p:a"/>'
+            "</xs:complexType></xs:element>",
+            '<r xmlns:q="urn:x" a="q:a"/>',
+            True,
+            id="attribute",
+        ),
+        pytest.param(
+            '<xs:element name="r"><xs:complexType><xs:attribute name="a" type="xs:QName" fixed="p:a"/>'
+            "</xs:complexType></xs:element>",
+            '<r xmlns:p="urn:y" a="p:a"/>',
+            False,
+            id="attribute-other-namespace",
+        ),
+        # the value the declaration gives resolves where the schema writes it, whatever the instance binds p to
+        pytest.param(
+            f'{_QNAME_LISTED}<xs:element name="r" type="e" default="p:a"/>',
+            '<r xmlns:p="urn:y"/>',
+            True,
+            id="default-against-an-enumeration",
+        ),
+        pytest.param(
+            f'{_QNAME_LISTED}<xs:element name="r" type="e" fixed="p:a"/>',
+            '<r xmlns:p="urn:y"/>',
+            True,
+            id="fixed-against-an-enumeration",
+        ),
+    ],
+)
+def test_qname_fixed_value_matches_by_expanded_name(declaration: str, document: str, *, valid: bool) -> None:
+    # Structures 3.3.4 clause 5.2.2.2.2 and 3.2.4 au-props-correct: a fixed value is matched in the value space
+    assert check(f'<xs:schema {_XS} xmlns:p="urn:x">{declaration}</xs:schema>', document).valid is valid
+
+
+def test_qname_enumeration_restated_under_another_prefix_compiles() -> None:
+    # Datatypes 4.3.5.4: a restriction's enumeration values are values of its base, compared in the value space
+    assert check(_restated_qname('xmlns:q="urn:x" value="q:a"'), '<r xmlns:q="urn:x">q:a</r>').valid
+
+
+def _restated_qname(restated: str) -> str:
+    types = f"{_QNAME_LISTED}{_restricts('d', 'e', f'<xs:enumeration {restated}/>')}"
+    return f'<xs:schema {_XS} xmlns:p="urn:x">{types}<xs:element name="r" type="d"/></xs:schema>'
+
+
+def test_qname_enumeration_restated_in_another_namespace_is_refused() -> None:
+    with pytest.raises(ValueError, match=r"^simple type 'd' gives enumeration the value 'p:a'"):
+        XMLSchema(_restated_qname('xmlns:p="urn:y" value="p:a"'))
+
+
+def test_attribute_use_fixing_a_qname_under_another_prefix_compiles() -> None:
+    assert XMLSchema(_fixed_qname_ref('xmlns:q="urn:x" fixed="q:a"'))
+
+
+def _fixed_qname_ref(use: str) -> str:
+    return (
+        f'<xs:schema {_XS} xmlns:p="urn:x"><xs:attribute name="a" type="xs:QName" fixed="p:a"/><xs:element name="r">'
+        f'<xs:complexType><xs:attribute ref="a" {use}/></xs:complexType></xs:element></xs:schema>'
+    )
+
+
+def test_attribute_use_fixing_a_qname_in_another_namespace_is_refused() -> None:
+    with pytest.raises(ValueError, match=r"^attribute 'a' has a fixed value, but its declaration fixes another"):
+        XMLSchema(_fixed_qname_ref('xmlns:p="urn:y" fixed="p:a"'))
+
+
 _ItemValue: TypeAlias = bytes | int | str | tuple[str, int | bytes]
 _INTEGER: Final[re.Pattern[str]] = re.compile(r"[+-]?[0-9]+")
 _ITEM_TYPES: Final[str] = (
