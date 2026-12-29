@@ -464,7 +464,9 @@ static int days_in_month(int month, const Py_UCS4 *year, Py_ssize_t year_len) {
     return month == 2 && year_is_leap(year, year_len) ? 29 : DAYS[month - 1];
 }
 
-static int lex_date_body(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
+/* An optional minus and at least four digits, of which a year of more than four writes no leading zero (Datatypes
+   3.2.7.1); `end` is where the digits stop. */
+static int lex_year_end(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
     Py_ssize_t index = 0;
     if (index < len && value[index] == '-') { /* a negative (BCE) year is allowed */
         index++;
@@ -473,9 +475,19 @@ static int lex_date_body(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) 
     while (index < len && is_digit(value[index])) {
         index++;
     }
-    if (index - year_start < 4 || len - index < 6) {
+    if (index - year_start < 4 || (index - year_start > 4 && value[year_start] == '0')) {
         return 0;
     }
+    *end = index;
+    return 1;
+}
+
+static int lex_date_body(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
+    Py_ssize_t index = 0;
+    if (!lex_year_end(value, len, &index) || len - index < 6) {
+        return 0;
+    }
+    const Py_ssize_t year_start = value[0] == '-';
     if (value[index] != '-' || value[index + 3] != '-') {
         return 0;
     }
@@ -655,23 +667,6 @@ static int lex_base64_binary(const Py_UCS4 *value, Py_ssize_t len) {
         count++;
     }
     return count % 4 == 0 && pad <= 2;
-}
-
-/* An optional minus and at least four digits; `end` is where the digits stop. */
-static int lex_year_end(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
-    Py_ssize_t index = 0;
-    if (index < len && value[index] == '-') {
-        index++;
-    }
-    Py_ssize_t year_start = index;
-    while (index < len && is_digit(value[index])) {
-        index++;
-    }
-    if (index - year_start < 4) {
-        return 0;
-    }
-    *end = index;
-    return 1;
 }
 
 static int lex_gyear(const Py_UCS4 *value, Py_ssize_t len) {
@@ -1024,8 +1019,8 @@ static int dt_decimal_compare(const dt_decimal *a, const dt_decimal *b) {
 }
 
 /* The number the run of digits at `*at` writes, leaving `*at` on the character that ends the run or on `len`. A year
-   and a duration's counts have no length limit and may open with any number of zeros, so the run is read whole. A gYear
-   with no timezone is only its digits, so its run ends at `len` and must not read past it. */
+   and a duration's counts have no length limit, and the counts may open with any number of zeros, so the run is read
+   whole. A gYear with no timezone is only its digits, so its run ends at `len` and must not read past it. */
 static double dt_digit_run(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *at) {
     double number = 0;
     while (*at < len && is_digit(value[*at])) {
