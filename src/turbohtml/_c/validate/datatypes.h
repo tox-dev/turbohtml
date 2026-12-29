@@ -1671,22 +1671,6 @@ static int facet_bound_ok(int id, const facetset *facets, int slot, const Py_UCS
     return order == side || (inclusive && order == 0);
 }
 
-static void count_digits(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *total, Py_ssize_t *fraction) {
-    *total = 0;
-    *fraction = 0;
-    int after_point = 0;
-    for (Py_ssize_t index = 0; index < len; index++) {
-        if (value[index] == '.') {
-            after_point = 1;
-        } else if (is_digit(value[index])) {
-            (*total)++;
-            if (after_point) {
-                (*fraction)++;
-            }
-        }
-    }
-}
-
 /* What the length facets of `facets` count in a value that passed dt_check_lexical (Datatypes 4.3.1.3): the octets of
    a hexBinary or base64Binary, the items of a list, the characters of anything else. Base64 writes three octets in
    four characters, a padding '=' standing in for the characters of the octets it lacks. Without a length facet nothing
@@ -1711,16 +1695,10 @@ enum { FACET_LENGTH = 1, FACET_TOTAL = 2, FACET_FRACTION = 4 };
 static int facet_size_errors(const facetset *facets, const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units) {
     int errors = facets->has_length && units != facets->limits->length ? FACET_LENGTH : 0;
     if (facets->has_total_digits || facets->has_fraction_digits) {
-        Py_ssize_t total, fraction;
-        /* A decimal counts the digits of its value. Other types take the digit facets only because the schema does not
-           check where they apply, and keep counting the digits they spell. */
-        if (dt_is_decimal_family(facets->base_id)) {
-            const dt_decimal number = dt_decimal_of(value, len);
-            total = Py_MAX(1, number.whole_len + number.fraction_len);
-            fraction = number.fraction_len;
-        } else {
-            count_digits(value, len, &total, &fraction);
-        }
+        /* both schema languages refuse the digit facets at compile on a type that is no decimal */
+        const dt_decimal number = dt_decimal_of(value, len);
+        const Py_ssize_t total = Py_MAX(1, number.whole_len + number.fraction_len);
+        const Py_ssize_t fraction = number.fraction_len;
         if (facets->has_total_digits && total > facets->limits->total_digits) {
             errors |= FACET_TOTAL;
         }
