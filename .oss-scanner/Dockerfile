@@ -1,7 +1,7 @@
 # turbohtml built from source the way its tox environments build it (tox.toml), with the C extension compiled twice:
 # a production-equivalent debug build in /opt/venv and the ASan/UBSan fuzz build of `tox -e fuzz-smoke` in
 # /opt/venv-asan. The libFuzzer harnesses that .clusterfuzzlite/build.sh ships land in /opt/fuzzers.
-FROM python:3.15-trixie@sha256:ce323fb792e0c3c6de88daab1a714542c6be2d4b14177aae410d0294c50b3d90
+FROM python:3.15-trixie@sha256:75ff2c421ef26d5a83ea3bfa5296d8fb66942745325809744f930547dc74067d
 ENV DEBIAN_FRONTEND=noninteractive \
     CC=clang \
     CXX=clang++ \
