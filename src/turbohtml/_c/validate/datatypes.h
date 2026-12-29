@@ -393,7 +393,7 @@ static int fixed_digits(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t count, i
     return total >= lo && total <= hi ? total : -1;
 }
 
-/* An optional trailing timezone: "Z" or (+|-)hh:mm. */
+/* An optional trailing timezone: "Z" or (+|-)hh:mm, at most 14:00 either way (Datatypes 3.2.7.3). */
 static int lex_timezone(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t len) {
     if (at == len) {
         return 1;
@@ -410,10 +410,8 @@ static int lex_timezone(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t len) {
     if (value[at + 3] != ':') {
         return 0;
     }
-    if (fixed_digits(value, at + 1, 2, 0, 23) < 0) {
-        return 0;
-    }
-    return fixed_digits(value, at + 4, 2, 0, 59) >= 0;
+    const int hour = fixed_digits(value, at + 1, 2, 0, 14);
+    return hour >= 0 && fixed_digits(value, at + 4, 2, 0, hour == 14 ? 0 : 59) >= 0;
 }
 
 /* hh:mm:ss with an optional fraction. Hour 24 is the end of the day, allowed only as 24:00:00 with a zero fraction
