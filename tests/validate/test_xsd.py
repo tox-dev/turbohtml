@@ -239,6 +239,14 @@ def test_builtin_date_calendar_day(type_name: str, value: str, *, valid: bool) -
         pytest.param('<xs:length value="3"/>', "xs:string", "ab", False, id="length-bad"),
         pytest.param('<xs:minLength value="2"/>', "xs:string", "a", False, id="minLength-bad"),
         pytest.param('<xs:maxLength value="2"/>', "xs:string", "abc", False, id="maxLength-bad"),
+        pytest.param('<xs:length value="2"/>', "xs:hexBinary", "0A0b", True, id="length-hex-octets"),
+        pytest.param('<xs:length value="4"/>', "xs:hexBinary", "0A0b", False, id="length-hex-not-characters"),
+        pytest.param('<xs:maxLength value="1"/>', "xs:hexBinary", "0A", True, id="maxLength-hex-octets"),
+        pytest.param('<xs:minLength value="2"/>', "xs:hexBinary", "0A", False, id="minLength-hex-octets"),
+        pytest.param('<xs:length value="1"/>', "xs:base64Binary", "AQ==", True, id="length-base64-two-pads"),
+        pytest.param('<xs:length value="2"/>', "xs:base64Binary", "AQ E=", True, id="length-base64-space-one-pad"),
+        pytest.param('<xs:length value="3"/>', "xs:base64Binary", "AQID", True, id="length-base64-no-pad"),
+        pytest.param('<xs:maxLength value="2"/>', "xs:base64Binary", "AQID", False, id="maxLength-base64-octets"),
         pytest.param('<xs:minInclusive value="0"/>', "xs:int", "0", True, id="minInclusive-ok"),
         pytest.param('<xs:minInclusive value="1"/>', "xs:int", "0", False, id="minInclusive-bad"),
         pytest.param('<xs:maxInclusive value="10"/>', "xs:int", "11", False, id="maxInclusive-bad"),
@@ -12272,6 +12280,8 @@ _ENUM_BASES: Final[str] = (
     _restricts("letters", "xs:string", '<xs:enumeration value="a"/><xs:enumeration value="b"/>')
     + _restricts("short", "xs:string", '<xs:maxLength value="2"/><xs:pattern value="[a-c]+"/>')
     + _restricts("digits", "xs:decimal", '<xs:totalDigits value="2"/>')
+    + _restricts("hex-octet", "xs:hexBinary", '<xs:length value="1"/>')
+    + _restricts("base64-octet", "xs:base64Binary", '<xs:maxLength value="1"/>')
     + _LIST_OF_INT
     + _INT_OR_DATE
 )
@@ -12285,6 +12295,7 @@ _ENUM_BASES: Final[str] = (
         pytest.param("short", "abc", id="past-the-base-max-length"),
         pytest.param("short", "z", id="past-the-base-pattern"),
         pytest.param("digits", "123", id="past-the-base-total-digits"),
+        pytest.param("hex-octet", "0A0B", id="past-the-base-octet-length"),
         pytest.param("xs:QName", "q:a", id="unbound-prefix"),
         pytest.param("l", "1 x", id="list-item"),
         pytest.param("u", "x", id="no-union-member"),
@@ -12309,6 +12320,8 @@ def test_enumeration_value_outside_its_base_is_refused(base: str, value: str) ->
         pytest.param('base="l"><xs:enumeration value="1 2"/>', id="list"),
         pytest.param('base="u"><xs:enumeration value="2000-01-01"/>', id="union-member"),
         pytest.param('base="xs:token"><xs:enumeration value=" a  b "/>', id="token"),
+        pytest.param('base="hex-octet"><xs:enumeration value="0A"/>', id="hex-binary-octet-length"),
+        pytest.param('base="base64-octet"><xs:enumeration value="AQ=="/>', id="base64-binary-octet-length"),
     ],
 )
 def test_enumeration_value_of_its_base_compiles(enumeration: str) -> None:

@@ -1674,6 +1674,25 @@ static void count_digits(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *total
     }
 }
 
+/* What the length facets of `facets` count in a value that passed dt_check_lexical (Datatypes 4.3.1.3): the octets of
+   a hexBinary or base64Binary, the items of a list, the characters of anything else. Base64 writes three octets in
+   four characters, a padding '=' standing in for the characters of the octets it lacks. Without a length facet nothing
+   reads the count, so a base64Binary value is not scanned for it. */
+static Py_ssize_t dt_length_units(const facetset *facets, const Py_UCS4 *value, Py_ssize_t len) {
+    const int id = facets->base_id;
+    if (id == DT_HEX_BINARY) {
+        return len / 2;
+    }
+    if (id == DT_BASE64_BINARY && (facets->has_length || facets->has_min_length || facets->has_max_length)) {
+        Py_ssize_t characters = 0;
+        for (Py_ssize_t index = 0; index < len; index++) {
+            characters += !is_xml_space(value[index]) && value[index] != '=';
+        }
+        return characters * 3 / 4;
+    }
+    return dt_is_list(id) ? dt_list_count(value, len) : len;
+}
+
 enum { FACET_LENGTH = 1, FACET_TOTAL = 2, FACET_FRACTION = 4 };
 
 static int facet_size_errors(const facetset *facets, const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units) {
