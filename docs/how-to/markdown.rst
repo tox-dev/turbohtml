@@ -339,11 +339,14 @@ holds stays a span, since the fence shows it as text and the open backtick run d
 element or a table cell, which may land elsewhere, it stays HTML. A result that starts with a backtick right after a
 code span the writer fenced gets an empty ``<!---->`` comment before it, which keeps the two runs apart. A code span the
 writer put in a converted element becomes ``<code>`` HTML too, its code as character references, when the converters'
-text may break it: a backtick of theirs before it or right after it, or an unpaired backslash right before it. A code
-block written as such a span, in a heading, a table cell or link text, shows its line breaks as ``<br>``. A span after a
-run of three tildes, or of three backticks with no backtick after it on its line, stays a span, since the run opens a
-code fence, and so do the spans inside such a fence. Where the run would open one only once the spans' backticks leave
-its line, as with three backticks right before the text, the spans are written as HTML and an HTML comment holding one
+text may break it: a backtick of theirs before it or right after it, or an unpaired backslash right before it. Where a
+code span of the converters' holds it instead, as ``"`" + text + "`"`` does, on a line with no ``<``, ``]`` or ``|``
+outside their spans, its code goes as written, which shows the way the ``<code>`` element does; code holding a ``|``
+keeps the references, and a backtick right after the result gets an empty ``<!---->`` comment before it. A code block
+written as such a span, in a heading, a table cell or link text, shows its line breaks as ``<br>``. A span after a run
+of three tildes, or of three backticks with no backtick after it on its line, stays a span, since the run opens a code
+fence, and so do the spans inside such a fence. Where the run would open one only once the spans' backticks leave its
+line, as with three backticks right before the text, the spans are written as HTML and an HTML comment holding one
 backtick goes right after the run, which keeps the fence shut. A span also stays one inside raw HTML that a converter's
 ``<`` opened and left open there, a tag, comment, processing instruction, declaration, CDATA section or the text of a
 raw text element such as ``<script>``, which the ``>`` of ``<code>`` would end: it is open until both a browser and a

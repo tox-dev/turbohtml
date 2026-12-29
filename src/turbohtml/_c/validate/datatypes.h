@@ -393,7 +393,7 @@ static int fixed_digits(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t count, i
     return total >= lo && total <= hi ? total : -1;
 }
 
-/* An optional trailing timezone: "Z" or (+|-)hh:mm. */
+/* An optional trailing timezone: "Z" or (+|-)hh:mm, at most 14:00 either way (Datatypes 3.2.7.3). */
 static int lex_timezone(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t len) {
     if (at == len) {
         return 1;
@@ -410,10 +410,8 @@ static int lex_timezone(const Py_UCS4 *value, Py_ssize_t at, Py_ssize_t len) {
     if (value[at + 3] != ':') {
         return 0;
     }
-    if (fixed_digits(value, at + 1, 2, 0, 23) < 0) {
-        return 0;
-    }
-    return fixed_digits(value, at + 4, 2, 0, 59) >= 0;
+    const int hour = fixed_digits(value, at + 1, 2, 0, 14);
+    return hour >= 0 && fixed_digits(value, at + 4, 2, 0, hour == 14 ? 0 : 59) >= 0;
 }
 
 /* hh:mm:ss with an optional fraction. Hour 24 is the end of the day, allowed only as 24:00:00 with a zero fraction
@@ -466,7 +464,9 @@ static int days_in_month(int month, const Py_UCS4 *year, Py_ssize_t year_len) {
     return month == 2 && year_is_leap(year, year_len) ? 29 : DAYS[month - 1];
 }
 
-static int lex_date_body(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
+/* An optional minus and at least four digits, of which a year of more than four writes no leading zero (Datatypes
+   3.2.7.1); `end` is where the digits stop. */
+static int lex_year_end(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
     Py_ssize_t index = 0;
     if (index < len && value[index] == '-') { /* a negative (BCE) year is allowed */
         index++;
@@ -475,9 +475,19 @@ static int lex_date_body(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) 
     while (index < len && is_digit(value[index])) {
         index++;
     }
-    if (index - year_start < 4 || len - index < 6) {
+    if (index - year_start < 4 || (index - year_start > 4 && value[year_start] == '0')) {
         return 0;
     }
+    *end = index;
+    return 1;
+}
+
+static int lex_date_body(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
+    Py_ssize_t index = 0;
+    if (!lex_year_end(value, len, &index) || len - index < 6) {
+        return 0;
+    }
+    const Py_ssize_t year_start = value[0] == '-';
     if (value[index] != '-' || value[index + 3] != '-') {
         return 0;
     }
@@ -643,6 +653,15 @@ static int is_base64_char(Py_UCS4 codepoint) {
     return codepoint == '+' || codepoint == '/';
 }
 
+/* The six bits a base64 character writes. */
+static unsigned b64_sextet(Py_UCS4 code) {
+    return code >= 'a'   ? code - 'a' + 26
+           : code >= 'A' ? code - 'A'
+           : code >= '0' ? code - '0' + 52
+           : code == '+' ? 62
+                         : 63;
+}
+
 static int lex_base64_binary(const Py_UCS4 *value, Py_ssize_t len) {
     Py_ssize_t count = 0, pad = 0;
     for (Py_ssize_t index = 0; index < len; index++) {
@@ -656,24 +675,19 @@ static int lex_base64_binary(const Py_UCS4 *value, Py_ssize_t len) {
         }
         count++;
     }
-    return count % 4 == 0 && pad <= 2;
-}
-
-/* An optional minus and at least four digits; `end` is where the digits stop. */
-static int lex_year_end(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
-    Py_ssize_t index = 0;
-    if (index < len && value[index] == '-') {
-        index++;
-    }
-    Py_ssize_t year_start = index;
-    while (index < len && is_digit(value[index])) {
-        index++;
-    }
-    if (index - year_start < 4) {
+    if (count % 4 != 0 || pad > 2) {
         return 0;
     }
-    *end = index;
-    return 1;
+    if (pad == 0) {
+        return 1;
+    }
+    /* the character before the padding writes no bits past the last octet: B16 before one '=', B04 before two
+       (Datatypes 3.2.16) */
+    Py_ssize_t last = len - 1;
+    while (value[last] == '=' || is_xml_space(value[last])) {
+        last--;
+    }
+    return (b64_sextet(value[last]) & ((1U << (2 * pad)) - 1)) == 0;
 }
 
 static int lex_gyear(const Py_UCS4 *value, Py_ssize_t len) {
@@ -1026,8 +1040,8 @@ static int dt_decimal_compare(const dt_decimal *a, const dt_decimal *b) {
 }
 
 /* The number the run of digits at `*at` writes, leaving `*at` on the character that ends the run or on `len`. A year
-   and a duration's counts have no length limit and may open with any number of zeros, so the run is read whole. A gYear
-   with no timezone is only its digits, so its run ends at `len` and must not read past it. */
+   and a duration's counts have no length limit, and the counts may open with any number of zeros, so the run is read
+   whole. A gYear with no timezone is only its digits, so its run ends at `len` and must not read past it. */
 static double dt_digit_run(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *at) {
     double number = 0;
     while (*at < len && is_digit(value[*at])) {
@@ -1293,11 +1307,9 @@ static void facet_parse_bound(facet_range *range, int id) {
 /* How `value`, which has passed dt_check_lexical for the dt_is_ordered type `id`, stands to a range facet's bound:
    -1 below, 0 equal, 1 above. 2 says that the type's order relation does not place the two -- a month against a
    count of days, a value with a timezone within fourteen hours of one without (XSD 1.0 part 2 sections 3.2.6.2 and
-   3.2.7.4) -- or that the bound is no value of the type, and then no range facet holds. */
+   3.2.7.4) -- and then no range facet holds. The bound is a value of the type: both schema languages refuse one that
+   is not at compile, and facet_bound_cmp, which compares bounds before that, checks for it. */
 static int dt_order(int id, const Py_UCS4 *value, Py_ssize_t len, const facet_range *bound) {
-    if (!bound->valid) {
-        return 2;
-    }
     if (id == DT_DURATION) {
         const dt_span left = dt_span_of(value, len);
         return dt_span_cmp(&left, &bound->span);
@@ -1651,27 +1663,31 @@ static int facet_bound_ok(int id, const facetset *facets, int slot, const Py_UCS
     const facet_range *range = &facets->ranges[slot];
     int order;
     if (dt_is_decimal_family(id)) {
-        order = range->valid ? dt_decimal_compare(number, &range->digits) : 2;
+        /* both schema languages refuse, at compile, a bound that is no value of the type */
+        order = dt_decimal_compare(number, &range->digits);
     } else {
         order = dt_order(id, value, len, range);
     }
     return order == side || (inclusive && order == 0);
 }
 
-static void count_digits(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *total, Py_ssize_t *fraction) {
-    *total = 0;
-    *fraction = 0;
-    int after_point = 0;
-    for (Py_ssize_t index = 0; index < len; index++) {
-        if (value[index] == '.') {
-            after_point = 1;
-        } else if (is_digit(value[index])) {
-            (*total)++;
-            if (after_point) {
-                (*fraction)++;
-            }
-        }
+/* What the length facets of `facets` count in a value that passed dt_check_lexical (Datatypes 4.3.1.3): the octets of
+   a hexBinary or base64Binary, the items of a list, the characters of anything else. Base64 writes three octets in
+   four characters, a padding '=' standing in for the characters of the octets it lacks. Without a length facet nothing
+   reads the count, so a base64Binary value is not scanned for it. */
+static Py_ssize_t dt_length_units(const facetset *facets, const Py_UCS4 *value, Py_ssize_t len) {
+    const int id = facets->base_id;
+    if (id == DT_HEX_BINARY) {
+        return len / 2;
     }
+    if (id == DT_BASE64_BINARY && (facets->has_length || facets->has_min_length || facets->has_max_length)) {
+        Py_ssize_t characters = 0;
+        for (Py_ssize_t index = 0; index < len; index++) {
+            characters += !is_xml_space(value[index]) && value[index] != '=';
+        }
+        return characters * 3 / 4;
+    }
+    return dt_is_list(id) ? dt_list_count(value, len) : len;
 }
 
 enum { FACET_LENGTH = 1, FACET_TOTAL = 2, FACET_FRACTION = 4 };
@@ -1679,16 +1695,10 @@ enum { FACET_LENGTH = 1, FACET_TOTAL = 2, FACET_FRACTION = 4 };
 static int facet_size_errors(const facetset *facets, const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units) {
     int errors = facets->has_length && units != facets->limits->length ? FACET_LENGTH : 0;
     if (facets->has_total_digits || facets->has_fraction_digits) {
-        Py_ssize_t total, fraction;
-        /* A decimal counts the digits of its value. Other types take the digit facets only because the schema does not
-           check where they apply, and keep counting the digits they spell. */
-        if (dt_is_decimal_family(facets->base_id)) {
-            const dt_decimal number = dt_decimal_of(value, len);
-            total = Py_MAX(1, number.whole_len + number.fraction_len);
-            fraction = number.fraction_len;
-        } else {
-            count_digits(value, len, &total, &fraction);
-        }
+        /* both schema languages refuse the digit facets at compile on a type that is no decimal */
+        const dt_decimal number = dt_decimal_of(value, len);
+        const Py_ssize_t total = Py_MAX(1, number.whole_len + number.fraction_len);
+        const Py_ssize_t fraction = number.fraction_len;
         if (facets->has_total_digits && total > facets->limits->total_digits) {
             errors |= FACET_TOTAL;
         }
@@ -1756,8 +1766,8 @@ static int dt_key_exact(double number) {
 
 /* Adds to the key buffer the key of a value of the built-in `id` that has passed dt_check_lexical: two values key
    alike exactly when they are equal (XSD 1.0 part 2, 4.3.5.4 and the value spaces of 3.2). The key opens with its
-   primitive, whose value spaces are disjoint. A string, anyURI, QName and NOTATION keys as written, after its
-   whitespace rule. Returns -1 when memory runs out. */
+   primitive, whose value spaces are disjoint. A string or anyURI keys as written, after its whitespace rule; a QName
+   or NOTATION keys by its expanded name, which xsd_qname_key makes. Returns -1 when memory runs out. */
 static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssize_t len) {
     Py_UCS4 *at;
     if (dt_is_decimal_family(id)) {
@@ -1835,7 +1845,7 @@ static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssiz
         }
         return 0;
     } else if (id == DT_BASE64_BINARY) {
-        /* the octets: the lexical check leaves the bits that pad the last character free */
+        /* the octets, which the spaces between the characters do not change */
         at = dt_key_room(schema, 1 + len);
         if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;    /* GCOVR_EXCL_LINE */
@@ -1849,12 +1859,7 @@ static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssiz
             if (is_xml_space(code) || code == '=') {
                 continue;
             }
-            const unsigned sextet = code >= 'a'   ? code - 'a' + 26
-                                    : code >= 'A' ? code - 'A'
-                                    : code >= '0' ? code - '0' + 52
-                                    : code == '+' ? 62
-                                                  : 63;
-            bits = (bits << 6 | sextet) & 0xfff;
+            bits = (bits << 6 | b64_sextet(code)) & 0xfff;
             held += 6;
             if (held >= 8) {
                 held -= 8;
@@ -1888,11 +1893,7 @@ static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssiz
     if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;    /* GCOVR_EXCL_LINE */
     }
-    *at++ = id == DT_ANY_URI    ? 'U'
-            : id == DT_QNAME    ? 'Q'
-            : id == DT_NOTATION ? 'N'
-            : dt_is_ordered(id) ? 0x200 + (Py_UCS4)id
-                                : 'S';
+    *at++ = id == DT_ANY_URI ? 'U' : dt_is_ordered(id) ? 0x200 + (Py_UCS4)id : 'S';
     dt_key_digits(at, value, len);
     return 0;
 }

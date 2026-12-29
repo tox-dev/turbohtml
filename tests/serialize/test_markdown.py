@@ -10338,7 +10338,7 @@ def test_converter_block_after_a_backtick_left_open_writes_its_span_as_the_line_
     [
         pytest.param(
             "<p><s><a href='/u'><code>&lt;b&gt;</code></a><a href='/u'>x</a></s> <a href='/u'>{}</a></p>",
-            "`<code>&#60;b&#62;</code>`x `<code>{}</code>",
+            "`<b>`x `<code>{}</code>",
             id="in-earlier-code",
         ),
         pytest.param(
