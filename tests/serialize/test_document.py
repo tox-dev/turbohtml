@@ -2237,6 +2237,29 @@ _SCOPES: Final[tuple[pytest.ParameterSet, ...]] = (
 )
 
 
+@pytest.mark.parametrize("declarations", _SCOPES)
+def test_moved_svg_subtree_copies_no_outer_xlink_binding_to_its_adjusted_attribute(declarations: str) -> None:
+    # adjust foreign attributes put xlink:href in XLink, so the subtree's start tag needs no outer binding of the
+    # prefix: the attribute's own element declares XLink
+    holder = parse_xml(f"<r{declarations}><d/></r>").select_one("d")
+    assert holder is not None
+    holder.append(_fragment('<svg><a xlink:abcd="1" xlink:href="u"><g></g></a></svg>', "svg"))
+    output = holder.serialize(_XML)
+    assert "urn:o" not in output
+    tree = ET.fromstring(output)  # ruff:ignore[suspicious-xml-element-tree-usage]  # our own serialized output
+    links = [element.attrib for element in tree.iter() if element.tag.endswith("}a")]
+    assert [link["{http://www.w3.org/1999/xlink}href"] for link in links] == ["u"]
+
+
+def test_moved_xlink_named_element_takes_the_outer_xlink_binding() -> None:
+    # HTML keeps xlink:foo as a tag name in no namespace, which only an attribute adjust foreign attributes put in XLink
+    # would rebind, so the prefix resolves to what the XML tree binds it to
+    holder = parse_xml('<w xmlns:xlink="urn:o"/>').root
+    assert holder is not None
+    holder.append(_fragment("<div><xlink:foo>t</xlink:foo></div>", "div"))
+    assert holder.serialize(_XML) == '<w xmlns:xlink="urn:o"><div><xlink:foo>t</xlink:foo></div></w>'
+
+
 @pytest.mark.parametrize("declarations", _SCOPES[:2])
 def test_xml_subtree_copies_the_outer_bindings_an_html_element_between_leaves(declarations: str) -> None:
     # the moved element's xmlns attributes declare nothing, so the XML element below it reads the bindings from above

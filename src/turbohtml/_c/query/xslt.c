@@ -4041,7 +4041,7 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
             return -1;
         }
     }
-    if (html_source && th_tree_has_foreign(eng->src_tree)) {
+    if ((html_source || html_attrs) && th_tree_has_foreign(eng->src_tree)) {
         if (rebind_copied_xlink(eng, copy) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             return -1;                            /* GCOVR_EXCL_LINE */
         }
@@ -6653,17 +6653,18 @@ static int pattern_name_test(void *context, th_node *node, Py_ssize_t attr, cons
         if (source_prefix_len == 3 && memcmp(source, "xml", 3) == 0) {
             return ucs4_ascii_eq(wanted_uri, wanted_uri_len, XP_XML_NS_URI);
         }
+        /* HTML's adjust foreign attributes put it in a namespace, which it keeps in the XML tree it moved to, whatever
+           binds its prefix there */
+        const char *adjusted = node->ns != TH_NS_HTML ? xp_adjusted_attr_uri(source, source_len) : NULL;
+        if (adjusted != NULL) {
+            return ucs4_ascii_eq(wanted_uri, wanted_uri_len, adjusted);
+        }
         const th_node_attr *declared;
         int resolved =
             pattern_declaration(&eng->src_declarations, eng->src_tree, node, source, source_prefix_len, &declared);
         if (resolved < 0) {   /* GCOVR_EXCL_BR_LINE: allocation failure */
             PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
             return -1;        /* GCOVR_EXCL_LINE */
-        }
-        /* HTML's adjust foreign attributes put it in a namespace, which it keeps in the XML tree it moved to */
-        const char *adjusted = node->ns != TH_NS_HTML ? xp_adjusted_attr_uri(source, source_len) : NULL;
-        if (declared == NULL && adjusted != NULL) {
-            return ucs4_ascii_eq(wanted_uri, wanted_uri_len, adjusted);
         }
         return declared != NULL && declared->value != NULL && declared->value_len == wanted_uri_len &&
                (wanted_uri_len == 0 ||
@@ -8474,14 +8475,16 @@ static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, cons
     Py_ssize_t name_len = 0;
     const char *name = th_attr_name(eng->src_tree, attr->name_atom, &name_len);
     const char *colon = memchr(name, ':', (size_t)name_len);
+    /* an SVG or MathML element only an HTML parse makes, which keeps its names wherever it moves */
+    if (owner->ns != TH_NS_HTML && colon != NULL && colon - name == 5 &&
+        html_attr_name(owner, name, name_len) == HTML_ATTR_ADJUSTED) {
+        /* the serializers declare XLink for an xlink: name nothing binds, as for the source */
+        th_node_attr xlink = {.value = XLINK_URI, .value_len = XLINK_URI_LEN};
+        return copy_prefixed_attribute(eng, out_parent, name, name_len, colon, &xlink, "xmlns:xlink", 11, 0, attr);
+    }
     /* a static name is plain on either parse, which the branches for an XML parse's names leave as it is */
     if (attr->name_atom >= TH_ATTR__DYNAMIC_BASE && !th_tree_is_xml(eng->src_tree)) {
         enum html_attr_name kind = html_attr_name(owner, name, name_len);
-        if (kind == HTML_ATTR_ADJUSTED && colon - name == 5) {
-            /* the serializers declare XLink for an xlink: name nothing binds, as for the source */
-            th_node_attr xlink = {.value = XLINK_URI, .value_len = XLINK_URI_LEN};
-            return copy_prefixed_attribute(eng, out_parent, name, name_len, colon, &xlink, "xmlns:xlink", 11, 0, attr);
-        }
         if (kind == HTML_ATTR_XMLNS || kind == HTML_ATTR_COLON) {
             /* XML output drops it, the recovery section 7.1.3 gives a name that is no QName */
             return result_method(eng) == OUT_XML
@@ -10548,7 +10551,7 @@ static int carries_xlink_attr(engine *eng, const th_node *element) {
     return 0;
 }
 
-/* Declares XLink on each foreign element of copy, a deep copy from an HTML parse in the result, that carries an
+/* Declares XLink on each foreign element of copy, a deep copy of what an HTML parse made in the result, that carries an
    attribute adjust foreign attributes put in XLink where the xlink prefix is bound to another URI: the serializer
    leaves the attribute to whatever binding is in scope. A result that declares no xlink prefix needs no walk. */
 static int rebind_copied_xlink(engine *eng, th_node *copy) {

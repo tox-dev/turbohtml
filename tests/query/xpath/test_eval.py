@@ -2771,6 +2771,20 @@ def test_xmlns_attribute_of_an_html_element_moved_into_an_xml_tree_declares_noth
     assert document.xpath("count(//p/namespace::h)") == 0
 
 
+@pytest.mark.parametrize(
+    "holder", [pytest.param("<r/>", id="unbound"), pytest.param('<r xmlns:xlink="urn:o"/>', id="rebound")]
+)
+def test_adjusted_xlink_attribute_of_a_moved_svg_stays_in_xlink(holder: str) -> None:
+    # HTML "adjust foreign attributes" put xlink:href in XLink, which an xmlns:xlink in scope where it moves does not
+    # change
+    document = parse_xml(holder)
+    svg = parse('<svg><a xlink:href="u"/></svg>').select_one("svg")
+    assert svg is not None
+    one(document, "/r").append(svg)
+    assert document.xpath("string(//@x:href)", namespaces={"x": _XLINK}) == "u"
+    assert document.xpath("namespace-uri(//@*[local-name() = 'href'])") == _XLINK
+
+
 def test_prefix_bound_to_an_empty_uri_matches_nothing() -> None:
     assert parse_xml('<r xmlns="urn:a"><e/></r>').xpath("//p:e", namespaces={"p": ""}) == []
 

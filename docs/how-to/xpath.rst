@@ -69,12 +69,12 @@ still counts where it is in the XML namespace: on an SVG or MathML element it ov
 only ``xml:lang``, as XPath 1.0 specifies. On a :func:`~turbohtml.parse_xml` tree, ``local-name()`` drops the prefix and
 ``namespace-uri()`` returns the URI the declarations in scope bind, so ``//*[local-name() = 'a']`` finds ``<q:a>``. An
 SVG or MathML element moved there from an HTML parse keeps the namespace the parser gave it, whatever the declarations
-around it bind. An adjusted attribute on it such as ``xlink:href`` keeps its namespace only while no declaration in
-scope binds the prefix. Under an ancestor's ``xmlns:xlink="urn:o"``, name tests, ``namespace-uri()``, XSLT patterns and
-the XML serializer all put it in ``urn:o``, because the tree records no difference between it and an attribute set under
-that binding. The ``xmlns`` and ``xmlns:prefix`` attributes of any element an HTML parse made declare nothing in the XML
-tree: they stay on its attribute axis, as in the HTML tree, and stay out of the namespace axis of the element and of the
-XML elements below it.
+around it bind. An adjusted attribute on it such as ``xlink:href`` stays in XLink under an ancestor's
+``xmlns:xlink="urn:o"`` too: name tests, ``namespace-uri()``, XSLT patterns and copies, the XML serializer and
+``canonicalize()`` agree on it, though the element's namespace axis still holds the ancestor's ``xlink`` binding. The
+``xmlns`` and ``xmlns:prefix`` attributes of any element an HTML parse made declare nothing in the XML tree: they stay
+on its attribute axis, as in the HTML tree, and stay out of the namespace axis of the element and of the XML elements
+below it.
 
 A :func:`~turbohtml.parse_xml` tree keeps each ``xmlns`` and ``xmlns:prefix`` declaration in
 :attr:`~turbohtml.Element.attrs` (see :doc:`/explanation/xml`), but the attribute axis leaves them out, as XPath 1.0

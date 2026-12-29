@@ -250,6 +250,16 @@ def _below_a_run(declarations: dict[str, str], markup: str, *children: Element) 
             [("w", []), (f"{_SVG}svg", []), (f"{_SVG}g", [])],
             id="svg-below-a-run-declaring-a-default",
         ),
+        pytest.param(
+            lambda: _below_a_run({"xmlns:xlink": "urn:o"}, '<svg xlink:href="u"></svg>'),
+            [("w", []), (f"{_SVG}svg", [_XLINK_HREF])],
+            id="xlink-carrier-below-a-run-binding-xlink",
+        ),
+        pytest.param(
+            lambda: _below_a_run({"xmlns:p": "urn:p"}, '<svg xlink:href="u"></svg>', _XML_E("p:i")),
+            [("w", []), (f"{_SVG}svg", [_XLINK_HREF]), ("{urn:p}i", [])],
+            id="xlink-carrier-below-a-run-binding-another-prefix",
+        ),
     ],
 )
 def test_children_bind_the_prefix_a_left_out_element_declares(

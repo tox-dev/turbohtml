@@ -1858,6 +1858,12 @@ SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_
             decls[found].attr = NULL; /* node's own declaration is written with its attributes */
         }
     }
+    if (node->html_attrs && ser_xml_xlink_carrier(tree, node)) {
+        Py_ssize_t found = ser_xml_run_decl_find(decls, kept, "xmlns:xlink", 11);
+        if (found < kept) {
+            decls[found].attr = NULL; /* ser_xml_ns_decls bound the prefix to XLink on this start tag */
+        }
+    }
     for (Py_ssize_t index = 0; index < kept; index++) {
         if (decls[index].attr == NULL ||
             (index > 0 && decls[index].name_len == decls[index - 1].name_len &&

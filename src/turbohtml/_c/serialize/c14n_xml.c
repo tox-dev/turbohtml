@@ -10,6 +10,8 @@
 #include <string.h>
 
 static const Py_UCS4 C14N_XML[] = U"http://www.w3.org/XML/1998/namespace";
+static const Py_UCS4 C14N_XLINK[] = U"http://www.w3.org/1999/xlink";
+#define C14N_XLINK_LEN ((Py_ssize_t)(sizeof(C14N_XLINK) / sizeof(Py_UCS4)) - 1)
 #define C14N_STACK_ATTRS 32
 /* Comparing two namespace URIs as text reads at most the shorter one. Past this length a comparison goes through
    c14n_xml_uris instead, so the text of a long URI is read once per call and not once per attribute or element. */
@@ -366,6 +368,18 @@ static const Py_UCS4 *c14n_xml_fixed_default(const th_node *element, Py_ssize_t 
     return parent != NULL && parent->type == TH_NODE_ELEMENT && parent->ns != TH_NS_HTML ? NONE : NULL;
 }
 
+/* Whether element carries an attribute adjust foreign attributes put in XLink, whose prefix it binds there. */
+static int c14n_xml_carries_xlink(th_tree *tree, const th_node *element) {
+    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(tree, element->attrs[index].name_atom, &name_len);
+        if (ser_xml_adjusted_xlink(name, name_len)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Bind what the HTML parser fixed for element: the default namespace c14n_xml_fixed_default names, for an element an
    HTML tree made instead of its xmlns attributes, which declare nothing. Returns 1 when element declares nothing more,
    0 when its own declarations follow, and -1 on allocation failure. */
@@ -378,7 +392,18 @@ static int c14n_xml_scope_fix(c14n_xml_scope *scope, th_tree *tree, const th_nod
         return -1; /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     /* GCOVR_EXCL_BR_STOP */
-    return element->html_attrs;
+    if (!element->html_attrs) {
+        return 0;
+    }
+    /* as the XML serialization does, a carrier declares XLink for its attribute and its descendants; above the apex it
+       declares nothing, so the apex keeps the binding from above that its own serialization copies */
+    if (!inherited && fixed_len > 0 && c14n_xml_carries_xlink(tree, element)) {
+        int bound = c14n_xml_bind(scope, element, "xlink", 5, C14N_XLINK, C14N_XLINK_LEN, 0, chain);
+        if (bound < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;   /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+    }
+    return 1;
 }
 
 /* Enter the xmlns declarations `element` carries. The apex's ancestors are entered innermost first,

@@ -767,17 +767,16 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
         if (attr_colon != NULL) {
             attr_local = attr_colon + 1;
             attr_local_len = name_len - (attr_local - name);
-            int status = ns_prefixed_id(index, tree, name, attr_colon - name, &pair.ns);
-            if (status < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
-                return -1;    /* GCOVR_EXCL_LINE */
-            }
-            /* and so does an attribute HTML's adjust foreign attributes put in a namespace no declaration binds */
+            /* and so does an attribute HTML's adjust foreign attributes put in a namespace, whatever binds its prefix
+               where the element is now */
             const char *adjusted = node->ns != TH_NS_HTML ? xp_adjusted_attr_uri(name, name_len) : NULL;
-            if (pair.ns == NS_UNBOUND && adjusted != NULL) {
+            if (adjusted != NULL) {
                 pair.ns = ns_intern(index, adjusted, (Py_ssize_t)strlen(adjusted));
                 if (pair.ns == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
                     return -1;      /* GCOVR_EXCL_LINE */
                 }
+            } else if (ns_prefixed_id(index, tree, name, attr_colon - name, &pair.ns) < 0) { /* GCOVR_EXCL_BR_LINE */
+                return -1; /* GCOVR_EXCL_LINE: allocation failure */
             }
         }
         pair.local = ns_intern(index, attr_local, attr_local_len);

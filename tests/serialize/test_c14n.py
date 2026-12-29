@@ -2620,6 +2620,23 @@ def test_xml_c14n_detached_element_keeps_its_own_declarations(options: Canonical
     )
 
 
+@pytest.mark.parametrize("options", _MOVED_OPTIONS)
+@pytest.mark.parametrize("holder", _HOLDERS)
+@pytest.mark.parametrize("name", ["actuate", "arcrole", "href", "role", "show", "title", "type"])
+def test_adjusted_xlink_attribute_of_a_moved_svg_keeps_xlink(holder: str, options: Canonical, name: str) -> None:
+    # HTML "adjust foreign attributes" put the attribute in XLink, which it keeps in the XML tree whatever binds xlink
+    # there; the element's own xmlns:xlink declares nothing
+    document = parse_xml(holder)
+    assert document.root is not None
+    document.root.append(_one(f'<svg xmlns:xlink="urn:l" viewBox="0"><a xlink:{name}="u"><g/></a></svg>', "svg"))
+    for output in (document.canonicalize(options), document.serialize(Html(xml=True)).encode()):
+        links = [element.attrib for element in ET.fromstring(output).iter() if element.tag.endswith("}a")]  # ruff:ignore[suspicious-xml-element-tree-usage]  # our own output
+        assert links == [{f"{{http://www.w3.org/1999/xlink}}{name}": "u"}]
+    below = document.root.select_one("g")
+    assert below is not None
+    assert ET.fromstring(below.canonicalize(options)).tag == f"{_SVG_NS}g"  # ruff:ignore[suspicious-xml-element-tree-usage]  # our own output
+
+
 def test_versions_coincide_for_a_complete_subtree() -> None:
     node = _one("<p z=1 a=2 xml:lang=en>x", "p")
     assert node.canonicalize(Canonical(version="1.1")) == node.canonicalize(Canonical(version="1.0"))

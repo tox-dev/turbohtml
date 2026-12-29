@@ -14111,6 +14111,25 @@ def test_transform_html_output_keeps_the_xmlns_attribute_of_a_moved_html_element
             f'<o xmlns:xlink="{_XLINK_URI}" xlink:href="#a"/>',
             id="attribute-twice",
         ),
+        pytest.param(
+            "<r/>",
+            '<o xmlns:xlink="urn:other"><xsl:copy-of select="//svg/@*"/></o>',
+            f'<o xmlns:xlink="urn:other" xmlns:ns_1="{_XLINK_URI}" ns_1:href="#a"/>',
+            id="attribute-under-other-binding",
+        ),
+        pytest.param(
+            '<r xmlns:xlink="urn:o"/>',
+            '<xsl:copy-of select="/"/>',
+            f'<r xmlns:xlink="urn:o"><svg xlink:href="#a" xmlns:xlink="{_XLINK_URI}" xmlns="{_SVG_URI}"/></r>',
+            id="deep-copy-under-holder-binding",
+        ),
+        pytest.param(
+            '<r xmlns:xlink="urn:o"/>',
+            '<xsl:apply-templates/></xsl:template><xsl:template match="@*|node()">'
+            '<xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy>',
+            f'<r xmlns:xlink="urn:o"><svg xmlns:ns_1="{_XLINK_URI}" ns_1:href="#a" xmlns="{_SVG_URI}"/></r>',
+            id="identity-under-holder-binding",
+        ),
     ],
 )
 def test_transform_copied_xlink_attribute_of_a_moved_svg_stays_in_xlink(holder: str, body: str, expected: str) -> None:

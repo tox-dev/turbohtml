@@ -1483,6 +1483,39 @@ static inline int ser_xml_name_unprefixed(const th_node *element) {
 
 int ser_xml_attr_prefix_reserved(const th_tree *tree, const th_node *element, const char *name, Py_ssize_t name_len);
 
+/* Whether an attribute named name is one HTML's "adjust foreign attributes" puts in XLink on an SVG or MathML element:
+   xlink: and one of seven local names. */
+static inline int ser_xml_adjusted_xlink(const char *name, Py_ssize_t name_len) {
+    static const char *const LOCAL[] = {"actuate", "arcrole", "href", "role", "show", "title", "type"};
+    if (name_len <= 6 || memcmp(name, "xlink:", 6) != 0) {
+        return 0;
+    }
+    for (size_t index = 0; index < sizeof(LOCAL) / sizeof(LOCAL[0]); index++) {
+        if ((Py_ssize_t)strlen(LOCAL[index]) == name_len - 6 &&
+            memcmp(LOCAL[index], name + 6, (size_t)name_len - 6) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Whether element, one an HTML tree made in an XML tree, is an SVG or MathML element carrying an attribute adjust
+   foreign attributes put in XLink. Its own xmlns:xlink declares nothing, so its start tag declares XLink and no binding
+   of the prefix from above reaches it or its descendants. */
+static inline int ser_xml_xlink_carrier(th_tree *tree, const th_node *element) {
+    if (element->ns == TH_NS_HTML) {
+        return 0;
+    }
+    for (Py_ssize_t position = 0; position < element->attr_count; position++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(tree, element->attrs[position].name_atom, &name_len);
+        if (ser_xml_adjusted_xlink(name, name_len)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Whether an HTML tree's attribute named xml:* or xlink:* is in no namespace: HTML's "adjust foreign attributes" puts
    only the names of its table, on an SVG or MathML element, in the XML or XLink namespace, and leaves any other an
    attribute whose local name holds a colon. DOM Parsing's XML serialization rejects such a name (5.2.1.1.3), and an XML
@@ -1518,6 +1551,7 @@ static inline int ser_xml_ns_element_uses(th_tree *tree, const th_node *element,
 static inline const th_node *ser_xml_ns_redeclared_at(th_tree *tree, const th_node *node, const th_node *root,
                                                       const ser_xml_ns_binding *binding) {
     Py_ssize_t prefix_len = binding->prefix_len;
+    int xlink = prefix_len == 5 && memcmp(binding->prefix, "xlink", 5) == 0;
     for (const th_node *cursor = node;; cursor = cursor->parent) {
         TH_WORK_STEP();
         for (Py_ssize_t position = 0; !cursor->html_attrs && position < cursor->attr_count; position++) {
@@ -1527,6 +1561,9 @@ static inline const th_node *ser_xml_ns_redeclared_at(th_tree *tree, const th_no
                 memcmp(name + name_len - prefix_len, binding->prefix, (size_t)prefix_len) == 0) {
                 return cursor;
             }
+        }
+        if (xlink && cursor->html_attrs && ser_xml_xlink_carrier(tree, cursor)) {
+            return cursor;
         }
         if (cursor == root) {
             return NULL;
@@ -1572,6 +1609,13 @@ static inline int ser_xml_ns_redeclare(th_tree *tree, th_xml_ns_scope *scope, co
         const char *prefix = ser_xml_ns_declared_prefix(name, name_len, &prefix_len);
         ser_xml_ns_binding *binding =
             prefix != NULL && !node->html_attrs ? ser_xml_ns_find(scope, prefix, NULL, prefix_len) : NULL;
+        if (binding != NULL) {
+            binding->redeclared += delta;
+            scope->hidden += delta;
+        }
+    }
+    if (node->html_attrs && ser_xml_xlink_carrier(tree, node)) {
+        ser_xml_ns_binding *binding = ser_xml_ns_find(scope, "xlink", NULL, 5);
         if (binding != NULL) {
             binding->redeclared += delta;
             scope->hidden += delta;
@@ -1874,8 +1918,9 @@ static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th
         ser_xml_xlink_inherited(tree, node, walk)) {
         has_xlink_decl = 1;
     }
-    /* A local binding is written with attributes; an XML ancestor already binds the prefix. */
-    if (uses_xlink && !has_xlink_decl) {
+    /* A local binding is written with attributes; an XML ancestor already binds the prefix, unless to another URI than
+       the one the HTML parser put a carrier's attribute in. */
+    if (uses_xlink && (!has_xlink_decl || (node->html_attrs && ser_xml_xlink_carrier(tree, node)))) {
         sbuf_puts(out, " xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
     }
     ser_xml_copied_ns_decls(out, tree, node, emitted, opts, unwrapped, parent);
