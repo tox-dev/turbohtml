@@ -12490,6 +12490,11 @@ def _restricted_content(name: str, base: str, content: str) -> str:
     [
         pytest.param(_restricts("d", "xs:anySimpleType", ""), "simple type 'd'", id="named"),
         pytest.param(_restricts("d", "xs:anySimpleType", '<xs:length value="1"/>'), "simple type 'd'", id="facet"),
+        pytest.param(
+            _restricts("d", "xs:anySimpleType", '<xs:totalDigits value="2"/><xs:fractionDigits value="1"/>'),
+            "simple type 'd'",
+            id="digit-facets",
+        ),
         # d comes first, so the check meets the type that restricts a before a itself
         pytest.param(
             _restricts("d", "a", "") + _restricts("a", "xs:anySimpleType", ""), "simple type 'a'", id="through-a-type"
@@ -12531,22 +12536,6 @@ def test_simple_content_of_any_simple_type_narrows_to_an_inline_type() -> None:
     types = _ANY_SIMPLE_CONTENT + _restricted_content("d", "c", inline)
     schema = XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
     assert [schema.is_valid(parse_xml(f"<r>{text}</r>")) for text in ("1", "x")] == [True, False]
-
-
-@pytest.mark.parametrize(
-    ("facet", "value", "valid"),
-    [
-        pytest.param('<xs:totalDigits value="2"/>', "a1.2", True, id="total-digits-within"),
-        pytest.param('<xs:totalDigits value="2"/>', "a1.23", False, id="total-digits-over"),
-        pytest.param('<xs:fractionDigits value="1"/>', "a1.2", True, id="fraction-digits-within"),
-        pytest.param('<xs:fractionDigits value="1"/>', "1.2b3", False, id="fraction-digits-over"),
-    ],
-)
-def test_digit_facets_on_any_simple_type_count_the_digits_spelled(facet: str, value: str, *, valid: bool) -> None:
-    # xs:anySimpleType takes any facet until the schema refuses one, and a value that is no decimal counts its digits
-    types = _restricts("d", "xs:anySimpleType", facet)
-    schema = f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>'
-    assert check(schema, f"<r>{value}</r>").valid is valid
 
 
 @pytest.mark.parametrize(
