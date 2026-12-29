@@ -1671,22 +1671,6 @@ static int facet_bound_ok(int id, const facetset *facets, int slot, const Py_UCS
     return order == side || (inclusive && order == 0);
 }
 
-static void count_digits(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *total, Py_ssize_t *fraction) {
-    *total = 0;
-    *fraction = 0;
-    int after_point = 0;
-    for (Py_ssize_t index = 0; index < len; index++) {
-        if (value[index] == '.') {
-            after_point = 1;
-        } else if (is_digit(value[index])) {
-            (*total)++;
-            if (after_point) {
-                (*fraction)++;
-            }
-        }
-    }
-}
-
 /* What the length facets of `facets` count in a value that passed dt_check_lexical (Datatypes 4.3.1.3): the octets of
    a hexBinary or base64Binary, the items of a list, the characters of anything else. Base64 writes three octets in
    four characters, a padding '=' standing in for the characters of the octets it lacks. Without a length facet nothing
@@ -1711,16 +1695,10 @@ enum { FACET_LENGTH = 1, FACET_TOTAL = 2, FACET_FRACTION = 4 };
 static int facet_size_errors(const facetset *facets, const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t units) {
     int errors = facets->has_length && units != facets->limits->length ? FACET_LENGTH : 0;
     if (facets->has_total_digits || facets->has_fraction_digits) {
-        Py_ssize_t total, fraction;
-        /* A decimal counts the digits of its value. Other types take the digit facets only because the schema does not
-           check where they apply, and keep counting the digits they spell. */
-        if (dt_is_decimal_family(facets->base_id)) {
-            const dt_decimal number = dt_decimal_of(value, len);
-            total = Py_MAX(1, number.whole_len + number.fraction_len);
-            fraction = number.fraction_len;
-        } else {
-            count_digits(value, len, &total, &fraction);
-        }
+        /* both schema languages refuse the digit facets at compile on a type that is no decimal */
+        const dt_decimal number = dt_decimal_of(value, len);
+        const Py_ssize_t total = Py_MAX(1, number.whole_len + number.fraction_len);
+        const Py_ssize_t fraction = number.fraction_len;
         if (facets->has_total_digits && total > facets->limits->total_digits) {
             errors |= FACET_TOTAL;
         }
@@ -1788,8 +1766,8 @@ static int dt_key_exact(double number) {
 
 /* Adds to the key buffer the key of a value of the built-in `id` that has passed dt_check_lexical: two values key
    alike exactly when they are equal (XSD 1.0 part 2, 4.3.5.4 and the value spaces of 3.2). The key opens with its
-   primitive, whose value spaces are disjoint. A string, anyURI, QName and NOTATION keys as written, after its
-   whitespace rule. Returns -1 when memory runs out. */
+   primitive, whose value spaces are disjoint. A string or anyURI keys as written, after its whitespace rule; a QName
+   or NOTATION keys by its expanded name, which xsd_qname_key makes. Returns -1 when memory runs out. */
 static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssize_t len) {
     Py_UCS4 *at;
     if (dt_is_decimal_family(id)) {
@@ -1915,11 +1893,7 @@ static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssiz
     if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;    /* GCOVR_EXCL_LINE */
     }
-    *at++ = id == DT_ANY_URI    ? 'U'
-            : id == DT_QNAME    ? 'Q'
-            : id == DT_NOTATION ? 'N'
-            : dt_is_ordered(id) ? 0x200 + (Py_UCS4)id
-                                : 'S';
+    *at++ = id == DT_ANY_URI ? 'U' : dt_is_ordered(id) ? 0x200 + (Py_UCS4)id : 'S';
     dt_key_digits(at, value, len);
     return 0;
 }
