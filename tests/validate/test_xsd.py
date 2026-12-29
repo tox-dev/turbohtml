@@ -12588,6 +12588,65 @@ def test_placed_value_constraint_compiles(content: str, document: str) -> None:
     assert check(f"<xs:schema {_XS}>{_in_complex_type(content)}</xs:schema>", document).valid
 
 
+_PATTERN_STEPS: Final[str] = _restricts("p", "xs:string", '<xs:pattern value="(b?){300000}"/>')
+
+
+def _fixed_ref(use: str, *, fixed: str = "1", type_name: str = "xs:int") -> str:
+    reference = f'<xs:complexType><xs:attribute ref="a" {use}/></xs:complexType>'
+    declaration = f'<xs:attribute name="a" type="{type_name}" fixed="{fixed}"/>'
+    return f'<xs:schema {_XS}>{_PATTERN_STEPS}{declaration}<xs:element name="r">{reference}</xs:element></xs:schema>'
+
+
+@pytest.mark.parametrize(
+    ("schema", "message"),
+    [
+        pytest.param(_fixed_ref('default="1"'), "a default value, but its declaration fixes the value", id="default"),
+        pytest.param(_fixed_ref('fixed="2"'), "a fixed value, but its declaration fixes another value", id="fixed"),
+        pytest.param(
+            _fixed_ref('fixed="b"', fixed="c", type_name="xs:string"),
+            "a fixed value, but its declaration fixes another value",
+            id="string",
+        ),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:attribute name="a" type="xs:int" fixed="1"/><xs:attributeGroup name="g">'
+            '<xs:attribute ref="a" fixed="2"/></xs:attributeGroup></xs:schema>',
+            "a fixed value, but its declaration fixes another value",
+            id="attribute-group",
+        ),
+    ],
+)
+def test_attribute_use_breaking_its_declarations_fixed_value_is_refused(schema: str, message: str) -> None:
+    # Structures 3.5.6 au-props-correct.2: "If the {attribute declaration} has a fixed {value constraint}, then if the
+    # attribute use itself has a {value constraint}, it must also be fixed and its value must match"
+    with pytest.raises(ValueError, match=f"^attribute 'a' has {message}$"):
+        XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(_fixed_ref('fixed="1"'), id="same-value"),
+        pytest.param(_fixed_ref('fixed=" +01 "'), id="same-value-written-otherwise"),
+        pytest.param(_fixed_ref(""), id="no-value-of-its-own"),
+        # neither check can key a value it ran out of pattern steps on, so the values cannot be told apart
+        pytest.param(_fixed_ref(f'fixed="{"b" * 1000}"', fixed="b", type_name="p"), id="use-value-out-of-steps"),
+        pytest.param(_fixed_ref('fixed="b"', fixed="b" * 1000, type_name="p"), id="declared-value-out-of-steps"),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:attribute name="a" type="xs:int" fixed="1"/><xs:annotation><xs:appinfo>'
+            '<xs:attribute ref="a" default="2"/></xs:appinfo></xs:annotation></xs:schema>',
+            id="annotation-content",
+        ),
+    ],
+)
+def test_attribute_use_keeping_its_declarations_fixed_value_compiles(schema: str) -> None:
+    assert XMLSchema(schema)
+
+
+def test_attribute_use_against_a_fixed_value_its_type_refuses_reports_the_declaration() -> None:
+    with pytest.raises(ValueError, match=r"^attribute 'a' has a fixed value its type does not allow$"):
+        XMLSchema(_fixed_ref('fixed="1"', fixed="x"))
+
+
 def test_value_constraint_check_out_of_pattern_steps_counts_as_valid() -> None:
     # the check cannot tell, so the value stands, and the next value is still checked
     pattern = _restricts("p", "xs:string", '<xs:pattern value="(b?){300000}"/>')

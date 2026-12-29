@@ -85,13 +85,14 @@ Mixed content under a ``fixed`` value holds no child element and, unless empty, 
 have both, and with either its type must be simple, have simple content, or have mixed content that can be empty. A
 ``default`` or ``fixed`` value on an element or attribute must be valid for its type, a QName resolved in the
 declaration's namespace scope, and ``xs:ID`` or a type derived from it takes neither. An element reference takes
-neither, an attribute cannot have both, and an attribute takes a ``default`` only with ``use="optional"``.
-``xsi:schemaLocation`` and ``xsi:noNamespaceSchemaLocation`` are ignored: the validator never loads another schema. An
-element declared ``abstract`` is invalid wherever it appears, and so is an element whose type is an abstract complex
-type, unless ``xsi:type`` names a concrete type derived from it. A global element stands in for every head its
-``substitutionGroup`` chain reaches, unless the head's ``block`` excludes substitution or a method its type derives by;
-a member without a type of its own takes its head's. A complex type whose content is empty and not mixed accepts no
-character data, whitespace included.
+neither, an attribute cannot have both, and an attribute takes a ``default`` only with ``use="optional"``. An attribute
+reference to a declaration with a ``fixed`` value takes no ``default``, and a ``fixed`` value of its own must equal the
+declaration's, compared as enumeration values are. ``xsi:schemaLocation`` and ``xsi:noNamespaceSchemaLocation`` are
+ignored: the validator never loads another schema. An element declared ``abstract`` is invalid wherever it appears, and
+so is an element whose type is an abstract complex type, unless ``xsi:type`` names a concrete type derived from it. A
+global element stands in for every head its ``substitutionGroup`` chain reaches, unless the head's ``block`` excludes
+substitution or a method its type derives by; a member without a type of its own takes its head's. A complex type whose
+content is empty and not mixed accepts no character data, whitespace included.
 
 Compiling a RELAX NG schema raises :class:`ValueError` for a grammar the RELAX NG specification forbids: a ``<ref>``
 with no ``name`` attribute (section 4.10), a reference cycle whose expansion never passes through an ``element``

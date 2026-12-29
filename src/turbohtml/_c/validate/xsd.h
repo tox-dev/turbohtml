@@ -8714,13 +8714,41 @@ static int xsd_derives_from_id(const th_schema *schema, int builtin, th_node *si
     return id == DT_ID;
 }
 
+/* Whether an attribute reference's value constraint breaks its declaration's fixed one (Structures 3.5.6
+   au-props-correct.2): it is a default, or a fixed value other than the declaration's. `key` is the reference's
+   value's, from checking it; the values compare by key, as enumerations do, and one whose check ran out of pattern
+   steps or stack matches. -1 when memory runs out. */
+static int xsd_use_breaks_fixed(xsd_value_check *check, th_schema *schema, th_node *decl, int builtin, th_node *simple,
+                                int fixed, const strspan *key, const Py_UCS4 *value, Py_ssize_t len) {
+    if (!fixed) {
+        return 1;
+    }
+    if (key->ptr == NULL) {
+        return 0;
+    }
+    /* the declaration's check writes its key where this one is */
+    Py_UCS4 *copy = arena_alloc(&check->session.mem, (size_t)key->len * sizeof(Py_UCS4));
+    if (copy == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;      /* GCOVR_EXCL_LINE */
+    }
+    memcpy(copy, key->ptr, (size_t)key->len * sizeof(Py_UCS4));
+    const strspan use = {copy, key->len, NULL};
+    strspan own;
+    const int valid = xsd_value_valid(check, schema, decl, builtin, simple, value, len, &own, NULL);
+    if (valid < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;   /* GCOVR_EXCL_LINE */
+    }
+    /* a fixed value its type refuses is reported at the declaration */
+    return valid > 0 && own.ptr != NULL && dt_key_cmp(&use, &own) != 0;
+}
+
 /* A declaration's default or fixed value that its type does not allow (Structures 3.3.6 e-props-correct.2 for an
    element, 3.2.6 a-props-correct.2 for an attribute), or that its type, being or deriving from xs:ID, takes none
    (e-props-correct.5, a-props-correct.3). *reason is 0 for a default and 1 for a fixed value the type refuses, 2 for
-   an ID. An attribute ref's value is
-   read against the declaration xsd_resolve_decls found for it. An element whose content is mixed or xs:anyType's takes
-   any string, and xsd_check_value_constraints already refused one whose content cannot hold a value. *status is -1 when
-   memory runs out. */
+   an ID, and 3 for a default and 4 for a fixed value of an attribute reference whose declaration fixes another
+   (au-props-correct.2). An attribute ref's value is read against the declaration xsd_resolve_decls found for it. An
+   element whose content is mixed or xs:anyType's takes any string, and xsd_check_value_constraints already refused one
+   whose content cannot hold a value. *status is -1 when memory runs out. */
 static th_node *xsd_stray_value_constraint(xsd_value_check *check, th_schema *schema, int *reason, int *status) {
     for (Py_ssize_t index = 0; index < schema->sqname_count; index++) {
         const xnode *own = &schema->xnodes[index];
@@ -8750,13 +8778,34 @@ static th_node *xsd_stray_value_constraint(xsd_value_check *check, th_schema *sc
             *reason = 2;
             return decl;
         }
-        const int valid = xsd_value_valid(check, schema, decl, builtin, simple, value, len, NULL, NULL);
+        Py_ssize_t fixed_len = 0;
+        const Py_UCS4 *fixed = own->kind == XSD_ATTRIBUTE && own->want.decl != decl
+                                   ? xsd_attr(schema->tree, own->want.decl, "fixed", &fixed_len)
+                                   : NULL;
+        strspan key = {NULL, 0, NULL};
+        const int valid =
+            xsd_value_valid(check, schema, decl, builtin, simple, value, len, fixed != NULL ? &key : NULL, NULL);
         if (valid < 0) {  /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             *status = -1; /* GCOVR_EXCL_LINE */
             return NULL;  /* GCOVR_EXCL_LINE */
         }
-        if (valid == 0 && !xsd_in_annotation(schema, decl)) {
+        if (xsd_in_annotation(schema, decl)) {
+            continue;
+        }
+        if (valid == 0) {
             return decl;
+        }
+        if (fixed != NULL) {
+            const int breaks =
+                xsd_use_breaks_fixed(check, schema, own->want.decl, builtin, simple, *reason, &key, fixed, fixed_len);
+            if (breaks < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                *status = -1; /* GCOVR_EXCL_LINE */
+                return NULL;  /* GCOVR_EXCL_LINE */
+            }
+            if (breaks) {
+                *reason += 3;
+                return decl;
+            }
         }
     }
     return NULL;
@@ -8783,6 +8832,9 @@ static int xsd_check_values(th_schema *schema) {
     name_utf8(written, len, name, sizeof(name));
     if (reason == 2) {
         PyErr_Format(PyExc_ValueError, "%s '%s' is an ID, which takes no default or fixed value", kind, name);
+    } else if (reason > 2) {
+        PyErr_Format(PyExc_ValueError, "attribute '%s' has a %s value, but its declaration fixes %s", name,
+                     reason == 3 ? "default" : "fixed", reason == 3 ? "the value" : "another value");
     } else {
         PyErr_Format(PyExc_ValueError, "%s '%s' has a %s value its type does not allow", kind, name,
                      reason ? "fixed" : "default");
