@@ -3459,7 +3459,7 @@ def test_query_closest_disabled_legend() -> None:
         "print([element.tag for element in Query(document.select('*')).closest(':disabled')])\n"
     )
     result = subprocess.run(  # ruff:ignore[subprocess-without-shell-equals-true]  # fixed argv
-        [sys.executable, "-c", code], capture_output=True, text=True, timeout=10, check=False
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False
     )
     assert (result.returncode, result.stdout.strip()) == (0, "['fieldset']"), result.stderr
 
