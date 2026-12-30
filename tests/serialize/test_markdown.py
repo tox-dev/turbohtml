@@ -11014,7 +11014,7 @@ def test_indented_result_after_list_opening_with_lt_stays_in_it() -> None:
     markdown = parse("<ul><li><pre>c</pre></li></ul><p>&lt;img src=x onerror=f&gt;</p>").to_markdown(
         Markdown(converters=converters)
     )
-    assert markdown == "- \n     ```\n  c\n\n  <div>\\<img src=x onerror=f>"
+    assert markdown == "- \n     ```\n  c\n\n  <div>&#60;img src=x onerror=f>"
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 
 
@@ -15684,6 +15684,60 @@ def test_converter_html_block_ends_with_the_containers_it_opened_in(lead: str, e
     html = "<p>&lt;img src=x onerror=f&gt;</p>"
     markdown = parse(html).to_markdown(Markdown(converters={"p": lambda _element, text: f"{lead}{text}"}))
     assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
+    ("lead", "expected"),
+    [
+        pytest.param("<pre>", "<pre>&#60;img src=x onerror=f>\n</pre>", id="1-raw-text"),
+        pytest.param("<script>", "<script>&#60;img src=x onerror=f&#62;\n</script>", id="1-script"),
+        pytest.param("<!--", "<!--&#60;img src=x onerror=f&#62;\n-->", id="2-comment"),
+        pytest.param("<?", "<?&#60;img src=x onerror=f&#62;\n?>", id="3-processing-instruction"),
+        pytest.param("<!X", "<!X&#60;img src=x onerror=f&#62;\n>", id="4-declaration"),
+        pytest.param("<![CDATA[", "<![CDATA[&#60;img src=x onerror=f&#62;\n]]>", id="5-cdata"),
+        pytest.param("<div>", "<div>&#60;img src=x onerror=f>", id="6-block-tag"),
+        pytest.param("</div>", "</div>&#60;img src=x onerror=f>", id="6-block-end-tag"),
+        pytest.param("<span>\n", "<span>\n&#60;img src=x onerror=f>", id="7-tag-alone"),
+        pytest.param("<x-y>\n", "<x-y>\n&#60;img src=x onerror=f>", id="7-custom-tag-alone"),
+    ],
+)
+def test_converter_html_block_after_an_earlier_block_writes_its_lt_as_a_reference(lead: str, expected: str) -> None:
+    # the result starts a line of its own after the heading, where any start condition may open an HTML block
+    html = "<h1>x</h1><p>&lt;img src=x onerror=f&gt;</p>"
+    markdown = parse(html).to_markdown(Markdown(converters={"p": lambda _element, text: f"{lead}{text}"}))
+    assert markdown == f"# x\n\n{expected}"
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
+    ("before", "expected"),
+    [
+        pytest.param("<h2>x</h2>{}", "## x\n\n<div>", id="heading"),
+        pytest.param("<hr>{}", "---\n\n<div>", id="rule"),
+        pytest.param("<p>x</p>{}", "x\n\n<div>", id="paragraph"),
+        pytest.param("<blockquote>q</blockquote>{}", "> q\n\n<div>", id="quote"),
+        pytest.param("<ul><li>b</li></ul>{}", "- b\n\n<div>", id="list"),
+        pytest.param("<ol><li>b</li></ol>{}", "1. b\n\n<div>", id="ordered-list"),
+        pytest.param("<pre>c</pre>{}", "```\nc\n```\n\n<div>", id="code"),
+        pytest.param(
+            "<table><tr><th>a</th></tr><tr><td>b</td></tr></table>{}", "| a |\n| --- |\n| b |\n\n<div>", id="table"
+        ),
+        pytest.param("<blockquote><h2>x</h2>{}</blockquote>", "> ## x\n>\n> <div>", id="heading-in-a-quote"),
+        pytest.param("<blockquote><hr>{}</blockquote>", "> ---\n>\n> <div>", id="rule-in-a-quote"),
+        pytest.param("<blockquote><ul><li>b</li></ul>{}</blockquote>", "> - b\n>\n> <div>", id="list-in-a-quote"),
+        pytest.param("<ul><li><h2>x</h2>{}</li></ul>", "- ## x\n  <div>", id="heading-in-an-item"),
+        pytest.param("<ul><li><p>x</p>{}</li></ul>", "- x\n\n  <div>", id="paragraph-in-an-item"),
+        pytest.param("<ul><li><pre>c</pre>{}</li></ul>", "- \n  ```\n  c\n  ```\n  <div>", id="code-in-an-item"),
+        pytest.param("<ul><li><blockquote>q</blockquote>{}</li></ul>", "- \n  > q\n\n  <div>", id="quote-in-an-item"),
+    ],
+)
+def test_converter_html_block_after_each_block_kind_writes_its_lt_as_a_reference(before: str, expected: str) -> None:
+    # whatever block went before, the converted block element's result goes on a line of its own
+    markdown = parse(before.format("<section>&lt;img src=x onerror=f&gt;</section>")).to_markdown(
+        Markdown(converters={"section": lambda _element, text: f"<div>{text}"})
+    )
+    assert markdown == f"{expected}&#60;img src=x onerror=f>"
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 
 

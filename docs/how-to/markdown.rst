@@ -253,7 +253,7 @@ span the writer rewrites once the result is placed, as HTML or as its code's cha
 written, and so does the quote, ``>`` or end tag it puts before the references to end a tag. A ``<`` in a code span of
 the converter's opens a construct too, so the text after it may show references. A result whose ``<`` all open tags such
 as ``<b>`` or ``</b>`` that close before the element's text, away from a line head, is left as the converter returned
-it.
+it. A block element's result starts a line head of its own, after an earlier block as much as at the top.
 
 To decide whether a returned line starts an HTML block, and so takes a blank line after the result, the writer reads it
 past its container markers the way a reader reads them: quote markers, and list markers (``-``, ``+``, ``*``, or one to
