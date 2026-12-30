@@ -253,7 +253,7 @@ span the writer rewrites once the result is placed, as HTML or as its code's cha
 written, and so does the quote, ``>`` or end tag it puts before the references to end a tag. A ``<`` in a code span of
 the converter's opens a construct too, so the text after it may show references. A result whose ``<`` all open tags such
 as ``<b>`` or ``</b>`` that close before the element's text, away from a line head, is left as the converter returned
-it.
+it. A block element's result starts a line head of its own, after an earlier block as much as at the top.
 
 To decide whether a returned line starts an HTML block, and so takes a blank line after the result, the writer reads it
 past its container markers the way a reader reads them: quote markers, and list markers (``-``, ``+``, ``*``, or one to
@@ -274,8 +274,7 @@ blank line. In both cases the content starts one column past the marker, where t
 An item that starts with a blank line ends at the next blank line and cannot interrupt a paragraph, so the writer puts
 no blank line after such a marker line, and writes an empty comment, ``<!---->``, in its whitespace under text. A
 returned line indented to where a list's last item holds content would go on in that item, so an empty comment line ends
-the list before it, unless the line opens with ``<``, which past the list could open an HTML block around the element's
-text.
+the list before it.
 
 The lines of an HTML block reach the page as written, so a tag that a returned block leaves open would take in the text
 after it: ``"<div title='"`` followed by the element text ``x' onclick=alert(1) y='`` puts an ``onclick`` attribute on

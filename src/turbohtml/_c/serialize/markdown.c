@@ -11521,9 +11521,7 @@ static int md_list_lingers(md_ctx *ctx);
    laid out under the prefix the list was, whose first line with text opens with whitespace that reaches past the
    column every item's content starts at or past: there the line would go on in the list's last item, which the
    writer's own lines, never indented, leave. An empty comment on a line of its own ends the list (CommonMark 5.2),
-   and the whitespace then means what it does where the result was put. A line that opens with `<` stays in the list:
-   past its end the line may open an HTML block around the element's text, which a code block the item holds open
-   would take as code. */
+   and the whitespace then means what it does where the result was put. */
 static TH_NOINLINE void md_end_lingering_list(md_ctx *ctx, PyObject *result) {
     if (ctx->line_has_content || ctx->in_cell || md_on_line(ctx) || ctx->prefix.len != ctx->list_end_prefix ||
         md_lead_continues(ctx) || !md_list_lingers(ctx)) {
@@ -11540,7 +11538,7 @@ static TH_NOINLINE void md_end_lingering_list(md_ctx *ctx, PyObject *result) {
             column = character == '\t' ? column + 4 - column % 4 : column + 1;
         } else {
             /* a list marker and the space after it take two columns at least */
-            if (column - ctx->prefix.len >= 2 && character != '<') {
+            if (column - ctx->prefix.len >= 2) {
                 md_puts8(&ctx->out, "<!---->");
                 md_newline(ctx);
             }
@@ -11742,28 +11740,11 @@ static TH_NOINLINE void md_leave_converter(md_ctx *ctx, md_frame *frame) {
         mark_count = md_result_origins(result, content, children, child_origin_count, own, &marks, room);
     }
     int handed_back = result == content; /* the converter's own text is none */
-    Py_ssize_t place = -2;
-    int quiet = 0;
-    int own_lt =
-        (seen & MD_RESULT_LT) ? md_result_own_lt(ctx, result, content, marks, mark_count, own, &place, &quiet) : 0;
-    /* a converter's `<` may open raw HTML around the writer's text, which needs to know where that text lies: without
-       marks of the traced kind, those of the result alone go in their room, which nothing else reads then */
-    Py_ssize_t html_count = !ctx->escape_prose || handed_back || own_lt <= 0 || quiet ? 0
-                            : mark_count == 0 ? md_html_origins(result, content, own, place, &marks, room)
-                                              : mark_count;
-    Py_DECREF(content);
-    if (own_lt < 0 || html_count < 0) {           /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
-        PyMem_Free(marks != room ? marks : NULL); /* GCOVR_EXCL_LINE: allocation-failure path */
-        Py_DECREF(result);                        /* GCOVR_EXCL_LINE: allocation-failure path */
-        ctx->failed = 1;                          /* GCOVR_EXCL_LINE: allocation-failure path */
-        return;                                   /* GCOVR_EXCL_LINE: allocation-failure path */
-    }
-    /* the `<` a converter at any depth wrote may leave raw HTML open past the outermost result it goes into */
-    ctx->lt_written |= own_lt > 0;
-    if (mark_count < 0) {  /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
-        Py_DECREF(result); /* GCOVR_EXCL_LINE: allocation-failure path */
-        ctx->failed = 1;   /* GCOVR_EXCL_LINE: allocation-failure path */
-        return;            /* GCOVR_EXCL_LINE: allocation-failure path */
+    if (mark_count < 0) {                /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        Py_DECREF(content);              /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_DECREF(result);               /* GCOVR_EXCL_LINE: allocation-failure path */
+        ctx->failed = 1;                 /* GCOVR_EXCL_LINE: allocation-failure path */
+        return;                          /* GCOVR_EXCL_LINE: allocation-failure path */
     }
     /* code spans the writer put in the children, which keep the origins traced, are checked against the converters'
        text around them only once the outermost result lands, and only where some of that text holds a backtick or
@@ -11789,6 +11770,27 @@ static TH_NOINLINE void md_leave_converter(md_ctx *ctx, md_frame *frame) {
             md_end_lingering_list(ctx, result);
         }
     }
+    /* a tag of the converter's opens an HTML block only at a line head, so the result is read where the writer put it:
+       after an earlier block, a block element's result starts a line of its own, while before placement the output
+       still ends on that block's last line */
+    Py_ssize_t place = -2;
+    int quiet = 0;
+    int own_lt =
+        (seen & MD_RESULT_LT) ? md_result_own_lt(ctx, result, content, marks, mark_count, own, &place, &quiet) : 0;
+    /* a converter's `<` may open raw HTML around the writer's text, which needs to know where that text lies: without
+       marks of the traced kind, those of the result alone go in their room, which nothing else reads then */
+    Py_ssize_t html_count = !ctx->escape_prose || handed_back || own_lt <= 0 || quiet ? 0
+                            : mark_count == 0 ? md_html_origins(result, content, own, place, &marks, room)
+                                              : mark_count;
+    Py_DECREF(content);
+    if (own_lt < 0 || html_count < 0) {           /* GCOVR_EXCL_BR_LINE: only an unforceable allocation fails */
+        PyMem_Free(marks != room ? marks : NULL); /* GCOVR_EXCL_LINE: allocation-failure path */
+        Py_DECREF(result);                        /* GCOVR_EXCL_LINE: allocation-failure path */
+        ctx->failed = 1;                          /* GCOVR_EXCL_LINE: allocation-failure path */
+        return;                                   /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    /* the `<` a converter at any depth wrote may leave raw HTML open past the outermost result it goes into */
+    ctx->lt_written |= own_lt > 0;
     /* only a result that holds the text it was handed holds a code block the writer fenced, which marks tell. The code
        spans go first: writing one as HTML takes its backticks off its line, which may then open a code fence, so the
        fences are read on the result as the spans leave it. Every later rewrite reads the result as these two leave it:
