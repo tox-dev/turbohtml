@@ -11005,8 +11005,8 @@ def test_list_item_keeps_its_blocks_past_whitespace(
     assert MarkdownIt("commonmark", {"html": True}).render(markdown) == rendered
 
 
-def test_indented_result_after_list_opening_with_lt_stays_in_it() -> None:
-    # ended there, the list would leave the converter's `<div>` to open an HTML block around the element's text
+def test_indented_result_after_list_opening_with_lt_ends_it() -> None:
+    # past the list the converter's `<div>` opens an HTML block, where the element's text gets character references
     converters: dict[str, Converter] = {
         "pre": lambda _element, text: f"   ```\n{text}",
         "p": lambda _element, text: f"  <div>{text}",
@@ -11014,7 +11014,7 @@ def test_indented_result_after_list_opening_with_lt_stays_in_it() -> None:
     markdown = parse("<ul><li><pre>c</pre></li></ul><p>&lt;img src=x onerror=f&gt;</p>").to_markdown(
         Markdown(converters=converters)
     )
-    assert markdown == "- \n     ```\n  c\n\n  <div>&#60;img src=x onerror=f>"
+    assert markdown == "- \n     ```\n  c\n\n<!---->\n  <div>&#60;img src=x onerror=f>"
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 
 

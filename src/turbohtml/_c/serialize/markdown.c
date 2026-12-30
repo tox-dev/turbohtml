@@ -11521,9 +11521,7 @@ static int md_list_lingers(md_ctx *ctx);
    laid out under the prefix the list was, whose first line with text opens with whitespace that reaches past the
    column every item's content starts at or past: there the line would go on in the list's last item, which the
    writer's own lines, never indented, leave. An empty comment on a line of its own ends the list (CommonMark 5.2),
-   and the whitespace then means what it does where the result was put. A line that opens with `<` stays in the list:
-   past its end the line may open an HTML block around the element's text, which a code block the item holds open
-   would take as code. */
+   and the whitespace then means what it does where the result was put. */
 static TH_NOINLINE void md_end_lingering_list(md_ctx *ctx, PyObject *result) {
     if (ctx->line_has_content || ctx->in_cell || md_on_line(ctx) || ctx->prefix.len != ctx->list_end_prefix ||
         md_lead_continues(ctx) || !md_list_lingers(ctx)) {
@@ -11540,7 +11538,7 @@ static TH_NOINLINE void md_end_lingering_list(md_ctx *ctx, PyObject *result) {
             column = character == '\t' ? column + 4 - column % 4 : column + 1;
         } else {
             /* a list marker and the space after it take two columns at least */
-            if (column - ctx->prefix.len >= 2 && character != '<') {
+            if (column - ctx->prefix.len >= 2) {
                 md_puts8(&ctx->out, "<!---->");
                 md_newline(ctx);
             }

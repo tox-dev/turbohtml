@@ -274,8 +274,7 @@ blank line. In both cases the content starts one column past the marker, where t
 An item that starts with a blank line ends at the next blank line and cannot interrupt a paragraph, so the writer puts
 no blank line after such a marker line, and writes an empty comment, ``<!---->``, in its whitespace under text. A
 returned line indented to where a list's last item holds content would go on in that item, so an empty comment line ends
-the list before it, unless the line opens with ``<``, which past the list could open an HTML block around the element's
-text.
+the list before it.
 
 The lines of an HTML block reach the page as written, so a tag that a returned block leaves open would take in the text
 after it: ``"<div title='"`` followed by the element text ``x' onclick=alert(1) y='`` puts an ``onclick`` attribute on
