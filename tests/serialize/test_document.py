@@ -1571,14 +1571,20 @@ def test_xml_tree_subtree_keeps_prefix_bound_above_it() -> None:
 
 
 def _prefixed_chain(count: int) -> Element:
-    node = _XML_E("o:p", {"o:a": "1"})
+    node = Element("o:p", attrs={"o:a": "1"})
     for index in range(count):
-        node = _XML_E("q:r", {"xmlns:o": f"urn:{index}"}, _XML_E("o:p", node))
+        node = Element("q:r", attrs={"xmlns:o": f"urn:{index}"}, children=[Element("o:p", children=[node])])
     return node
 
 
 def _prefixed_siblings(count: int) -> Element:
-    return _XML_E("div", *(_XML_E("q:r", {"xmlns:o": "urn:o"}, _XML_E("o:p", {"o:a": "1"})) for _ in range(count)))
+    return Element(
+        "div",
+        children=[
+            Element("q:r", attrs={"xmlns:o": "urn:o"}, children=[Element("o:p", attrs={"o:a": "1"})])
+            for _ in range(count)
+        ],
+    )
 
 
 @pytest.mark.parametrize(
@@ -1847,7 +1853,7 @@ def test_xml_attribute_name_unicode(name: str, expected: str) -> None:
     ],
 )
 def test_xml_attribute_name_colons(name: str, expected: str) -> None:
-    assert _in_xml(_XML_E("p", {"xmlns:a": "urn:a", name: "v"})).serialize(_XML) == expected
+    assert _in_xml(Element("p", attrs={"xmlns:a": "urn:a", name: "v"})).serialize(_XML) == expected
 
 
 @pytest.mark.parametrize(
@@ -1860,7 +1866,7 @@ def test_xml_attribute_name_colons(name: str, expected: str) -> None:
     ],
 )
 def test_xml_unicode_attribute_name_colons(name: str, expected: str) -> None:
-    node = _in_xml(_XML_E("p", {"xmlns:a": "urn:a", "xmlns:é": "urn:e", name: "v"}))
+    node = _in_xml(Element("p", attrs={"xmlns:a": "urn:a", "xmlns:é": "urn:e", name: "v"}))
     assert node.serialize(_XML) == expected
 
 
@@ -1874,7 +1880,7 @@ def test_xml_unicode_attribute_name_colons(name: str, expected: str) -> None:
     ],
 )
 def test_xml_element_name_colons(name: str, expected: str) -> None:
-    assert _in_xml(_XML_E(name, {"xmlns:a": "urn:a"})).serialize(_XML) == expected
+    assert _in_xml(Element(name, attrs={"xmlns:a": "urn:a"})).serialize(_XML) == expected
 
 
 @pytest.mark.parametrize("name", ["a:b", "h:script"])
@@ -2195,12 +2201,13 @@ _XMLNS_NS: Final[str] = "http://www.w3.org/2000/xmlns/"
         ),
     ],
 )
-def test_built_xml_inner_xml_namespace_declaration_bindings(
+def test_built_inner_xml_namespace_declaration_bindings(
     children: list[tuple[str, dict[str, str]]], expected: str
 ) -> None:
+    # Element() builds an element whose xmlns attributes declare once it is in an XML tree
     holder = parse_xml("<w/>").root
     assert holder is not None
-    holder.append(_XML_E("div", *starmap(_XML_E, children)))
+    holder.append(Element("div", children=list(starmap(Element, children))))
     output = holder.children[0].inner_xml
     assert output == expected
     parse_xml(f"<r>{output}</r>")

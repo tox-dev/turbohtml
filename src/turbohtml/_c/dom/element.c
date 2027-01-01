@@ -3423,6 +3423,8 @@ static PyObject *element_construct(PyTypeObject *type, PyObject *tag, PyObject *
     if (element == NULL) {
         return NULL;
     }
+    /* built: its xmlns attributes declare once it is in an XML tree */
+    th_node_note_html_attrs(tree_of(element), ((NodeObject *)element)->node);
     if (children != NULL && children != Py_None && append_build_children(element, tag, children) < 0) {
         Py_DECREF(element);
         return NULL;
@@ -4848,7 +4850,7 @@ static int xml_resolve_declarations(th_tree *tree, th_node *context, PyObject *d
     for (th_node *scope = context; remaining > 0 && scope != NULL && scope->type == TH_NODE_ELEMENT;
          scope = scope->parent) {
         TH_WORK_STEP();
-        /* an element an HTML tree made declares nothing */
+        /* an element an HTML parse made declares nothing */
         Py_ssize_t resolved = scope->html_attrs ? 0
                               : scope->attr_count <= remaining
                                   ? scan_scope_declarations(tree, scope, declarations)
@@ -5225,7 +5227,13 @@ static PyObject *build_tagged(module_state *state, PyObject *tag, PyObject *mapp
         return NULL;
     }
     PyObject *element = make_element((PyTypeObject *)state->element_type, tag, attrs, xml, 0);
-    if (element == NULL || count == first) {
+    if (element == NULL) {
+        return NULL;
+    }
+    if (!xml) { /* built: its xmlns attributes declare once it is in an XML tree, as an XML tree's element's do */
+        th_node_note_html_attrs(tree_of(element), ((NodeObject *)element)->node);
+    }
+    if (count == first) {
         return element;
     }
     uint16_t atom = ((NodeObject *)element)->node->atom;

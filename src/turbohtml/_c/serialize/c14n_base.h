@@ -5,6 +5,36 @@
 #include "serialize/internal.h"
 #include "url/url.h"
 
+/* Whether a namespace URI is absolute: an empty one, a urn: or http(s): one, or one with a scheme before its colon. */
+static int c14n_absolute_uri(const Py_UCS4 *uri, Py_ssize_t len) {
+    if (len == 0) {
+        return 1;
+    }
+    if (len >= 4 && uri[0] == 'u' && uri[1] == 'r' && uri[2] == 'n' && uri[3] == ':') {
+        return 1;
+    }
+    if (len >= 5 && uri[0] == 'h' && uri[1] == 't' && uri[2] == 't' && uri[3] == 'p' &&
+        (uri[4] == ':' || (len >= 6 && uri[4] == 's' && uri[5] == ':'))) {
+        return 1;
+    }
+    Py_UCS4 first = uri[0] | 0x20;
+    if (first < 'a' || first > 'z') {
+        return 0;
+    }
+    for (Py_ssize_t index = 1; index < len; index++) {
+        TH_WORK_STEP();
+        Py_UCS4 character = uri[index] | 0x20;
+        if (character == ':') {
+            return 1;
+        }
+        if ((character < 'a' || character > 'z') && (character < '0' || character > '9') && character != '+' &&
+            character != '-' && character != '.') {
+            return 0;
+        }
+    }
+    return 0;
+}
+
 /* Exclusive canonicalization declares a namespace on every element that uses it below one that does not, and an
    element written in place of a left-out one carries that one's declarations, so a long URI above many short elements
    multiplies the output. The rest of the output funds these copies as it funds the inner XML ones (dom/tree.h). Returns
@@ -19,6 +49,10 @@ static int c14n_ns_copy_funded_at(const sbuf *out, Py_ssize_t copied, Py_ssize_t
                  "characters plus %d per character of other output",
                  TH_XML_NS_BASE, TH_XML_NS_PER_CHAR);
     return 0;
+}
+
+static int c14n_ns_copy_funded(const sbuf *out, Py_ssize_t copied, Py_ssize_t cost) {
+    return c14n_ns_copy_funded_at(out, copied, cost, out->len);
 }
 
 static const th_node_attr *c14n_base_attribute(th_tree *tree, const th_node *node) {

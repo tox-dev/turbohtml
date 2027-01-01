@@ -159,9 +159,11 @@ struct th_node {
        to follow a th_shadow. */
     uint8_t left_stack : 1;
     uint8_t shadow_copied : 1; /* During shadow compaction prev_sibling points at the copy. */
-    /* Element of an XML tree that an HTML tree made, set when a copy brings it in (copy_node_shallow, on a node no
-       other thread sees yet) and kept by copies into other XML trees: the HTML parser fixed its namespaces, so an xmlns
-       or xmlns:P attribute on it declares nothing, including one set later. */
+    /* In an XML tree, an element an HTML parse made: the parser fixed its namespaces, so an xmlns or xmlns:P attribute
+       on it declares nothing, including one set later. In any other tree, an element Element() or ElementMaker built,
+       whose xmlns attributes declare once it is in an XML tree. The parser leaves it clear and the builders set it;
+       copy_node_shallow inverts it into an XML tree from another kind and clears it out of one, each time on a node no
+       other thread sees yet. Only XML readers act on it. */
     uint8_t html_attrs : 1;
     /* Character data: log2 of a capacity the buffer at text has, zero when none is known. insert_text, th_node_set_data
        and normalize write within it in place, so a node that shares its buffer with another, or whose text no longer
@@ -371,11 +373,12 @@ int th_tree_has_xml_ns(const th_tree *tree);
    th_tree_note_foreign said so. A tree without one never held such an element. */
 int th_tree_has_foreign(const th_tree *tree);
 void th_tree_note_foreign(th_tree *tree);
-/* Whether an XML tree may hold an element with the html_attrs marker: a copy came from an HTML tree or from a tree that
-   may. A tree without one holds no such element. */
+/* Whether tree may hold an element with th_node.html_attrs set. A tree without one holds no such element. */
 int th_tree_has_html_attrs(const th_tree *tree);
-/* Give node, an element of XML tree `tree` no other thread sees yet, the html_attrs marker. */
+/* Set th_node.html_attrs on node, an element of `tree` no other thread sees yet. */
 void th_node_note_html_attrs(th_tree *tree, th_node *node);
+/* Clear th_node.html_attrs in the subtree of root, for a tree about to turn from another kind into XML. */
+void th_tree_clear_html_attrs(th_tree *tree, th_node *root);
 /* Whether the HTML parser leaves SVG or MathML content at a start tag for element, whose reparsed tag atom is atom: a
    breakout tag name, or a font with color, face or size. */
 int th_foreign_breakout(th_tree *tree, th_node *element, uint16_t atom);

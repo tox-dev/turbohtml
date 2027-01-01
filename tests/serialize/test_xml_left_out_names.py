@@ -21,6 +21,7 @@ _SVG: Final[str] = "{http://www.w3.org/2000/svg}"
 _MATHML: Final[str] = "{http://www.w3.org/1998/Math/MathML}"
 _XLINK_HREF: Final[str] = "{http://www.w3.org/1999/xlink}href"
 _XML_E: Final[ElementMaker] = ElementMaker(xml=True)
+_E: Final[ElementMaker] = ElementMaker()
 
 _SERIALIZERS: Final[tuple[pytest.ParameterSet, ...]] = (
     pytest.param(lambda node: node.serialize(Html(xml=True)), id="serialize"),
@@ -122,13 +123,10 @@ _HTML_CASES: Final[tuple[pytest.ParameterSet, ...]] = (
 _XML_CASES: Final[tuple[pytest.ParameterSet, ...]] = (
     pytest.param(
         lambda: _under_xml(
-            _XML_E(
+            Element(
                 "1a",
                 {"xmlns:p": "urn:p", "xmlns": "urn:b"},
-                _XML_E("p:x"),
-                _XML_E("y", _XML_E("z")),
-                _XML_E("q:z"),
-                _XML_E("div"),
+                children=[Element("p:x"), Element("y", children=[Element("z")]), Element("q:z"), Element("div")],
             )
         ),
         [
@@ -144,19 +142,23 @@ _XML_CASES: Final[tuple[pytest.ParameterSet, ...]] = (
     ),
     pytest.param(
         lambda: _under_xml(
-            _XML_E(
+            Element(
                 "1a",
                 {"xmlns:p": "urn:outer"},
-                _XML_E("2b", {"xmlns:p": "urn:inner"}, _XML_E("p:x")),
-                _XML_E("p:y"),
-                _XML_E("p:w", {"xmlns:p": "urn:r"}),
+                children=[
+                    Element("2b", {"xmlns:p": "urn:inner"}, children=[Element("p:x")]),
+                    Element("p:y"),
+                    Element("p:w", {"xmlns:p": "urn:r"}),
+                ],
             )
         ),
         [("{urn:a}r", []), ("{urn:a}s", []), ("{urn:inner}x", []), ("{urn:outer}y", []), ("{urn:r}w", [])],
         id="redeclared-in-left-out-run",
     ),
     pytest.param(
-        lambda: _left_out_in_xml(_XML_E("1a", {"xmlns:p": "urn:p", "xmlns": "urn:b"}, _XML_E("p:x"), _XML_E("y"))),
+        lambda: _left_out_in_xml(
+            Element("1a", {"xmlns:p": "urn:p", "xmlns": "urn:b"}, children=[Element("p:x"), Element("y")])
+        ),
         [("{urn:p}x", []), ("{urn:b}y", [])],
         id="left-out-root-in-xml-tree",
     ),
@@ -193,7 +195,7 @@ def _below_a_run(declarations: dict[str, str], markup: str, *children: Element) 
     # the moved element's own xmlns attributes declare nothing, so what is below it takes the run's bindings
     moved = parse(markup).select_one("body > *")
     assert moved is not None
-    run = _XML_E("1a", declarations)
+    run = _E("1a", declarations)
     run.append(moved)
     for child in children:
         moved.append(child)
@@ -205,33 +207,33 @@ def _below_a_run(declarations: dict[str, str], markup: str, *children: Element) 
     ("children", "expected"),
     [
         pytest.param(
-            lambda: _XML_E(
+            lambda: _E(
                 "1a",
                 {"xmlns:p": "urn:p", "xmlns:e": "", "class": "c"},
-                _XML_E("p:x", "t"),
-                _XML_E("p:y", {"xmlns:p": "urn:own"}),
+                _E("p:x", "t"),
+                _E("p:y", {"xmlns:p": "urn:own"}),
             ),
             [("w", []), ("{urn:p}x", []), ("{urn:own}y", [])],
             id="prefix",
         ),
         pytest.param(
-            lambda: _XML_E(
+            lambda: _E(
                 "div",
                 {"xmlns:p": "urn:p"},
-                _XML_E(
+                _E(
                     "1a",
                     {"xmlns:p": "urn:outer"},
-                    _XML_E("1c", {"xmlns:p": "urn:inner"}, _XML_E("p:x")),
-                    _XML_E("p:y"),
+                    _E("1c", {"xmlns:p": "urn:inner"}, _E("p:x")),
+                    _E("p:y"),
                 ),
-                _XML_E("1e", {"xmlns:p": "urn:leaf"}),
-                _XML_E("p:z"),
+                _E("1e", {"xmlns:p": "urn:leaf"}),
+                _E("p:z"),
             ),
             [("w", []), ("div", []), ("{urn:inner}x", []), ("{urn:outer}y", []), ("{urn:p}z", [])],
             id="nested-run-redeclares",
         ),
         pytest.param(
-            lambda: _XML_E("div", {"xmlns:p": "urn:p"}, _XML_E("1a", {"xmlns:p": "urn:p"}, _XML_E("p:x"))),
+            lambda: _E("div", {"xmlns:p": "urn:p"}, _E("1a", {"xmlns:p": "urn:p"}, _E("p:x"))),
             [("w", []), ("div", []), ("{urn:p}x", [])],
             id="run-repeats-the-binding-in-scope",
         ),
@@ -277,7 +279,7 @@ def test_child_of_a_left_out_element_writes_its_binding_over_an_empty_declaratio
     # xmlns:1 are left out, and it takes the run's binding
     holder = parse_xml("<w/>").root
     assert holder is not None
-    holder.append(_XML_E("1a", {"xmlns:p": "urn:p"}, _XML_E("p:x", {"xmlns:p": "", "xmlns:1": "urn:x"})))
+    holder.append(_E("1a", {"xmlns:p": "urn:p"}, _E("p:x", {"xmlns:p": "", "xmlns:1": "urn:x"})))
     assert _names(write(holder)) == [("w", []), ("{urn:p}x", [])]
 
 
@@ -358,7 +360,7 @@ def test_canonicalize_follows_a_renamed_element(
     ],
 )
 def test_inner_xml_binds_what_a_left_out_child_declares(inner: Callable[[Node], str]) -> None:
-    left_out = _XML_E("1a", {"xmlns:p": "urn:p"}, _XML_E("p:x"), _XML_E("q:y"))
+    left_out = Element("1a", {"xmlns:p": "urn:p"}, children=[Element("p:x"), Element("q:y")])
     _under_xml(left_out)
     holder = left_out.parent
     assert holder is not None
@@ -374,11 +376,22 @@ def test_foreign_child_of_left_out_xml_element_keeps_its_namespace() -> None:
 
 def test_serialize_xml_skips_declarations_a_child_has_or_cannot_use() -> None:
     declarations = {f"xmlns:n{index:02}": f"urn:n{index}" for index in range(20)}
-    own = {"xmlns:n07": "urn:own", "xmlns:zz": "urn:zz", "xmlns:aa": "urn:aa", "xmlns:n0x": "urn:0x"}
-    run = _XML_E(
+    run = Element(
         "1a",
         {**declarations, "xmlns:nn": "urn:nn", "xmlns:xlink": "urn:other", "xmlns:e": ""},
-        _XML_E("2b", {"xmlns:n05": "urn:inner"}, _XML_E("n05:x", own, "t")),
+        children=[
+            Element(
+                "2b",
+                {"xmlns:n05": "urn:inner"},
+                children=[
+                    Element(
+                        "n05:x",
+                        {"xmlns:n07": "urn:own", "xmlns:zz": "urn:zz", "xmlns:aa": "urn:aa", "xmlns:n0x": "urn:0x"},
+                        children=[Text("t")],
+                    )
+                ],
+            )
+        ],
     )
     names = _names(_under_xml(run).serialize(Html(xml=True)))
     assert names == [("{urn:a}r", []), ("{urn:a}s", []), ("{urn:inner}x", [])]
@@ -396,10 +409,10 @@ def test_deep_left_out_run_keeps_the_outermost_declaration(write: Callable[[Node
 
 
 def _deep_left_out_run(depth: int) -> Element:
-    node = _XML_E("p:x")
+    node = Element("p:x")
     for level in range(depth):
-        node = _XML_E(f"{level}d", {f"xmlns:d{level}": f"urn:d{level}"}, node)
-    return _XML_E("0e", {"xmlns:p": "urn:p"}, node)
+        node = Element(f"{level}d", {f"xmlns:d{level}": f"urn:d{level}"}, children=[node])
+    return Element("0e", {"xmlns:p": "urn:p"}, children=[node])
 
 
 @pytest.mark.parametrize(
@@ -412,7 +425,7 @@ def _deep_left_out_run(depth: int) -> Element:
 def test_serialize_xml_refuses_declaration_copies_past_their_allowance(write: Callable[[Node], str]) -> None:
     declarations = {f"xmlns:n{index}": f"urn:{'x' * 60}{index}" for index in range(64)}
     with pytest.raises(ValueError, match="elements left out for their names exceed the allowance"):
-        write(_under_xml(_XML_E("1a", declarations, *(_XML_E("i") for _ in range(64)))))
+        write(_under_xml(_E("1a", declarations, *(_E("i") for _ in range(64)))))
 
 
 def test_xslt_reports_declaration_copies_past_their_allowance() -> None:
@@ -469,6 +482,6 @@ def test_escaped_declaration_copies_count_toward_allowance() -> None:
     # each child's text funds less than its escaped copies add and more than the unescaped estimate leaves out, so the
     # allowance runs out between the estimate and the escaped count
     declarations = {f"xmlns:n{index}": "&" * 300 for index in range(5)}
-    page = _under_xml(_XML_E("1a", declarations, *(_XML_E("i", "x" * 50) for _ in range(32))))
+    page = _under_xml(_E("1a", declarations, *(_E("i", "x" * 50) for _ in range(32))))
     with pytest.raises(ValueError, match="elements left out for their names exceed the allowance"):
         page.serialize(Html(xml=True))

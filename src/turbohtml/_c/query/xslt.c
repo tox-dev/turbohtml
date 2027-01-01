@@ -3223,8 +3223,14 @@ static inline int colon_named(const th_node *node) {
            name_is_prefixed(node->text, node->text_len);
 }
 
+/* Whether element's xmlns attributes declare nothing: it is in an XML tree and an HTML parse made it. The source,
+   result and result-fragment trees of a transform can be of another kind, where the bit marks a built element. */
+static int declares_nothing(th_tree *tree, const th_node *element) {
+    return element->html_attrs && th_tree_is_xml(tree);
+}
+
 static const th_node_attr *xmlns_decl(th_tree *tree, const th_node *element) {
-    for (Py_ssize_t index = 0; !element->html_attrs && index < element->attr_count; index++) {
+    for (Py_ssize_t index = 0; !declares_nothing(tree, element) && index < element->attr_count; index++) {
         TH_WORK_STEP();
         Py_ssize_t name_len = 0;
         const char *name = th_attr_name(tree, element->attrs[index].name_atom, &name_len);
@@ -3373,7 +3379,7 @@ static int is_xmlns_name(const char *name, Py_ssize_t name_len) {
 }
 
 static int declares_namespace(th_tree *tree, const th_node *node) {
-    for (Py_ssize_t index = 0; !node->html_attrs && index < node->attr_count; index++) {
+    for (Py_ssize_t index = 0; !declares_nothing(tree, node) && index < node->attr_count; index++) {
         Py_ssize_t name_len = 0;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
         if (is_xmlns_name(name, name_len)) {
@@ -3473,7 +3479,7 @@ static int copy_namespace_node(engine *eng, th_node *out_parent, th_node *copy, 
    declarations. */
 static int copy_declared(engine *eng, th_node *out_parent, th_node *copy, th_node *src, th_node *node, int verbatim,
                          match_set *seen, xslt_scope_memo *cache) {
-    for (Py_ssize_t index = 0; !node->html_attrs && index < node->attr_count; index++) {
+    for (Py_ssize_t index = 0; !declares_nothing(eng->src_tree, node) && index < node->attr_count; index++) {
         const th_node_attr *decl = &node->attrs[index];
         Py_ssize_t name_len = 0;
         const char *name = th_attr_name(eng->src_tree, decl->name_atom, &name_len);
@@ -6056,7 +6062,7 @@ static int number_uri_id(xslt_number_index *index, const Py_UCS4 *text, Py_ssize
 }
 
 static int number_namespace_enter(xslt_number_index *index, th_tree *tree, const th_node *node) {
-    for (Py_ssize_t offset = 0; !node->html_attrs && offset < node->attr_count; offset++) {
+    for (Py_ssize_t offset = 0; !declares_nothing(tree, node) && offset < node->attr_count; offset++) {
         const th_node_attr *attr = &node->attrs[offset];
         Py_ssize_t length;
         const char *name = th_attr_name(tree, attr->name_atom, &length);
@@ -6250,7 +6256,7 @@ static int declaration_climb(th_tree *tree, th_node *node, const char *prefix, P
         if (steps > XSLT_CLIMB_STEPS) {
             return -1;
         }
-        for (Py_ssize_t index = 0; !node->html_attrs && index < node->attr_count; index++) {
+        for (Py_ssize_t index = 0; !declares_nothing(tree, node) && index < node->attr_count; index++) {
             Py_ssize_t name_len;
             const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
             if (name_len == prefix_len + 6 && memcmp(name, "xmlns:", 6) == 0 &&
@@ -6365,7 +6371,7 @@ static int declarations_index_build(xslt_declarations *decls, th_tree *tree) {
         if (th_node_map_insert(&decls->positions, node, position) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
             goto done;                                                   /* GCOVR_EXCL_LINE */
         }
-        for (Py_ssize_t index = 0; !node->html_attrs && index < node->attr_count; index++) {
+        for (Py_ssize_t index = 0; !declares_nothing(tree, node) && index < node->attr_count; index++) {
             Py_ssize_t name_len;
             const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
             if (name_len <= 6 || memcmp(name, "xmlns:", 6) != 0) {
@@ -6490,8 +6496,8 @@ static int declarations_lookup(xslt_declarations *decls, th_tree *indexed, th_no
         if (cached != 0) {
             break;
         }
-        if (!stop->html_attrs && own_attr(indexed, stop, atom, &found) < 0) { /* GCOVR_EXCL_BR_LINE: allocation */
-            return -1;                                                        /* GCOVR_EXCL_LINE */
+        if (!declares_nothing(indexed, stop) && own_attr(indexed, stop, atom, &found) < 0) { /* GCOVR_EXCL_BR_LINE */
+            return -1;                                                                       /* GCOVR_EXCL_LINE */
         }
         if (found != NULL) {
             break;
@@ -8492,7 +8498,7 @@ static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, cons
                        : defer_attribute(eng, out_parent, name, name_len, attr->value, attr->value_len);
         }
     } else if (is_xmlns_name(name, name_len)) {
-        /* in an XML tree only an element an HTML tree made shows one on its attribute axis, and it declares nothing */
+        /* in an XML tree only an element an HTML parse made shows one on its attribute axis, and it declares nothing */
         return result_method(eng) == OUT_XML
                    ? 0
                    : defer_attribute(eng, out_parent, name, name_len, attr->value, attr->value_len);
@@ -10671,7 +10677,7 @@ static int drop_clashing_names(engine *eng, th_node *element, th_node_attr *save
 /* Rewrites the attributes of result element `element` in their order. Placing a copy from an HTML parse (settle 0), it
    drops each name XML output cannot write when `method` is xml, and otherwise puts DEFERRED_MARK before it. Settling
    (settle 1), it takes each mark off, keeping the name only where the html method writes it, and sets *unwrap when XML
-   output unwraps the element. Placing a copy of an element an HTML tree made in an XML tree (colons 0), whose names
+   output unwraps the element. Placing a copy of an element an HTML parse made in an XML tree (colons 0), whose names
    with a colon the XML tree's declarations resolve, it rewrites only xmlns and xmlns:p. memo is
    copied_xmlns_writable's. Returns -1 on allocation failure. */
 static int rewrite_html_names(engine *eng, th_node *element, int method, int settle, int colons, th_node_map *memo,
@@ -10793,7 +10799,7 @@ static int place_html_names(engine *eng, th_node *copy, int method) {
 }
 
 /* Treats the xmlns and xmlns:p names of copy, a deep copy of source node `src` of an XML tree, as copy_attribute treats
-   one copied alone, on each element an HTML tree made, under `method`, read before the copy joined the result. */
+   one copied alone, on each element an HTML parse made, under `method`, read before the copy joined the result. */
 static int place_marked_names(engine *eng, th_node *copy, th_node *src, int method) {
     for (th_node *node = copy, *from = src; node != NULL;
          node = preorder_next(node, copy), from = preorder_next(from, src)) {
@@ -11514,7 +11520,11 @@ static PyObject *serialize_markup(engine *eng, th_node *root) {
             return NULL;                /* GCOVR_EXCL_LINE */
         }
     }
-    /* The default output method depends on the completed result's root element. */
+    /* The default output method depends on the completed result's root element. A copy of an element built in the
+       source is one the transform made in the result, so it must not read as HTML-made once the tree turns XML. */
+    if (opts.xml && th_tree_has_html_attrs(eng->out_tree)) {
+        th_tree_clear_html_attrs(eng->out_tree, root);
+    }
     th_tree_set_xml(eng->out_tree, opts.xml);
     if (eng->output_method == OUT_HTML) {
         opts.inject_meta = 1;

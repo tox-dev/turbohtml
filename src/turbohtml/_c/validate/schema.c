@@ -1548,7 +1548,9 @@ static void ns_undo_push(th_schema *schema, Py_ssize_t index) {
 static Py_ssize_t ns_scope_enter(th_schema *schema, th_tree *tree, th_node *element) {
     nsscope *scope = &schema->ns;
     Py_ssize_t mark = scope->undo_count;
-    for (Py_ssize_t position = element->html_attrs ? -1 : element->attr_count - 1; position >= 0; position--) {
+    /* an element an HTML parse made declares nothing in an XML tree; in another the bit marks a built one */
+    int html_made = element->html_attrs && th_tree_is_xml(tree);
+    for (Py_ssize_t position = html_made ? -1 : element->attr_count - 1; position >= 0; position--) {
         TH_WORK_STEP();
         Py_ssize_t alen = 0;
         const char *abytes = th_attr_name(tree, element->attrs[position].name_atom, &alen);

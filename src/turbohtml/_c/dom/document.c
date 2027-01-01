@@ -3355,6 +3355,23 @@ static PyType_Spec stream_spec = {
     .slots = stream_slots,
 };
 
+/* Whether a pickle records the th_node.html_attrs of element: always in an XML tree, and in another tree only where
+   element has an xmlns or xmlns:P attribute, the one case the bit changes once it moves into an XML tree. Any other
+   element of an HTML tree keeps the record older releases load. */
+static int pickle_keeps_origin(th_tree *tree, const th_node *element) {
+    if (th_tree_is_xml(tree)) {
+        return 1;
+    }
+    for (Py_ssize_t position = 0; position < element->attr_count; position++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(tree, element->attrs[position].name_atom, &name_len);
+        if (name_len >= 5 && memcmp(name, "xmlns", 5) == 0 && (name_len == 5 || name[5] == ':')) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* The pickle payload for this node: the leaf data, the element tag and attribute
    dict, the doctype identifiers, the document's quirks mode, None for a fragment, or
    (host, mode) for a shadow root. A document or fragment carries its children like an
@@ -3381,8 +3398,9 @@ static PyObject *node_pickle_data(PyObject *self, th_node *node) {
         if (attrs == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             return NULL;     /* GCOVR_EXCL_LINE: allocation-failure path */
         }
-        if (node->html_attrs) {
-            /* an element an HTML tree made keeps attributes that declare nothing (th_node.html_attrs) */
+        if (node->html_attrs && pickle_keeps_origin(tree_of(self), node)) {
+            /* th_node.html_attrs: in an XML tree an element an HTML parse made, whose xmlns attributes declare
+               nothing; in another tree a built one, whose xmlns attributes declare once it moves into an XML tree */
             return Py_BuildValue("(NNii)", element_get_tag(self, NULL), attrs, (int)node->ns, 1);
         }
         if (node->ns == TH_NS_HTML) {
@@ -3686,9 +3704,9 @@ static PyObject *reconstruct_node(PyObject *module, module_state *state, int kin
             if (ns != TH_NS_HTML) {
                 th_tree_note_foreign(tree_of(node));
             }
-            /* in an XML tree only an element an HTML tree made has a foreign namespace, which older pickles leave
+            /* in an XML tree only an element an HTML parse made has a foreign namespace, which older pickles leave
                unmarked */
-            if (xml && (html_attrs || ns != TH_NS_HTML)) {
+            if (html_attrs || (xml && ns != TH_NS_HTML)) {
                 th_node_note_html_attrs(tree_of(node), ((NodeObject *)node)->node);
             }
         }

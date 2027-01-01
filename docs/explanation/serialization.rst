@@ -120,12 +120,14 @@ element and its descendants, written or left out, and part of the tree keeps the
 ``xmlns`` is never an element's prefix.
 
 Elements an HTML parse or :class:`~turbohtml.Element` made keep their names when they move into a
-:func:`~turbohtml.parse_xml` tree, and the namespaces the HTML parser fixed. Their ``xmlns`` and ``xmlns:`` attributes
-declare nothing there, for them or for the XML elements later put below them, so the writers leave them out as in an
-HTML tree, and an SVG or MathML element declares its own namespace. An attribute that "adjust foreign attributes" put in
-XLink stays there: its element declares ``xmlns:xlink`` itself, whatever an ancestor binds the prefix to. Their other
-``xml:`` and ``xlink:`` names and element names with a colon are still read through the declarations in scope, which
-XPath reads only when the tree holds a declaration of its own, so the two can disagree about those.
+:func:`~turbohtml.parse_xml` tree. Those an HTML parse made also keep the namespaces the parser fixed: their ``xmlns``
+and ``xmlns:`` attributes declare nothing there, for them or for the XML elements later put below them, so the writers
+leave them out as in an HTML tree, and an SVG or MathML element declares its own namespace. An attribute that "adjust
+foreign attributes" put in XLink stays there: its element declares ``xmlns:xlink`` itself, whatever an ancestor binds
+the prefix to. An element :class:`~turbohtml.Element` or :class:`~turbohtml.build.ElementMaker` built has no namespaces
+fixed, so the writers read its ``xmlns:`` attributes as declarations. The other ``xml:`` and ``xlink:`` names and
+element names with a colon are read through the declarations in scope, which XPath reads only when the tree holds a
+declaration of its own, so the two can disagree about those.
 
 **********************
  Minifying JavaScript

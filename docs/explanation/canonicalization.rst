@@ -77,6 +77,7 @@ goes for an ``xml:`` or ``xlink:`` name the parser left in no namespace, such as
 
 An element moved from an HTML parse into a :func:`~turbohtml.parse_xml` tree keeps these bindings: an SVG or MathML
 element renders its own namespace whatever the declarations around it say, and its ``xmlns`` attributes declare nothing.
+An element :class:`~turbohtml.Element` built declares through its ``xmlns:`` attributes as in the serializer.
 
 In an XML tree, inclusive canonicalization retains other valid prefix declarations, even when no element or attribute
 uses them. Exclusive canonicalization renders a prefix where a name uses it or where ``inclusive_ns_prefixes`` requests

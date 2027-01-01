@@ -759,7 +759,7 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attrs[at].name_atom, &name_len);
         int declaration = ns_is_declaration(name, name_len);
-        /* on an element an HTML tree made, an xmlns:P attribute is one name in no namespace */
+        /* on an element an HTML parse made, an xmlns:P attribute is one name in no namespace */
         const char *attr_colon = declaration && node->html_attrs ? NULL : memchr(name, ':', (size_t)name_len);
         const char *attr_local = name;
         Py_ssize_t attr_local_len = name_len;
@@ -1301,7 +1301,7 @@ static int names_xmlns(const xn *step) {
 }
 
 /* Which declarations an element's attribute axis leaves out: an HTML element of an HTML tree has none, and an element
-   an HTML tree made keeps that tree's rule in an XML tree. */
+   an HTML parse made keeps that tree's rule in an XML tree. */
 static XP_STEP_INLINE int element_declarations(const step_match *match, const struct th_node *element) {
     int declarations =
         match->declarations == XP_DECLS_XML && element->html_attrs ? XP_DECLS_FOREIGN : match->declarations;

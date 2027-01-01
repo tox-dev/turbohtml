@@ -38,40 +38,6 @@ static int c14n_name_is_nsdecl(const char *name, Py_ssize_t len) {
     return (len == 5 && memcmp(name, "xmlns", 5) == 0) || (len > 6 && memcmp(name, "xmlns:", 6) == 0);
 }
 
-/* Whether a namespace URI is absolute: an empty one, a urn: or http(s): one, or one with a scheme before its colon. */
-static int c14n_absolute_uri(const Py_UCS4 *uri, Py_ssize_t len) {
-    if (len == 0) {
-        return 1;
-    }
-    if (len >= 4 && uri[0] == 'u' && uri[1] == 'r' && uri[2] == 'n' && uri[3] == ':') {
-        return 1;
-    }
-    if (len >= 5 && uri[0] == 'h' && uri[1] == 't' && uri[2] == 't' && uri[3] == 'p' &&
-        (uri[4] == ':' || (len >= 6 && uri[4] == 's' && uri[5] == ':'))) {
-        return 1;
-    }
-    Py_UCS4 first = uri[0] | 0x20;
-    if (first < 'a' || first > 'z') {
-        return 0;
-    }
-    for (Py_ssize_t index = 1; index < len; index++) {
-        TH_WORK_STEP();
-        Py_UCS4 character = uri[index] | 0x20;
-        if (character == ':') {
-            return 1;
-        }
-        if ((character < 'a' || character > 'z') && (character < '0' || character > '9') && character != '+' &&
-            character != '-' && character != '.') {
-            return 0;
-        }
-    }
-    return 0;
-}
-
-static int c14n_ns_copy_funded(const sbuf *out, Py_ssize_t copied, Py_ssize_t cost) {
-    return c14n_ns_copy_funded_at(out, copied, cost, out->len);
-}
-
 typedef struct {
     const char *prefix;
     Py_ssize_t prefix_len;
@@ -381,7 +347,7 @@ static int c14n_xml_carries_xlink(th_tree *tree, const th_node *element) {
 }
 
 /* Bind what the HTML parser fixed for element: the default namespace c14n_xml_fixed_default names, for an element an
-   HTML tree made instead of its xmlns attributes, which declare nothing. Returns 1 when element declares nothing more,
+   HTML parse made instead of its xmlns attributes, which declare nothing. Returns 1 when element declares nothing more,
    0 when its own declarations follow, and -1 on allocation failure. */
 static int c14n_xml_scope_fix(c14n_xml_scope *scope, th_tree *tree, const th_node *element, int inherited,
                               Py_ssize_t chain) {

@@ -1499,7 +1499,7 @@ static inline int ser_xml_adjusted_xlink(const char *name, Py_ssize_t name_len) 
     return 0;
 }
 
-/* Whether element, one an HTML tree made in an XML tree, is an SVG or MathML element carrying an attribute adjust
+/* Whether element, one an HTML parse made in an XML tree, is an SVG or MathML element carrying an attribute adjust
    foreign attributes put in XLink. Its own xmlns:xlink declares nothing, so its start tag declares XLink and no binding
    of the prefix from above reaches it or its descendants. */
 static inline int ser_xml_xlink_carrier(th_tree *tree, const th_node *element) {
@@ -2057,7 +2057,7 @@ static inline Py_ssize_t ser_clone_attrs_cost(th_tree *tree, const th_node *node
 int ser_option_refused(const sbuf *out, th_tree *tree, th_node *target);
 
 /* Whether the XML output leaves an attribute of element out: a name XML cannot hold, a namespace binding that would not
-   reparse, an xmlns or xmlns:P attribute an HTML tree made (in no namespace, it would read back as a declaration it is
+   reparse, an xmlns or xmlns:P attribute an HTML parse made (in no namespace, it would read back as a declaration it is
    not; Minify keeps the markup it was given), or a name whose prefix nothing binds. */
 static inline int ser_xml_attr_left_out(sbuf *out, th_tree *tree, const th_node *element, const char *name,
                                         Py_ssize_t name_len, const th_node_attr *attr, const th_serialize_opts *opts,

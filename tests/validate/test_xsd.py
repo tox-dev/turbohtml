@@ -17,7 +17,7 @@ from bench.ci import benchmarks
 from bench.core import OPERATIONS
 from bench.operations import INPUTS
 
-from turbohtml import Node, parse, parse_xml
+from turbohtml import Element, Node, Text, parse, parse_xml
 from turbohtml.validate import RelaxNG, SchemaValidationError, ValidationResult, XMLSchema
 
 if TYPE_CHECKING:
@@ -6798,6 +6798,12 @@ def test_xmlns_attribute_of_a_moved_html_element_declares_nothing() -> None:
     assert moved is not None
     instance.root.append(moved)
     assert XMLSchema(_ANY_ATTRIBUTES).is_valid(instance)
+
+
+def test_xmlns_attribute_of_a_built_element_declares_outside_an_xml_tree() -> None:
+    # only in an XML tree does the mark on a built element mean anything; here its xmlns binds as it always has
+    schema = f'<xs:schema {_XS} targetNamespace="urn:v"><xs:element name="v" type="xs:string"/></xs:schema>'
+    assert XMLSchema(schema).is_valid(Element("v", {"xmlns": "urn:v"}, children=[Text("y")]))
 
 
 @pytest.mark.parametrize("type_name", ["xs:Name", "xs:NCName", "xs:QName"])

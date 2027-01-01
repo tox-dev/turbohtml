@@ -1845,7 +1845,9 @@ SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_
         decls[kept++] = (ser_xml_run_decl){name, name_len, attr, index};
     }
     qsort(decls, (size_t)kept, sizeof(ser_xml_run_decl), ser_xml_run_decl_cmp);
-    for (Py_ssize_t position = 0; !node->html_attrs && position < node->attr_count; position++) {
+    /* in another kind of tree the bit marks a built element, whose declarations stand as any other's */
+    int html_made = tree->xml && node->html_attrs;
+    for (Py_ssize_t position = 0; !html_made && position < node->attr_count; position++) {
         const th_node_attr *attr = &node->attrs[position];
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attr->name_atom, &name_len);
@@ -1858,7 +1860,7 @@ SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_
             decls[found].attr = NULL; /* node's own declaration is written with its attributes */
         }
     }
-    if (node->html_attrs && ser_xml_xlink_carrier(tree, node)) {
+    if (html_made && ser_xml_xlink_carrier(tree, node)) {
         Py_ssize_t found = ser_xml_run_decl_find(decls, kept, "xmlns:xlink", 11);
         if (found < kept) {
             decls[found].attr = NULL; /* ser_xml_ns_decls bound the prefix to XLink on this start tag */

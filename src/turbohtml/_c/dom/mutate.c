@@ -73,6 +73,14 @@ void th_node_note_html_attrs(th_tree *tree, th_node *node) {
     tree->has_html_attrs = 1;
 }
 
+void th_tree_clear_html_attrs(th_tree *tree, th_node *root) {
+    for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
+        TH_WORK_STEP();
+        node->html_attrs = 0;
+    }
+    tree->has_html_attrs = 0;
+}
+
 void th_tree_note_foreign(th_tree *tree) {
     tree->has_foreign = 1;
 }
@@ -2366,7 +2374,10 @@ static th_node *copy_node_shallow(th_tree *dest, th_tree *src, th_node *src_node
             }
         }
     }
-    if (dest->xml && src_node->type == TH_NODE_ELEMENT && (src_node->html_attrs || !src->xml)) {
+    /* html_attrs reads "HTML-made" in an XML tree and "built" in any other: a copy out of another kind of tree into an
+       XML one inverts it, and one out of an XML tree into another kind leaves it clear */
+    if (src_node->type == TH_NODE_ELEMENT &&
+        (src->xml ? dest->xml && src_node->html_attrs : (int)src_node->html_attrs != dest->xml)) {
         node->html_attrs = 1;
         dest->has_html_attrs = 1;
     }
