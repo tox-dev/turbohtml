@@ -6,6 +6,303 @@
 
 .. towncrier release notes start
 
+.. _release-1-19-0:
+
+**********************
+ v1.19.0 (2026-12-29)
+**********************
+
+.. _release-1-19-0-changes:
+
+Changes
+=======
+
+- On HTML sources, copying ``namespace::*`` onto an element in no namespace now raises :exc:`ValueError`, as it does on
+  XML sources (XSLT erratum E25); copy ``namespace::*[name()]`` or create the element in the source's namespace
+  (:pr:`3306`) by :user:`gaborbernat`.
+- On HTML trees, XPath attribute tests in the XML or XLink namespace now match only names HTML puts there, on SVG and
+  MathML elements, so ``//@xml:base``, which HTML leaves in no namespace, matches nothing (:pr:`3291`) by
+  :user:`gaborbernat`.
+- ``namespace-uri()`` of an HTML element in an HTML tree is now the XHTML URI, and an XHTML-bound prefix matches it;
+  XPath filters comparing ``namespace-uri()`` with ``''`` no longer select HTML elements (:pr:`3295`) by
+  :user:`gaborbernat`.
+
+.. _release-1-19-0-fixed:
+
+Fixed
+=====
+
+- Build again on illumos, the BSDs and other platforms whose threads do not report their stack bounds: the JavaScript
+  minifier called a helper that exists only on Linux, macOS and Windows (:pr:`3319`) by :user:`gaborbernat`.
+  (:issue:`3294`)
+- A Markdown ``pre`` converter result that ends a ``textarea`` or another text element with an end tag such as
+  ``</textarea x>`` now gets a plain end tag as well, so CommonMark readers show the rest (:pr:`3302`) by
+  :user:`gaborbernat`.
+- A doctype bound to an XPath variable or returned by an extension function now raises ``ValueError``: the XPath data
+  model has no doctype node, and ``count()`` used to count it (:pr:`3288`) by :user:`gaborbernat`.
+- A node-set an XPath extension function returns is now in document order and holds each node once, so ``count()`` no
+  longer counts a repeated node, or two members of one text run, twice (:pr:`3288`) by :user:`gaborbernat`.
+- A restriction of an ``XMLSchema`` simple type that states no ``whiteSpace`` now keeps its base's, as Datatypes 4.1.5
+  requires; it fell back to the built-in type's and rejected values the base's collapse rule accepts (:pr:`3308`) by
+  :user:`gaborbernat`.
+- A schema whose ``targetNamespace`` is the XML Schema namespace can now use its own types by QName; a type there
+  sharing a built-in type's name is a compile error (:pr:`3290`) by :user:`gaborbernat`.
+- An SVG or MathML element moved from an HTML parse into a :func:`~turbohtml.parse_xml` tree, and its ``xlink:href``,
+  now keep their namespace for XPath and XSLT, matching the declaration the XML serializer writes (:pr:`3291`) by
+  :user:`gaborbernat`.
+- An XSLT result whose root is a copied HTML-parsed ``html`` element now defaults to the ``xml`` output method, as XSLT
+  1.0 section 16 asks for a namespaced root; ``<xsl:output method="html"/>`` still writes HTML (:pr:`3306`) by
+  :user:`gaborbernat`.
+- An ``xsl:attribute`` in XLink now replaces an ``xlink:href`` copied from an HTML parse onto the same element, rather
+  than adding a second ``href`` in XLink that left XML output not namespace-well-formed (:pr:`3291`) by
+  :user:`gaborbernat`.
+- An ``xsl:import`` path swapped for a symbolic link outside ``import_root`` raises :class:`ValueError` on FreeBSD and
+  NetBSD, as elsewhere, instead of :class:`OSError` (:pr:`3324`) by :user:`gaborbernat`.
+- An abstract element declaration in an ``XMLSchema`` content model now takes no child, as the Unique Particle
+  Attribution check already read it, so a child only it names fails the content model (:pr:`3308`) by
+  :user:`gaborbernat`.
+- Building from source uses a ``ninja`` already on the system and fetches the PyPI one only when there is none, so ``pip
+  install turbohtml`` works on illumos and other platforms without a PyPI ``ninja`` wheel (:pr:`3325`) by
+  :user:`gaborbernat`.
+- Deeply nested input on a thread with a small stack raises :class:`RecursionError` on illumos, FreeBSD, NetBSD and
+  OpenBSD, as on Linux, macOS and Windows, instead of crashing the process (:pr:`3324`) by :user:`gaborbernat`.
+- Markdown output keeps a code block written as raw HTML on the line of a converter's backtick run when a backtick after
+  it means the line opens no fence, not making the run a fence (:pr:`3298`) by :user:`gaborbernat`.
+- Markdown output keeps a code span as a backtick span inside a code fence that a converter's result left open, instead
+  of showing its raw ``<code>`` tags as text there (:pr:`3303`) by :user:`gaborbernat`.
+- Markdown output keeps a converter's block in the list item it opens: in a loose list the writer put a blank line after
+  the marker, which ended the item and left the block outside it (:pr:`3298`) by :user:`gaborbernat`.
+- Markdown output keeps a converter's multi-line or block-level result inside its heading or link text, writing its line
+  endings as spaces the way table cells already do, instead of ending the heading or link there (:pr:`3313`) by
+  :user:`gaborbernat`.
+- Markdown output keeps a list item's later blocks inside it when a converter's result starts the item with whitespace:
+  the writer indents them to the column that whitespace moves the item's content to (:pr:`3312`) by :user:`gaborbernat`.
+- Markdown output no longer hides the document after a converter result that leaves an HTML comment open in a quote or
+  list item: the writer ends it with an empty comment, ``<!-->`` (:pr:`3298`) by :user:`gaborbernat`.
+- Markdown output writes a code block as raw HTML when a converter puts text after its closing fence on the same line,
+  which kept the fence open and showed that text as code (:pr:`3298`) by :user:`gaborbernat`.
+- On 32-bit builds, an XPath step and an XSLT transform's held node-sets could keep twice the documented 4,194,304
+  namespace nodes before raising ``ValueError``; the limit is now that count on every build (:pr:`3279`) by
+  :user:`gaborbernat`.
+- The XSLT ``html`` output method drops an ``xmlns`` attribute copied from an HTML parse unless it lands on an HTML
+  element; on ``svg``, ``math`` or namespaced elements it reads as a declaration (:pr:`3284`) by :user:`gaborbernat`.
+- The XSLT ``html`` output method no longer lets attribute text copied from an HTML parse, such as ``xmlns:p``, ``p:x``
+  or ``xmlns``, replace a declaration or attribute the result element carries under the same name (:pr:`3284`) by
+  :user:`gaborbernat`.
+- The XSLT ``html`` output method no longer writes the generated ``xmlns:ns_N`` declaration for XLink once every
+  attribute it served is written as ``xlink:local`` and no name uses it (:pr:`3292`) by :user:`gaborbernat`.
+- The XSLT ``html`` output method now declares ``xmlns:xlink`` for XLink on an element whose ``xlink:href`` it writes
+  while ``xlink`` is bound to another namespace, so XML readers no longer see a duplicate or misplaced attribute
+  (:pr:`3297`) by :user:`gaborbernat`.
+- The XSLT ``html`` output method now declares the namespace of SVG and MathML elements below an HTML element under a
+  default namespace, as the ``xml`` method does (:pr:`3292`) by :user:`gaborbernat`.
+- The XSLT ``html`` output method now writes an attribute in XLink as ``xlink:href``, not ``ns_1:href``, whatever prefix
+  the result binds; copied ``xlink:href`` text gives way, and an ``xlink:href`` in another namespace moves to ``ns_N``
+  (:pr:`3291`) by :user:`gaborbernat`.
+- The type stubs for XPath variables and extension results now accept any node, as the runtime does, not only
+  ``Element``; an ``extensions`` dict annotated with ``Element`` returns still type-checks (:pr:`3288`) by
+  :user:`gaborbernat`.
+- XML serialization (``Html(xml=True)``, ``inner_xml``, ``Policy(xml=True)``) and ``canonicalize()`` of HTML-parsed
+  trees now declare ``xmlns="http://www.w3.org/1999/xhtml"`` on the first HTML elements written and on those below SVG
+  or MathML, which had ``xmlns=""``. ``etree.tostring`` is unchanged (:pr:`3306`) by :user:`gaborbernat`.
+- XPath ``namespace-uri()`` and ``local-name()`` follow HTML's adjusted foreign attributes, such as ``xlink:href`` on
+  ``svg``, and XSLT copies keep them in XLink instead of a namespace the source or stylesheet binds ``xlink`` to
+  (:pr:`3284`) by :user:`gaborbernat`.
+- XPath and XSLT read a CDATA section of an XML document as text: ``string()``, ``text()`` and transforms no longer drop
+  it, and adjacent text and CDATA form one text node (:pr:`3283`) by :user:`gaborbernat`.
+- XPath gives an HTML-parsed element a default namespace node for its namespace, and XSLT copies of HTML elements stay
+  in XHTML: the ``xml`` output method now writes ``xmlns="http://www.w3.org/1999/xhtml"`` on them (:pr:`3306`) by
+  :user:`gaborbernat`.
+- XSLT XML output declares the SVG or MathML namespace of a copied ``svg`` or ``math`` element inside ``template``
+  content or a copied document node, instead of writing it in no namespace (:pr:`3284`) by :user:`gaborbernat`.
+- XSLT ``html`` output now gives an SVG or MathML element copied from an HTML parse under a default namespace, and HTML
+  elements inside it, the declarations ``xml`` output gives; neither repeats the default in scope (:pr:`3291`) by
+  :user:`gaborbernat`.
+- XSLT ``xsl:strip-space`` and ``xsl:preserve-space`` match element names by expanded name, as patterns do: ``h:div``
+  names HTML ``div``, ``b:p`` matches ``<a:p>`` when both prefixes bind one URI, and ``p`` skips default-namespace
+  elements (:pr:`3295`) by :user:`gaborbernat`.
+- XSLT copies of HTML-parsed elements no longer take namespace declarations from ``xmlns:*`` attributes on the element
+  or its ancestors: an HTML parse declares nothing, so copies carry only the attributes copied (:pr:`3284`) by
+  :user:`gaborbernat`.
+- XSLT copies of HTML-parsed elements no longer treat their ``xmlns`` attribute as a namespace declaration, so XML
+  output keeps the copies, and their descendants, in no namespace (:pr:`3284`) by :user:`gaborbernat`.
+- XSLT copies of HTML-parsed names with a colon, such as ``foo:x``, ``xmlns:foo`` or ``<p:bar>``, bind no namespace: XML
+  output leaves such attributes out and writes such an element's content in its place (:pr:`3284`) by
+  :user:`gaborbernat`.
+- XSLT leaves the doctype out of the root's children when it applies templates to them, so ``position()`` and ``last()``
+  no longer count it; XPath has no doctype node (:pr:`3283`) by :user:`gaborbernat`.
+- XSLT match patterns with a prefix the stylesheet declares no longer fail on an HTML source, and prefixed XPath
+  attribute tests bound to XLink now match adjusted foreign attributes such as ``xlink:href`` on SVG (:pr:`3291`) by
+  :user:`gaborbernat`.
+- XSLT writes a stylesheet CDATA section inside ``xsl:text`` instead of dropping it, and strips whitespace in stylesheet
+  text only when the adjacent CDATA sections hold whitespace too, as one text node (:pr:`3283`) by :user:`gaborbernat`.
+- ``Node.strings`` no longer yields an empty string for an empty CDATA section (:pr:`3288`) by :user:`gaborbernat`.
+- ``XMLSchema`` also refuses an ``xs:attributeGroup`` without ``ref`` directly in a complex type or its derivation,
+  where XSD 1.0 allows only a reference, instead of skipping it (:pr:`3290`) by :user:`gaborbernat`.
+- ``XMLSchema`` and ``RelaxNG`` built from an element embedded in another document, such as a schema inside a WSDL, now
+  resolve names against the namespace declarations of its ancestors instead of failing (:pr:`3281`) by
+  :user:`gaborbernat`.
+- ``XMLSchema`` checks Element Declarations Consistent in time and memory linear in the schema for shared groups, base
+  types and substitution groups, keeps no tables after compiling, and raises ``ValueError`` past a documented work limit
+  (:pr:`3290`) by :user:`gaborbernat`.
+- ``XMLSchema`` collapses whitespace around a QName in ``ref``, ``type``, ``base``, ``substitutionGroup`` and
+  ``itemType``, so ``type=" xs:int "`` resolves, and refuses a QName with an empty prefix such as ``":e"`` (:pr:`3281`)
+  by :user:`gaborbernat`.
+- ``XMLSchema`` collapses whitespace in ``elementFormDefault`` and ``attributeFormDefault`` and refuses a value other
+  than ``qualified`` or ``unqualified``, instead of treating anything but an exact ``qualified`` as unqualified
+  (:pr:`3290`) by :user:`gaborbernat`.
+- ``XMLSchema`` honors ``form`` on a local ``xs:element`` declaration: ``form="qualified"`` puts the element in the
+  target namespace and ``form="unqualified"`` in none, whatever ``elementFormDefault`` says (:pr:`3281`) by
+  :user:`gaborbernat`.
+- ``XMLSchema`` no longer refuses an ``xs:group`` without ``ref`` inside ``xs:appinfo`` or ``xs:documentation``, or as a
+  group definition in ``xs:redefine`` (:pr:`3290`) by :user:`gaborbernat`.
+- ``XMLSchema`` now accepts hour 24 in ``xs:dateTime`` and ``xs:time`` as ``24:00:00``, the end of the day, as Datatypes
+  3.2.7.1 allows (:pr:`3317`) by :user:`gaborbernat`.
+- ``XMLSchema`` now gives each content model its own Unique Particle Attribution allowance, so one very large model
+  compiles unchecked without switching the check off for the types defined after it (:pr:`3305`) by :user:`gaborbernat`.
+- ``XMLSchema`` now holds a value to the ``enumeration`` of every restriction it passes through, not just one of them,
+  so a restriction that narrows its base's enumeration takes effect (:pr:`3317`) by :user:`gaborbernat`.
+- ``XMLSchema`` now holds mixed content under a ``fixed`` value, ``xs:anyType`` included, to that value: no child
+  elements, and text equal to it as written (:pr:`3308`) by :user:`gaborbernat`.
+- ``XMLSchema`` now matches an enumeration by value, so ``01`` is one of an ``xs:int`` enumeration of ``1``, and a
+  restriction may restate a base enumeration value written another way (:pr:`3317`) by :user:`gaborbernat`.
+- ``XMLSchema`` now reads every base of a simple type that derives through more than 40 others, where it read the rest
+  of the chain as a string (:pr:`3317`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses ``default`` or ``fixed`` on an element reference, an attribute with both, and a ``default``
+  on an attribute whose ``use`` is not ``optional`` (:pr:`3317`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses a ``default`` or ``fixed`` value its element or attribute type does not allow, such as
+  ``default="x"`` on ``xs:int``, with a QName value's prefix bound where it is written (:pr:`3317`) by
+  :user:`gaborbernat`.
+- ``XMLSchema`` now refuses a ``default`` or ``fixed`` value on an element or attribute of type ``xs:ID`` or one derived
+  from it (:pr:`3317`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses a ``fixed`` attribute on ``xs:pattern`` or ``xs:enumeration``, which have no fixed property
+  (Datatypes 4.3.4, 4.3.5) (:pr:`3308`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses a bound that is no value of the built-in type a restriction derives from, such as
+  ``maxInclusive="x"`` on ``xs:int`` (:pr:`3317`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses a content model where two particles could take the same child (Unique Particle Attribution);
+  before, validation accepted it and picked one of them (:pr:`3304`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses a content model whose elements of one name have different types, through groups, extension
+  and substitution groups, as XSD 1.0 Element Declarations Consistent requires (:pr:`3290`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses a facet whose ``fixed`` attribute is not an ``xs:boolean``, such as ``fixed="yes"``, as it
+  already does for ``abstract``, ``nillable`` and ``mixed`` (:pr:`3304`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses a named ``xs:group`` that holds no ``xs:all``, ``xs:choice`` or ``xs:sequence``; it used to
+  compile as content that matches nothing (:pr:`3317`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses a particle whose ``minOccurs`` exceeds its ``maxOccurs`` when both lie past 2147483647, and
+  names such counts as stated in the error (:pr:`3308`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses a particle whose ``minOccurs`` is greater than its ``maxOccurs``, such as ``maxOccurs="0"``
+  with the default ``minOccurs`` of 1, as XSD 1.0 requires (p-props-correct); such a particle used to match nothing
+  (:pr:`3304`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses a restriction that gives a facet its base fixes (``fixed="true"``, or ``fractionDigits`` of
+  the integer types) another value, as Datatypes 4.3 requires (:pr:`3308`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses a restriction that states a facet its base does not have, such as ``length`` on ``xs:int``,
+  a bound on a list, or ``whiteSpace`` on a union (:pr:`3317`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses a restriction whose ``whiteSpace``, length, bound or digit facets widen its base's value
+  space, the integer types' built-in bounds included. Enumeration values are not checked against the base (:pr:`3308`)
+  by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses an ``enumeration`` value that is no value of the base type, the base's own facets included,
+  such as ``x`` on ``xs:int`` or a value outside the base's enumeration (:pr:`3317`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses an ``xs:whiteSpace`` facet whose value is missing or not ``preserve``, ``replace`` or
+  ``collapse``, and reads a value written with surrounding spaces, such as ``" collapse "``, as that rule (:pr:`3304`)
+  by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses an element declaration with both ``default`` and ``fixed``, or with either on a type whose
+  content is neither simple nor mixed content that can be empty (:pr:`3308`) by :user:`gaborbernat`.
+- ``XMLSchema`` now validates an element with no content against its declaration's ``default``, as the type it has reads
+  it, instead of against the empty string (:pr:`3308`) by :user:`gaborbernat`.
+- ``XMLSchema`` reads ``mixed=" 1 "`` and the other ``xs:boolean`` forms on ``mixed``, and refuses ``abstract``,
+  ``nillable`` or ``mixed`` values other than ``true``, ``false``, ``1`` or ``0`` (:pr:`3290`) by :user:`gaborbernat`.
+- ``XMLSchema`` refuses ``form`` on a global ``xs:element`` or ``xs:attribute`` declaration and on one with ``ref``, as
+  XSD 1.0 requires, instead of ignoring it (:pr:`3281`) by :user:`gaborbernat`.
+- ``XMLSchema`` refuses an ``xs:attributeGroup`` without ``ref`` nested inside an attribute group or group definition,
+  where XSD 1.0 allows only a reference, instead of ignoring it (:pr:`3290`) by :user:`gaborbernat`.
+- ``XMLSchema`` resolves ``ref``, ``type``, ``base``, ``itemType`` and ``memberTypes`` as QNames: a name whose prefix is
+  undeclared, or that resolves outside the target namespace, is a compile error instead of matching by local name
+  (:pr:`3281`) by :user:`gaborbernat`.
+- ``XMLSchema`` validates a child that an ``xs:any`` wildcard consumes against the global declaration of its name, not a
+  local declaration of the same name in the content model (:pr:`3290`) by :user:`gaborbernat`.
+- ``XMLSchema`` validation now assesses a child against the declaration of the particle that takes it, not the first
+  declaration of its name, so an abstract or differently nillable global no longer overrides a local one (:pr:`3308`) by
+  :user:`gaborbernat`.
+- ``XMLSchema`` whitespace-collapses ``form`` on ``xs:element`` and ``xs:attribute``, so ``form=" qualified "``
+  qualifies the declaration, and refuses any value other than ``qualified`` or ``unqualified`` instead of reading it as
+  unqualified (:pr:`3281`) by :user:`gaborbernat`.
+- ``canonicalize()`` of an XML tree holding two empty ``xmlns:p`` declarations of one prefix, such as moved HTML
+  elements carry, no longer passes a null pointer to ``memcmp``, which undefined-behaviour sanitizers stop on
+  (:pr:`3311`) by :user:`gaborbernat`.
+- ``extensions`` now accepts any :class:`~collections.abc.Mapping`, as the type stubs say, not only a ``dict``; another
+  mapping is copied once per call, or once per compiled :class:`~turbohtml.XPath` (:pr:`3289`) by :user:`gaborbernat`.
+- ``text()`` and ``node()`` now read adjacent text an XPath extension function creates mid-query as one text node, as
+  they do for text that was adjacent before the query (:pr:`3288`) by :user:`gaborbernat`.
+- ``text``, ``strings``, ``stripped_strings``, ``find_all(text=...)`` and the ElementTree ``text``, ``tail``,
+  ``itertext()`` and ``text_content()`` include CDATA sections, which the DOM reads as text, instead of dropping them
+  (:pr:`3283`) by :user:`gaborbernat`.
+- ``xsl:attribute`` in the XML namespace writes the ``xml`` prefix, instead of binding a generated ``ns_N`` prefix to
+  that namespace, which XML output then dropped (:pr:`3284`) by :user:`gaborbernat`.
+- ``xsl:attribute`` with a ``namespace`` attribute names the attribute by the local part alone: ``p:xmlns`` in no
+  namespace is skipped instead of written as a default namespace declaration, and ``xmlns:p`` writes ``p`` (:pr:`3284`)
+  by :user:`gaborbernat`.
+
+.. _release-1-19-0-documentation:
+
+Documentation
+=============
+
+- The XPath guide now says that an adjusted attribute such as ``xlink:href``, moved into an XML tree that binds its
+  prefix, takes that binding in XPath, XSLT and XML output alike (:pr:`3292`) by :user:`gaborbernat`.
+- The XSLT how-to now says what ``xml`` and ``html`` output do with an element or attribute whose prefix no declaration
+  binds, which only an edit to a :func:`~turbohtml.parse_xml` document creates (:pr:`3291`) by :user:`gaborbernat`.
+
+.. _release-1-19-0-security:
+
+Security
+========
+
+- A Markdown code span in a converted element becomes ``<code>`` HTML when an earlier result in its paragraph ends a
+  line on an unpaired backtick, which paired with the span and made its code live (:pr:`3301`) by :user:`gaborbernat`.
+- A Markdown code span in the block after a converted block becomes ``<code>`` HTML when the converter left a backtick
+  unpaired and only a line ending separates the blocks, as in a tight list item (:pr:`3302`) by :user:`gaborbernat`.
+- Markdown output no longer leaves document code live where converter backticks or backslashes break a code span inside
+  raw HTML a converter left open; it becomes character references, placed after any enclosing tag (:pr:`3314`) by
+  :user:`gaborbernat`.
+- Markdown output now writes the code spans a converter's backticks break as HTML after raw HTML that converter closed,
+  or next to a code fence run, where an escaped ``<img>`` in them went live (:pr:`3310`) by :user:`gaborbernat`.
+- Markdown output writes a code block as raw HTML when a converter's result that holds its input once and unchanged
+  breaks the writer's fence around it, which let the block's text render as Markdown (:pr:`3285`) by
+  :user:`gaborbernat`.
+- Markdown output writes a code block as raw HTML when an earlier result inside the same converted element left a fence
+  open, which let the block's text render as Markdown (:pr:`3286`) by :user:`gaborbernat`.
+- Markdown output writes a code span as ``<code>`` HTML again when a converter's result ends on a backtick after a code
+  block earlier in the document, which had left the span's code live (:pr:`3303`) by :user:`gaborbernat`.
+- Markdown output writes a code span inside a converted element as inline ``<code>`` HTML when backticks or a backslash
+  in the converter results around it could break it and turn its code into live markup (:pr:`3301`) by
+  :user:`gaborbernat`.
+- Markdown output writes a converted element's text with character references inside raw HTML its converter opens, an
+  HTML block, tag, comment or raw text element, where an escaped ``<img>`` or quote went live (:pr:`3315`) by
+  :user:`gaborbernat`.
+- The result of a Markdown converter for ``pre`` that puts its text in raw HTML, such as ``"<div>\n" + content``, now
+  shows the code as a ``<pre><code>`` element, not as live HTML (:pr:`3301`) by :user:`gaborbernat`.
+- XML output of an HTML tree no longer writes its ``xmlns:p`` attributes as namespace declarations, which let
+  ``<h:script xmlns:h="http://www.w3.org/1999/xhtml">`` read back as a script element; such prefixed names are now left
+  out (:pr:`3309`) by :user:`gaborbernat`.
+- XML output of an HTML tree now leaves out ``xml:`` and ``xlink:`` names the parser keeps in no namespace, such as
+  ``<xlink:script>`` or ``xml:base`` on ``<p>``, which an XML reader read as namespaced (:pr:`3311`) by
+  :user:`gaborbernat`.
+
+.. _release-1-19-0-performance:
+
+Performance
+===========
+
+- The XSLT ``html`` output method checks where to keep ``xmlns`` attributes copied from an HTML parse in time linear in
+  the result, instead of walking every ancestor per attribute (:pr:`3284`) by :user:`gaborbernat`.
+- XSLT literal result elements under a stylesheet element declaring many prefixes now take linear time: each checked
+  every inherited namespace against the result, so 16,000 prefixes and elements took five seconds (:pr:`3292`) by
+  :user:`gaborbernat`.
+- ``XMLSchema`` resolves each ``memberTypes`` and ``itemType`` name once while it reads the schema, so a deeply nested
+  schema with many unions or lists no longer compiles in time that grows with depth times count (:pr:`3281`) by
+  :user:`gaborbernat`.
+- ``XMLSchema`` validation now resolves a substitution group member in steps independent of how many heads its chain
+  passes through, in sequences, choices and ``xs:all`` alike (:pr:`3308`) by :user:`gaborbernat`.
+
 .. _release-1-18-2:
 
 **********************

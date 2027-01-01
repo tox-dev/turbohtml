@@ -238,7 +238,7 @@ converter's markup.
 The element's own text can land in raw HTML that the converter's text opens, as with ``"<div>\n" + text`` or ``"<a
 title='" + text + "'>"``. A reader passes raw HTML on as written, where a backslash escape is literal, so the writer
 writes its text there with character references. In an HTML block that the converter's text starts (start conditions 1
-to 7, read at a line head after up to three spaces, condition 7 even where it could not interrupt a paragraph), its
+to 7, read at a line head past indentation and markers, condition 7 even where it could not interrupt a paragraph), its
 ``<``, escaped or in code, becomes ``&#60;``, and its escaped ``&`` and ``>`` become ``&#38;`` and ``&#62;``. A block of
 conditions 1 to 5 holds the lines up to the one with its end marker, and the others hold the lines up to a blank line,
 so text after ``"<div>\n\n"`` keeps its escapes. Inside a tag, comment, processing instruction, declaration, CDATA
@@ -253,23 +253,28 @@ span the writer rewrites once the result is placed, as HTML or as its code's cha
 written, and so does the quote, ``>`` or end tag it puts before the references to end a tag. A ``<`` in a code span of
 the converter's opens a construct too, so the text after it may show references. A result whose ``<`` all open tags such
 as ``<b>`` or ``</b>`` that close before the element's text, away from a line head, is left as the converter returned
-it.
+it. A block element's result starts a line head of its own, after an earlier block as much as at the top.
 
 To decide whether a returned line starts an HTML block, and so takes a blank line after the result, the writer reads it
 past its container markers the way a reader reads them: quote markers, and list markers (``-``, ``+``, ``*``, or one to
 nine digits and ``.`` or ``)``) followed by a space or a tab. ``"-\t<div>"`` opens a block inside a list item, while
-``"-<pre>"`` is a paragraph that holds an inline tag. The rewrite of the element's text above reads less: it finds an
-HTML block only after up to three spaces at the head of a line, so on the lines of a block that the converter opens
-after a tab or after container markers of its own, as in ``"> <div>"``, ``"- <pre>"``, ``"1. <details>"`` or
-``"-\t<div>"``, the element's text is not rewritten: the block passes it on as raw HTML, where its backslash escapes do
-nothing, so an escaped ``<img onerror=...>`` there becomes live markup. A converter must not open an HTML block that way
-around the element's text, or must escape that text itself.
+``"-<pre>"`` is a paragraph that holds an inline tag. The rewrite of the element's text above reads a line the same way,
+and counts a tab to its tab stop from the column the line starts at, so the element's text on the lines of a block that
+``"> <div>"``, ``"- <pre>"``, ``"1. <details>"`` or ``"\t<pre>"`` in a quote opens gets character references. A line
+indented four columns past where its container's content starts, as ``"\t<div>"`` at the top level is, holds indented
+code, and the text there keeps its escapes. A block opened inside such markers ends at the first line that does not go
+on in its quotes and list items, as in ``"> <div>\n<!--"``, where that line may open a block of its own.
 
 Whitespace that a returned text puts right after a list item's marker moves the column where a reader starts the item's
 content. With one to four columns after the marker, the content starts past them, and the writer indents the item's
 later lines to that column: a converter returning ``" " + content`` keeps the item's next paragraph inside the item.
 Five or more columns start the item with an indented code block, and a first line of whitespace alone starts it with a
 blank line. In both cases the content starts one column past the marker, where the writer already indents.
+
+An item that starts with a blank line ends at the next blank line and cannot interrupt a paragraph, so the writer puts
+no blank line after such a marker line, and writes an empty comment, ``<!---->``, in its whitespace under text. A
+returned line indented to where a list's last item holds content would go on in that item, so an empty comment line ends
+the list before it.
 
 The lines of an HTML block reach the page as written, so a tag that a returned block leaves open would take in the text
 after it: ``"<div title='"`` followed by the element text ``x' onclick=alert(1) y='`` puts an ``onclick`` attribute on
@@ -333,11 +338,14 @@ holds stays a span, since the fence shows it as text and the open backtick run d
 element or a table cell, which may land elsewhere, it stays HTML. A result that starts with a backtick right after a
 code span the writer fenced gets an empty ``<!---->`` comment before it, which keeps the two runs apart. A code span the
 writer put in a converted element becomes ``<code>`` HTML too, its code as character references, when the converters'
-text may break it: a backtick of theirs before it or right after it, or an unpaired backslash right before it. A code
-block written as such a span, in a heading, a table cell or link text, shows its line breaks as ``<br>``. A span after a
-run of three tildes, or of three backticks with no backtick after it on its line, stays a span, since the run opens a
-code fence, and so do the spans inside such a fence. Where the run would open one only once the spans' backticks leave
-its line, as with three backticks right before the text, the spans are written as HTML and an HTML comment holding one
+text may break it: a backtick of theirs before it or right after it, or an unpaired backslash right before it. Where a
+code span of the converters' holds it instead, as ``"`" + text + "`"`` does, on a line with no ``<``, ``]`` or ``|``
+outside their spans, its code goes as written, which shows the way the ``<code>`` element does; code holding a ``|``
+keeps the references, and a backtick right after the result gets an empty ``<!---->`` comment before it. A code block
+written as such a span, in a heading, a table cell or link text, shows its line breaks as ``<br>``. A span after a run
+of three tildes, or of three backticks with no backtick after it on its line, stays a span, since the run opens a code
+fence, and so do the spans inside such a fence. Where the run would open one only once the spans' backticks leave its
+line, as with three backticks right before the text, the spans are written as HTML and an HTML comment holding one
 backtick goes right after the run, which keeps the fence shut. A span also stays one inside raw HTML that a converter's
 ``<`` opened and left open there, a tag, comment, processing instruction, declaration, CDATA section or the text of a
 raw text element such as ``<script>``, which the ``>`` of ``<code>`` would end: it is open until both a browser and a

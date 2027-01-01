@@ -13,6 +13,7 @@ workflows:
         - 'astral-sh/setup-uv@v10.4.2'
         - 'themrmilchmann/setup-msvc-dev@v4.1.1'
         - 'tox-dev/github-workflows@6.9.0'
+        - 'vmactions/dragonflybsd-vm@v1.3.5'
         - 'vmactions/freebsd-vm@v1.6.1'
         - 'vmactions/netbsd-vm@v1.5.3'
         - 'vmactions/omnios-vm@v1.3.8'
@@ -24,7 +25,7 @@ workflows:
     '.github/workflows/codspeed.yaml':
         - 'actions/checkout@v7.0.1'
         - 'astral-sh/setup-uv@v10.4.2'
-        - 'codspeedhq/action@v5.8.1'
+        - 'codspeedhq/action@v5.8.3'
     '.github/workflows/fuzz.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.2.0'
@@ -93,9 +94,9 @@ dependencies:
         commit: 'sha1-36300bab3f61b84e19f32b6bd26b7897f3c7e951'
         owner_id: 115962839
         repo_id: 846733598
-    'codspeedhq/action@v5.8.1':
-        ref: 'v5.8.1'
-        commit: 'sha1-ca909ca8b60401c041f627a1d9117aa90dce9524'
+    'codspeedhq/action@v5.8.3':
+        ref: 'v5.8.3'
+        commit: 'sha1-01e9a8a1ba73bc29137fe35fcee980e6c565fe16'
         owner_id: 116658140
         repo_id: 561699778
         uses:
@@ -130,6 +131,11 @@ dependencies:
         commit: 'sha1-b9f1edf8ded87a4b7cf02bf504b23b3deac0309f'
         owner_id: 20345659
         repo_id: 1426182029
+    'vmactions/dragonflybsd-vm@v1.3.5':
+        ref: 'v1.3.5'
+        commit: 'sha1-84881684c8771163f1dd37820a358aa3cd8bc2f2'
+        owner_id: 71690866
+        repo_id: 517374149
     'vmactions/freebsd-vm@v1.6.1':
         ref: 'v1.6.1'
         commit: 'sha1-ce0e1b31d546d0c27ad43c9ec18f10bca2487915'
