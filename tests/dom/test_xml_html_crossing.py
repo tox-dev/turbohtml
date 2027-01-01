@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import copy
+import pickle  # ruff:ignore[suspicious-pickle-import]  # round trips of our own trees
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from turbohtml import Element, HTMLParseError, Range, parse, parse_xml
+from turbohtml import Canonical, Document, Element, Html, HTMLParseError, Range, parse, parse_xml
+from turbohtml.build import ElementMaker
+from turbohtml.transform import Transform
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from work_steps import WorkSteps
+
+    from turbohtml import Node
 
 
 def test_xml_element_in_html_tree_folds_its_names() -> None:
@@ -104,6 +110,44 @@ def test_html_script_in_xml_tree_escapes_its_text() -> None:
     assert root.html == "<r><script>a&lt;b</script></r>"
 
 
+def _second_tree_by_append(first: Element) -> list[Node]:
+    return [first.children[1]]
+
+
+def _second_tree_by_range_clone(first: Element) -> list[Node]:
+    selection = Range(first)
+    text = first.children[0].children[0]
+    bold = first.children[1].children[0]
+    assert isinstance(bold, Element)
+    selection.set_start(text, 0)
+    selection.set_end(bold.children[0], 1)
+    return list(selection.clone_contents().children)
+
+
+@pytest.mark.parametrize(
+    ("transfer", "expected"),
+    [
+        pytest.param(_second_tree_by_append, '<s xmlns:h="urn:s"><p><b>xy</b></p></s>', id="append"),
+        pytest.param(_second_tree_by_range_clone, '<s xmlns:h="urn:s"><t>a</t><p><b>x</b></p></s>', id="range-clone"),
+    ],
+)
+def test_html_element_declares_nothing_in_a_second_xml_tree(
+    transfer: Callable[[Element], list[Node]], expected: str
+) -> None:
+    # an element an HTML parse made keeps its xmlns attributes ones that declare nothing when copied on into another
+    # XML tree
+    first = _xml_root("<r><t>a</t></r>")
+    moved = parse('<p xmlns:h="urn:p"><b>xy</b></p>').select_one("p")
+    assert moved is not None
+    first.append(moved)
+    second = parse_xml('<s xmlns:h="urn:s"/>')
+    assert second.root is not None
+    for node in transfer(first):
+        second.root.append(node)
+    assert second.serialize(Html(xml=True)) == expected
+    assert second.xpath("count(//p/namespace::*[. = 'urn:p'])") == 0
+
+
 def test_xml_set_inner_html_parses_as_xml() -> None:
     child = _xml_child()
     child.set_inner_html('<p:x y="1">t &amp; u</p:x><Z/>')
@@ -134,6 +178,20 @@ def test_xml_set_inner_html_on_a_detached_element() -> None:
 def test_xml_set_inner_html_undeclared_prefix_is_rejected() -> None:
     with pytest.raises(HTMLParseError):
         _xml_child().extract().set_inner_html("<p:x/>")
+
+
+def test_xml_set_inner_html_under_an_html_element_takes_none_of_its_xmlns_attributes() -> None:
+    # the HTML parser fixed the namespaces of the element it made, so its xmlns:p attribute declares nothing in the XML
+    # tree it moved into
+    root = _xml_root('<r xmlns:p="urn:r"/>')
+    moved = parse('<div xmlns:p="urn:p" xmlns="urn:d"></div>').select_one("div")
+    assert moved is not None
+    root.append(moved)
+    inner = root.children[0]
+    assert isinstance(inner, Element)
+    inner.set_inner_html("<p:x/><y/>")
+    assert root.xpath("namespace-uri(//*[local-name() = 'x'])") == "urn:r"
+    assert root.xpath("concat('[', namespace-uri(//*[local-name() = 'y']), ']')") == "[]"
 
 
 def test_xml_set_inner_html_keeps_case() -> None:
@@ -226,3 +284,115 @@ def test_fragment_prefix_lookup_scales_with_depth_and_markup(work_steps: WorkSte
         return lambda: leaf.set_inner_html(markup)
 
     work_steps.assert_linear(insert, (100, 400))
+
+
+def _built_by_element() -> Element:
+    return Element("p:a", {"xmlns:p": "urn:p", "p:k": "v"}, children=[Element("p:b")])
+
+
+def _built_by_maker() -> Element:
+    make = ElementMaker()
+    return make("p:a", {"xmlns:p": "urn:p", "p:k": "v"}, make("p:b"))
+
+
+_BUILDS: Final[tuple[pytest.ParameterSet, ...]] = (
+    pytest.param(_built_by_element, id="element"),
+    pytest.param(_built_by_maker, id="element-maker"),
+)
+_DECLARED: Final[str] = '<p:a xmlns:p="urn:p" p:k="v"><p:b/></p:a>'
+
+
+def _html_body_holding(element: Element) -> Element:
+    body = parse('<p xmlns:p="urn:h">t</p>').select_one("body")
+    assert body is not None
+    body.append(element)
+    return body
+
+
+def _xml_tree_holding(nodes: list[Node]) -> Document:
+    document = parse_xml("<r/>")
+    assert document.root is not None
+    for node in nodes:
+        document.root.append(node)
+    return document
+
+
+@pytest.mark.parametrize("build", _BUILDS)
+def test_built_element_declares_in_an_xml_tree(build: Callable[[], Element]) -> None:
+    # unlike an element an HTML parse made, a built one takes its xmlns:p attribute for a declaration in an XML tree
+    document = _xml_tree_holding([build()])
+    root = document.root
+    assert root is not None
+    assert root.inner_xml == _DECLARED
+    copy_sheet = parse_xml(
+        '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+        '<xsl:output method="xml" omit-xml-declaration="yes"/>'
+        '<xsl:template match="/"><xsl:copy-of select="/"/></xsl:template></xsl:stylesheet>'
+    )
+    assert document.serialize(Html(xml=True)) == Transform(copy_sheet)(document) == f"<r>{_DECLARED}</r>"
+    canonical = b'<r><p:a xmlns:p="urn:p" p:k="v"><p:b></p:b></p:a></r>'
+    assert document.canonicalize() == document.canonicalize(Canonical(exclusive=True)) == canonical
+    assert parse_xml(f"<r>{root.inner_xml}</r>").xpath("namespace-uri(/r/*)") == "urn:p"
+    # XPath reads the built element as it always has: xmlns:p one of its attributes, its name in no namespace
+    assert root.xpath("concat(name(*/@*[1]), '|', namespace-uri(*))") == "xmlns:p|"
+
+
+@pytest.mark.parametrize("build", _BUILDS)
+def test_built_element_declares_in_an_xml_tree_after_an_html_document(build: Callable[[], Element]) -> None:
+    # the element an HTML parse made beside it still declares nothing
+    document = _xml_tree_holding(list(_html_body_holding(build()).children))
+    assert document.serialize(Html(xml=True)) == f"<r><p>t</p>{_DECLARED}</r>"
+    assert document.canonicalize() == b'<r><p>t</p><p:a xmlns:p="urn:p" p:k="v"><p:b></p:b></p:a></r>'
+
+
+def _in_xml_tree(element: Element) -> Element:
+    _xml_tree_holding([element])
+    return element
+
+
+def _in_html_body(element: Element) -> Element:
+    _html_body_holding(element)
+    return element
+
+
+@pytest.mark.parametrize("clone", [pytest.param(copy.copy, id="copy"), pytest.param(copy.deepcopy, id="deepcopy")])
+@pytest.mark.parametrize(
+    "home",
+    [
+        pytest.param(lambda element: element, id="detached"),
+        pytest.param(_in_xml_tree, id="xml-tree"),
+        pytest.param(_in_html_body, id="html-tree"),
+    ],
+)
+@pytest.mark.parametrize("build", _BUILDS)
+def test_clone_of_a_built_element_declares_in_an_xml_tree(
+    build: Callable[[], Element], home: Callable[[Element], Element], clone: Callable[[Element], Element]
+) -> None:
+    assert _xml_tree_holding([clone(home(build()))]).serialize(Html(xml=True)) == f"<r>{_DECLARED}</r>"
+
+
+@pytest.mark.parametrize("build", _BUILDS)
+def test_pickled_html_document_keeps_which_elements_were_built(build: Callable[[], Element]) -> None:
+    page = parse('<p xmlns:p="urn:h">t</p>')
+    held = page.select_one("body")
+    assert held is not None
+    held.append(build())
+    clone = _roundtrip(page)
+    assert clone.equals(page)
+    body = clone.select_one("body")
+    assert body is not None
+    assert _xml_tree_holding(list(body.children)).serialize(Html(xml=True)) == f"<r><p>t</p>{_DECLARED}</r>"
+
+
+def _roundtrip(document: Document) -> Document:
+    return pickle.loads(pickle.dumps(document))  # ruff:ignore[suspicious-pickle-usage]  # our own trusted payload
+
+
+@pytest.mark.parametrize("build", _BUILDS)
+def test_pickled_xml_document_keeps_which_elements_an_html_parse_made(build: Callable[[], Element]) -> None:
+    made = parse('<p xmlns:p="urn:h"><p:c>t</p:c></p>').select_one("p")
+    assert made is not None
+    document = _xml_tree_holding([made, build()])
+    clone = _roundtrip(document)
+    assert clone.equals(document)
+    assert clone.serialize(Html(xml=True)) == document.serialize(Html(xml=True)) == f"<r><p>t</p>{_DECLARED}</r>"

@@ -347,7 +347,7 @@ static void ser_xml_prefixes_enter(sbuf *out, th_tree *tree, th_xml_prefixes *wa
         ser_xml_prefixes_drop(walk, closed);
     }
     walk->last = node;
-    if (node->type != TH_NODE_ELEMENT) {
+    if (node->type != TH_NODE_ELEMENT || node->html_attrs) {
         return;
     }
     for (Py_ssize_t position = 0; position < node->attr_count; position++) {
@@ -1731,8 +1731,9 @@ static int ser_xml_unwrap_push(th_tree *tree, const th_serialize_opts *opts, con
     for (Py_ssize_t position = 0; position < element->attr_count; position++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, element->attrs[position].name_atom, &name_len);
-        if (!ser_xml_ns_name(name, name_len) || (!th_tree_is_xml(tree) && (opts->xml_prefixes != TH_XML_PREFIXES_KEEP ||
-                                                                           ser_xml_tree_binding(name, name_len)))) {
+        if (!ser_xml_ns_name(name, name_len) ||
+            ((!th_tree_is_xml(tree) || element->html_attrs) &&
+             (opts->xml_prefixes != TH_XML_PREFIXES_KEEP || ser_xml_tree_binding(name, name_len)))) {
             continue;
         }
         const th_node_attr **decls = ser_reserve(unwrap->decls, unwrap->decls_len, &unwrap->decls_cap, sizeof(*decls));
@@ -1844,7 +1845,9 @@ SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_
         decls[kept++] = (ser_xml_run_decl){name, name_len, attr, index};
     }
     qsort(decls, (size_t)kept, sizeof(ser_xml_run_decl), ser_xml_run_decl_cmp);
-    for (Py_ssize_t position = 0; position < node->attr_count; position++) {
+    /* in another kind of tree the bit marks a built element, whose declarations stand as any other's */
+    int html_made = tree->xml && node->html_attrs;
+    for (Py_ssize_t position = 0; !html_made && position < node->attr_count; position++) {
         const th_node_attr *attr = &node->attrs[position];
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attr->name_atom, &name_len);
@@ -1855,6 +1858,12 @@ SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_
         Py_ssize_t found = ser_xml_run_decl_find(decls, kept, name, name_len);
         if (found < kept) {
             decls[found].attr = NULL; /* node's own declaration is written with its attributes */
+        }
+    }
+    if (html_made && ser_xml_xlink_carrier(tree, node)) {
+        Py_ssize_t found = ser_xml_run_decl_find(decls, kept, "xmlns:xlink", 11);
+        if (found < kept) {
+            decls[found].attr = NULL; /* ser_xml_ns_decls bound the prefix to XLink on this start tag */
         }
     }
     for (Py_ssize_t index = 0; index < kept; index++) {

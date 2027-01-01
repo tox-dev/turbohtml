@@ -1402,7 +1402,7 @@ static inline void ser_xml_ns_gather(sbuf *out, th_tree *tree, th_xml_ns_scope *
     for (const th_node *ancestor = scope->boundary; ancestor != NULL; ancestor = ancestor->parent) {
         TH_WORK_STEP();
         scope->walked++;
-        if (ancestor->type != TH_NODE_ELEMENT) {
+        if (ancestor->type != TH_NODE_ELEMENT || ancestor->html_attrs) {
             continue;
         }
         scope->walked += ancestor->attr_count;
@@ -1433,7 +1433,8 @@ static inline void ser_xml_ns_gather(sbuf *out, th_tree *tree, th_xml_ns_scope *
         scope->sorted = 1;
         scope->count = 0;
         for (const th_node *ancestor = scope->boundary; ancestor != NULL; ancestor = ancestor->parent) {
-            for (Py_ssize_t position = 0; ancestor->type == TH_NODE_ELEMENT && position < ancestor->attr_count;
+            for (Py_ssize_t position = 0;
+                 ancestor->type == TH_NODE_ELEMENT && !ancestor->html_attrs && position < ancestor->attr_count;
                  position++) {
                 Py_ssize_t name_len;
                 Py_ssize_t prefix_len;
@@ -1482,6 +1483,39 @@ static inline int ser_xml_name_unprefixed(const th_node *element) {
 
 int ser_xml_attr_prefix_reserved(const th_tree *tree, const th_node *element, const char *name, Py_ssize_t name_len);
 
+/* Whether an attribute named name is one HTML's "adjust foreign attributes" puts in XLink on an SVG or MathML element:
+   xlink: and one of seven local names. */
+static inline int ser_xml_adjusted_xlink(const char *name, Py_ssize_t name_len) {
+    static const char *const LOCAL[] = {"actuate", "arcrole", "href", "role", "show", "title", "type"};
+    if (name_len <= 6 || memcmp(name, "xlink:", 6) != 0) {
+        return 0;
+    }
+    for (size_t index = 0; index < sizeof(LOCAL) / sizeof(LOCAL[0]); index++) {
+        if ((Py_ssize_t)strlen(LOCAL[index]) == name_len - 6 &&
+            memcmp(LOCAL[index], name + 6, (size_t)name_len - 6) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Whether element, one an HTML parse made in an XML tree, is an SVG or MathML element carrying an attribute adjust
+   foreign attributes put in XLink. Its own xmlns:xlink declares nothing, so its start tag declares XLink and no binding
+   of the prefix from above reaches it or its descendants. */
+static inline int ser_xml_xlink_carrier(th_tree *tree, const th_node *element) {
+    if (element->ns == TH_NS_HTML) {
+        return 0;
+    }
+    for (Py_ssize_t position = 0; position < element->attr_count; position++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(tree, element->attrs[position].name_atom, &name_len);
+        if (ser_xml_adjusted_xlink(name, name_len)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Whether an HTML tree's attribute named xml:* or xlink:* is in no namespace: HTML's "adjust foreign attributes" puts
    only the names of its table, on an SVG or MathML element, in the XML or XLink namespace, and leaves any other an
    attribute whose local name holds a colon. DOM Parsing's XML serialization rejects such a name (5.2.1.1.3), and an XML
@@ -1517,15 +1551,19 @@ static inline int ser_xml_ns_element_uses(th_tree *tree, const th_node *element,
 static inline const th_node *ser_xml_ns_redeclared_at(th_tree *tree, const th_node *node, const th_node *root,
                                                       const ser_xml_ns_binding *binding) {
     Py_ssize_t prefix_len = binding->prefix_len;
+    int xlink = prefix_len == 5 && memcmp(binding->prefix, "xlink", 5) == 0;
     for (const th_node *cursor = node;; cursor = cursor->parent) {
         TH_WORK_STEP();
-        for (Py_ssize_t position = 0; position < cursor->attr_count; position++) {
+        for (Py_ssize_t position = 0; !cursor->html_attrs && position < cursor->attr_count; position++) {
             Py_ssize_t name_len;
             const char *name = th_attr_name(tree, cursor->attrs[position].name_atom, &name_len);
             if (name_len == prefix_len + (prefix_len == 0 ? 5 : 6) && ser_xml_ns_name(name, name_len) &&
                 memcmp(name + name_len - prefix_len, binding->prefix, (size_t)prefix_len) == 0) {
                 return cursor;
             }
+        }
+        if (xlink && cursor->html_attrs && ser_xml_xlink_carrier(tree, cursor)) {
+            return cursor;
         }
         if (cursor == root) {
             return NULL;
@@ -1569,7 +1607,15 @@ static inline int ser_xml_ns_redeclare(th_tree *tree, th_xml_ns_scope *scope, co
         const char *name = th_attr_name(tree, node->attrs[position].name_atom, &name_len);
         prefixed |= memchr(name, ':', (size_t)name_len) != NULL;
         const char *prefix = ser_xml_ns_declared_prefix(name, name_len, &prefix_len);
-        ser_xml_ns_binding *binding = prefix != NULL ? ser_xml_ns_find(scope, prefix, NULL, prefix_len) : NULL;
+        ser_xml_ns_binding *binding =
+            prefix != NULL && !node->html_attrs ? ser_xml_ns_find(scope, prefix, NULL, prefix_len) : NULL;
+        if (binding != NULL) {
+            binding->redeclared += delta;
+            scope->hidden += delta;
+        }
+    }
+    if (node->html_attrs && ser_xml_xlink_carrier(tree, node)) {
+        ser_xml_ns_binding *binding = ser_xml_ns_find(scope, "xlink", NULL, 5);
         if (binding != NULL) {
             binding->redeclared += delta;
             scope->hidden += delta;
@@ -1738,7 +1784,7 @@ static inline void ser_xml_inherited_ns_decls(sbuf *out, th_tree *tree, const th
 }
 
 static inline int ser_xml_declares_xlink(th_tree *tree, const th_node *node) {
-    for (Py_ssize_t position = 0; position < node->attr_count; position++) {
+    for (Py_ssize_t position = 0; !node->html_attrs && position < node->attr_count; position++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[position].name_atom, &name_len);
         if (name_len == 11 && memcmp(name, "xmlns:xlink", 11) == 0) {
@@ -1857,7 +1903,7 @@ static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th
     for (Py_ssize_t position = 0; position < node->attr_count; position++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[position].name_atom, &name_len);
-        if (name_len == 11 && memcmp(name, "xmlns:xlink", 11) == 0 && opts->xml_xlink != NULL &&
+        if (name_len == 11 && memcmp(name, "xmlns:xlink", 11) == 0 && opts->xml_xlink != NULL && !node->html_attrs &&
             ser_xml_ns_binding_valid(name, name_len, node->attrs[position].value, node->attrs[position].value_len)) {
             has_xlink_decl = 1;
         } else if (name_len >= 6 && memcmp(name, "xlink:", 6) == 0 &&
@@ -1872,8 +1918,9 @@ static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th
         ser_xml_xlink_inherited(tree, node, walk)) {
         has_xlink_decl = 1;
     }
-    /* A local binding is written with attributes; an XML ancestor already binds the prefix. */
-    if (uses_xlink && !has_xlink_decl) {
+    /* A local binding is written with attributes; an XML ancestor already binds the prefix, unless to another URI than
+       the one the HTML parser put a carrier's attribute in. */
+    if (uses_xlink && (!has_xlink_decl || (node->html_attrs && ser_xml_xlink_carrier(tree, node)))) {
         sbuf_puts(out, " xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
     }
     ser_xml_copied_ns_decls(out, tree, node, emitted, opts, unwrapped, parent);
@@ -2009,13 +2056,14 @@ static inline Py_ssize_t ser_clone_attrs_cost(th_tree *tree, const th_node *node
 
 int ser_option_refused(const sbuf *out, th_tree *tree, th_node *target);
 
-/* Whether the XML output leaves an attribute out: a name XML cannot hold, a namespace binding that would not reparse,
-   an HTML tree's xmlns or xmlns:P attribute (in no namespace, it would read back as a declaration it is not; Minify
-   keeps the markup it was given), or a name whose prefix nothing binds. */
-static inline int ser_xml_attr_left_out(sbuf *out, th_tree *tree, const char *name, Py_ssize_t name_len,
-                                        const th_node_attr *attr, const th_serialize_opts *opts,
+/* Whether the XML output leaves an attribute of element out: a name XML cannot hold, a namespace binding that would not
+   reparse, an xmlns or xmlns:P attribute an HTML parse made (in no namespace, it would read back as a declaration it is
+   not; Minify keeps the markup it was given), or a name whose prefix nothing binds. */
+static inline int ser_xml_attr_left_out(sbuf *out, th_tree *tree, const th_node *element, const char *name,
+                                        Py_ssize_t name_len, const th_node_attr *attr, const th_serialize_opts *opts,
                                         xml_ns_emitted emitted) {
-    if (name_len > 6 && memcmp(name, "xmlns:", 6) == 0 && opts->xml_prefixes == TH_XML_PREFIXES_WALK) {
+    if (name_len > 6 && memcmp(name, "xmlns:", 6) == 0 && opts->xml_prefixes == TH_XML_PREFIXES_WALK &&
+        !element->html_attrs) {
         const th_xml_prefixes *walk = &opts->xml_unwrap->prefixes;
         Py_ssize_t slot = attr->name_atom - TH_ATTR__DYNAMIC_BASE;
         /* Entering this element checked each prefixed declaration before the start tag. */
@@ -2028,7 +2076,7 @@ static inline int ser_xml_attr_left_out(sbuf *out, th_tree *tree, const char *na
         return 1;
     }
     if (ser_xml_ns_name(name, name_len)) {
-        return (!tree->xml && opts->xml_prefixes != TH_XML_PREFIXES_KEEP) ||
+        return ((!tree->xml || element->html_attrs) && opts->xml_prefixes != TH_XML_PREFIXES_KEEP) ||
                (opts->xml_xlink == NULL && ser_xml_tree_binding(name, name_len)) ||
                !ser_xml_ns_binding_valid(name, name_len, attr->value, attr->value_len);
     }
@@ -2045,10 +2093,10 @@ static inline int ser_xml_attr_reserved_left_out(const th_tree *tree, const th_n
 
 /* Whether a start tag leaves the attribute named name out: under XML one ser_xml_attr_left_out names, and under
    Markdown a name CommonMark does not read. */
-static inline int ser_open_attr_left_out(sbuf *out, th_tree *tree, const char *name, Py_ssize_t name_len,
-                                         const th_node_attr *attr, const th_serialize_opts *opts,
+static inline int ser_open_attr_left_out(sbuf *out, th_tree *tree, const th_node *element, const char *name,
+                                         Py_ssize_t name_len, const th_node_attr *attr, const th_serialize_opts *opts,
                                          xml_ns_emitted emitted) {
-    return (opts->xml && ser_xml_attr_left_out(out, tree, name, name_len, attr, opts, emitted)) ||
+    return (opts->xml && ser_xml_attr_left_out(out, tree, element, name, name_len, attr, opts, emitted)) ||
            (opts->markdown && !commonmark_attr_name_valid(name, name_len));
 }
 
@@ -2060,7 +2108,7 @@ static inline Py_ssize_t ser_open_attrs_cost(sbuf *out, th_tree *tree, const th_
         const th_node_attr *attr = &node->attrs[index];
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attr->name_atom, &name_len);
-        if (!ser_open_attr_left_out(out, tree, name, name_len, attr, opts, emitted) &&
+        if (!ser_open_attr_left_out(out, tree, node, name, name_len, attr, opts, emitted) &&
             !ser_xml_attr_reserved_left_out(tree, node, name, name_len, opts)) {
             cost += name_len + attr->value_len;
         }
@@ -2110,7 +2158,7 @@ static inline void ser_open_tag(sbuf *out, th_tree *tree, th_node *node, const t
         th_node_attr *attr = &node->attrs[order != NULL ? order[position] : position];
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attr->name_atom, &name_len);
-        if (ser_open_attr_left_out(out, tree, name, name_len, attr, opts, emitted) ||
+        if (ser_open_attr_left_out(out, tree, node, name, name_len, attr, opts, emitted) ||
             ser_xml_attr_reserved_left_out(tree, node, name, name_len, opts)) {
             continue;
         }

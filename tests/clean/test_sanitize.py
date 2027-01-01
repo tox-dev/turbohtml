@@ -277,6 +277,22 @@ def test_xml_output_resolves_namespaces_above_an_element_root() -> None:
     assert sanitize(root, Policy(tags=frozenset({"s:g"}), allow_svg=False, xml=True)) == "&lt;s:g&gt;"
 
 
+def test_xml_output_reads_no_namespace_off_a_moved_html_element() -> None:
+    # the HTML parser fixed the namespaces of the element it made, so its xmlns attributes bind nothing in the XML tree
+    # it moved into: neither its own name nor the prefix of an XML element below it is SVG
+    document = parse_xml('<r xmlns:s="urn:o"><s:g/></r>')
+    svg = "http://www.w3.org/2000/svg"
+    moved = parse(f'<x xmlns:s="{svg}" xmlns="{svg}"><g></g></x>').select_one("x")
+    assert document.root is not None
+    assert moved is not None
+    document.root.append(moved)
+    moved.append(document.root.children[0])
+    policy = Policy(
+        tags=frozenset({"r", "x", "s:g", "g"}), attributes={"r": frozenset({"xmlns:s"})}, allow_svg=False, xml=True
+    )
+    assert sanitize(document, policy) == '<r xmlns:s="urn:o"><x><g/><s:g/></x></r>'
+
+
 def test_xml_namespace_lookup_stays_linear(work_steps: WorkSteps) -> None:
     attributes = " ".join(f'a{index}="1"' for index in range(30))
     policy = Policy(tags=frozenset({"r", "a"}), attributes={"*": frozenset({"*"})}, allow_svg=False, xml=True)

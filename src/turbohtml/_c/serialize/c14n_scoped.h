@@ -2,8 +2,9 @@
 #define TURBOHTML_C14N_SCOPED_H
 
 /* Canonicalization of an XML tree that stores a prefixed namespace declaration, xmlns:P, no XML parse made: elements
-   an HTML parse or Element() built, moved in. The ordinary walk in c14n.c renders none of these declarations, and the
-   tree records none for c14n_xml.c. The scope supplies the in-scope declarations to the same start-tag writer as the
+   Element() or ElementMaker built, moved in. One an HTML parse made declares nothing (th_node.html_attrs), so its
+   xmlns:P attributes are skipped. The ordinary walk in c14n.c renders none of these declarations, and the tree records
+   none for c14n_xml.c. The scope supplies the in-scope declarations to the same start-tag writer as the
    ordinary walk. Every element of an XML tree is an unknown atom, so each name is classed by its spelling. */
 
 static int c14n_scoped_listed(const th_c14n_opts *opts, const char *prefix, Py_ssize_t len) {
@@ -197,7 +198,7 @@ static void c14n_ns_collect(c14n_ns *scope, th_tree *tree, th_node *apex, const 
         if (ancestor->type != TH_NODE_ELEMENT) {
             continue;
         }
-        for (Py_ssize_t index = 0; index < ancestor->attr_count; index++) {
+        for (Py_ssize_t index = 0; !ancestor->html_attrs && index < ancestor->attr_count; index++) {
             Py_ssize_t name_len;
             const char *name = th_attr_name(tree, ancestor->attrs[index].name_atom, &name_len);
             if (c14n_is_prefix_decl(name, name_len, &ancestor->attrs[index])) {
@@ -210,7 +211,7 @@ static void c14n_ns_collect(c14n_ns *scope, th_tree *tree, th_node *apex, const 
         if (node->type != TH_NODE_ELEMENT) {
             continue;
         }
-        for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+        for (Py_ssize_t index = 0; !node->html_attrs && index < node->attr_count; index++) {
             Py_ssize_t name_len;
             const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
             if (c14n_is_prefix_decl(name, name_len, &node->attrs[index])) {
@@ -256,7 +257,7 @@ static void c14n_ns_push_ancestors(c14n_ns *scope, th_tree *tree, th_node *apex)
         if (ancestor->type != TH_NODE_ELEMENT) {
             continue;
         }
-        for (Py_ssize_t index = 0; index < ancestor->attr_count; index++) {
+        for (Py_ssize_t index = 0; !ancestor->html_attrs && index < ancestor->attr_count; index++) {
             Py_ssize_t name_len;
             const char *name = th_attr_name(tree, ancestor->attrs[index].name_atom, &name_len);
             if (!c14n_is_prefix_decl(name, name_len, &ancestor->attrs[index])) {
@@ -325,7 +326,7 @@ static int c14n_ns_tag_unbound(c14n_ns *scope, const th_node *node) {
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
         return -1;        /* GCOVR_EXCL_LINE */
     }
-    for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+    for (Py_ssize_t index = 0; !node->html_attrs && index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(scope->tree, node->attrs[index].name_atom, &name_len);
         if (name_len == bytes + 6 && c14n_is_prefix_decl(name, name_len, &node->attrs[index]) &&
@@ -364,7 +365,7 @@ static int c14n_ns_xlink_above(c14n_ns *scope, th_node *apex) {
                 scope->prefixes[prefix].awaited = 1;
             }
         }
-        for (Py_ssize_t index = 0; index < ancestor->attr_count; index++) {
+        for (Py_ssize_t index = 0; !ancestor->html_attrs && index < ancestor->attr_count; index++) {
             Py_ssize_t name_len;
             const char *name = th_attr_name(scope->tree, ancestor->attrs[index].name_atom, &name_len);
             if (c14n_is_prefix_decl(name, name_len, &ancestor->attrs[index]) &&
@@ -398,7 +399,7 @@ static void c14n_ns_use_name(c14n_ns *scope, const th_node *node, const char *na
 
 /* Push the prefixed declarations node carries. */
 static void c14n_ns_declare(c14n_ns *scope, const th_node *node) {
-    for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+    for (Py_ssize_t index = 0; !node->html_attrs && index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(scope->tree, node->attrs[index].name_atom, &name_len);
         if (!c14n_is_prefix_decl(name, name_len, &node->attrs[index])) {
