@@ -5304,6 +5304,18 @@ static int balancer_table_text_fostered(sanitizer *s, th_node *text) {
     return balancer_fosters_from(text->parent) ? balancer_foster_text(s, text) : 0;
 }
 
+/* A re-parse pops a form it inserts straight into a table context at once (HTML 13.2.6.4.9 "in table", a start tag
+   "form"), so what stays in one after its text fostered and its elements escaped, whitespace and comments, lands after
+   it in the table context. Move those children there, in order, once the balancer has settled the form's subtree. */
+static void balancer_empty_table_form(sanitizer *s, th_node *form) {
+    while (form->last_child != NULL) {
+        th_node *child = form->last_child;
+        th_node_remove(child);
+        th_node_insert_before(form->parent, child, form->next_sibling);
+        s->balance_edited = 1;
+    }
+}
+
 static int balancer_child_matches(const th_node *child, uint16_t match_a, uint16_t match_b) {
     return child->type == TH_NODE_ELEMENT && child->ns == TH_NS_HTML &&
            (child->atom == match_a || (match_b != TH_TAG_UNKNOWN && child->atom == match_b));
@@ -5480,7 +5492,14 @@ static int balance_subtree_scanning(sanitizer *s, th_node *root, int foster) {
                 node = parent;
             }
         }
-        while (node != root && node->next_sibling == NULL) {
+        /* every node the climb passes has its subtree settled */
+        while (node != root) {
+            if (node->atom == TH_TAG_FORM && balancer_fosters_from(node)) {
+                balancer_empty_table_form(s, node);
+            }
+            if (node->next_sibling != NULL) {
+                break;
+            }
             node = node->parent;
         }
         node = node == root ? NULL : node->next_sibling;
@@ -5571,6 +5590,10 @@ static int balance_range(sanitizer *s, th_node *first, th_node *stop, balance_co
             }
             balance_frame frame = frames[--depth];
             context = frame.context;
+            /* a foreign element in a table context is escaped before it takes a frame, so this form is HTML */
+            if (frame.element->atom == TH_TAG_FORM && (context.bits & CONTEXT_TABLE_PARENT)) {
+                balancer_empty_table_form(s, frame.element);
+            }
             node = frame.element->next_sibling;
             continue;
         }
