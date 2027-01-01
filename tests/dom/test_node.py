@@ -125,6 +125,24 @@ def test_parse_fragment_accepts_context(context: str, tag: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("context", "namespace"),
+    [
+        pytest.param("svg", Namespace.HTML, id="svg-named-html-element"),
+        pytest.param("math", Namespace.HTML, id="math-named-html-element"),
+        pytest.param("svg svg", Namespace.SVG, id="svg-root"),
+        pytest.param("math math", Namespace.MATHML, id="math-root"),
+    ],
+)
+def test_parse_fragment_context_is_html_unless_prefixed(context: str, namespace: Namespace) -> None:
+    # a bare name is the HTML element of that name, and only the "svg " or "math " prefix gives a foreign context,
+    # whose content the fragment algorithm then parses in that namespace
+    fragment = parse_fragment("<a></a>", context)
+    child = fragment.children[0]
+    assert isinstance(child, Element)
+    assert (fragment.namespace, child.namespace) == (namespace, namespace)
+
+
+@pytest.mark.parametrize(
     ("html", "context", "tag", "child_tags", "text"),
     [
         pytest.param("<td>a<td>b", "tr", "tr", ["td", "td"], "ab", id="table-row-context"),

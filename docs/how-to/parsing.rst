@@ -111,6 +111,19 @@ parsed nodes as its children, applying the same insertion rules the element woul
     ['a', 'b']
     <tr><td>a</td><td>b</td></tr>
 
+A bare tag name is the HTML element of that name, ``"svg"`` included. To parse SVG or MathML content, prefix the
+namespace: ``"svg svg"`` or ``"math math"`` names the foreign root element, and ``"svg g"`` any other SVG one.
+
+.. testcode::
+
+    print(turbohtml.parse_fragment("<a></a>", "svg").children[0].namespace)
+    print(turbohtml.parse_fragment("<a></a>", "svg svg").children[0].namespace)
+
+.. testoutput::
+
+    Namespace.HTML
+    Namespace.SVG
+
 **************************************
  Reproduce the scripting-enabled tree
 **************************************
