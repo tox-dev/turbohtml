@@ -6,7 +6,6 @@ import argparse
 import itertools
 import random
 import re
-from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -134,7 +133,7 @@ def markdown_html_check(markup: str, render: Callable[[Node], str] = Node.to_mar
     source = parse_fragment(markup)
     expected = markdown_html_meaning(source)
     converted = parse_fragment(_READER.render(render(source)))
-    if (actual := markdown_html_meaning(converted)) == expected or _reopened_link_meaning(markup, converted) == actual:
+    if (actual := markdown_html_meaning(converted)) == expected or _reopened_link_meaning(markup) == actual:
         return None
     # Count decoded text: an HTML character reference can carry the control the reader drops.
     source_text = source.text
@@ -545,25 +544,73 @@ class _TreeNode:
         return iter(self.children)
 
 
-def _reopened_link_meaning(markup: str, converted: Element) -> tuple[_Meaning, ...] | None:
-    # A reopened link can run out of space for another copy of its destination.
+def _reopened_link_meaning(markup: str) -> tuple[_Meaning, ...] | None:
+    # the meaning to_markdown keeps once the copies of reopened links its budget leaves unpaid lose their destination
     root = parse_fragment(markup, source_locations=True)
-    links = [node for node in root.iter_elements("a") if node.attr("href") is not None]
-    missing = Counter(map(_link_identity, links)) - Counter(
-        _link_identity(node) for node in converted.iter_elements("a") if node.attr("href") is not None
-    )
-    if not missing:
+    if not (unpaid := _unpaid_copies(root)):
         return None
-    for node in reversed(links):
-        identity = _link_identity(node)
-        if node.source_location is None and missing[identity]:
-            del node.attrs["href"]
-            missing[identity] -= 1
-    return None if +missing else markdown_html_meaning(root)
+    for node in unpaid:
+        del node.attrs["href"]
+    return markdown_html_meaning(root)
 
 
-def _link_identity(node: Element) -> tuple[str, str]:
-    return _ATTRIBUTES_PATTERN.sub("", node.attr("href") or ""), node.attr("title") or ""
+def _unpaid_copies(root: Element) -> list[Element]:
+    # docs/how-to/markdown.rst: a copy the parser reopens pays its link target, title or fence language from a budget
+    # that authored start tags and the document's text fund, in document order, and one it cannot pay for drops them
+    budget = 256  # TH_CLONE_ALLOWANCE in src/turbohtml/_c/dom/tree.h, spent before any text funds more
+    unpaid: Final[list[Element]] = []
+    pending: Final[list[tuple[Node, bool]]] = [(child, False) for child in reversed(root.children)]
+    while pending:
+        node, in_link = pending.pop()
+        if isinstance(node, Text):
+            budget += len(node.text)
+        elif isinstance(node, Element) and node.tag not in _UNWRITTEN:
+            budget, in_link = _enter(node, budget, unpaid, in_link=in_link)
+            # a code span or block takes its subtree as literal text, where neither text nor a link reaches the budget
+            if node.tag not in _LITERAL:
+                pending.extend((child, in_link) for child in reversed(node.children))
+    return unpaid
+
+
+def _enter(node: Element, budget: int, unpaid: list[Element], *, in_link: bool) -> tuple[int, bool]:
+    # an authored start tag funds what its copies spend, and a copy pays only what the budget holds
+    payer = (_fenced_code(node) if node.tag == "pre" else None) or node
+    if (cost := _clone_cost(payer, in_link=in_link)) is None:
+        return budget, in_link
+    paid = payer.source_location is not None or cost <= budget
+    budget += cost if payer.source_location is not None else -cost if paid else 0
+    if payer.tag != "a":
+        return budget, in_link
+    if not paid:
+        unpaid.append(payer)
+    return budget, paid
+
+
+def _fenced_code(pre: Element) -> Element | None:
+    # a <pre> whose one element is a <code>, beside whitespace alone, takes that code's language for its fence
+    elements: Final[list[Element]] = []
+    for child in pre.children:
+        if isinstance(child, Element):
+            elements.append(child)
+        elif isinstance(child, Text) and child.text.strip(" \t\n\f\r"):
+            return None
+    return elements[0] if len(elements) == 1 and elements[0].tag == "code" else None
+
+
+def _clone_cost(node: Element, *, in_link: bool) -> int | None:
+    # a link inside link text is written as its text alone, and pays nothing
+    if node.tag == "a" and not in_link and (href := node.attr("href")) is not None:
+        return len(href) + len(node.attr("title") or "")
+    if node.tag == "code" and (language := _fence_language(node.attr("class") or "")) is not None:
+        return len(language)
+    return None
+
+
+def _fence_language(classes: str) -> str | None:
+    for name in _TEXT_PATTERN.split(classes):
+        if len(name) > 9 and name.startswith("language-") and _LANGUAGE_PATTERN.fullmatch(name[9:]):
+            return name[9:]
+    return None
 
 
 class MarkdownProfileError(ValueError):
@@ -574,6 +621,22 @@ class MarkdownProfileError(ValueError):
 def markdown_source_check(source: str, render: Callable[[Node], str] = Node.to_markdown) -> str | None:
     # Check the first conversion because repeated passes can stabilize a loss.
     return markdown_html_check(_READER.render(source), render)
+
+
+# to_markdown writes nothing of these (is_md_skipped), so their text funds no copy
+_UNWRITTEN: Final[frozenset[str]] = frozenset({
+    "datalist",
+    "head",
+    "noembed",
+    "noframes",
+    "rp",
+    "script",
+    "style",
+    "template",
+    "title",
+})
+_LITERAL: Final[frozenset[str]] = frozenset({"code", "kbd", "pre", "samp"})
+_LANGUAGE_PATTERN: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_+.#-]+")
 
 
 _TEXT_PATTERN: Final[re.Pattern[str]] = re.compile(r"[ \t\n\f\r]+")
