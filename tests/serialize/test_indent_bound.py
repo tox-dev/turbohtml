@@ -39,6 +39,38 @@ def test_markdown_blockquote_past_the_nesting_cap_is_written_as_html() -> None:
     assert parse(f"{'<blockquote>' * 22}x").to_markdown() == f"{'<blockquote>' * 22}x{'</blockquote>' * 22}"
 
 
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        pytest.param(
+            f"<b>x{'<blockquote>' * 18}<p>y</p>",
+            f"**x**\n\n<blockquote><strong>{'<blockquote>' * 17}<p>y</p>{'</blockquote>' * 17}</strong></blockquote>",
+            id="quote",
+        ),
+        pytest.param(
+            f"<b><i>{'<blockquote>' * 18}y",
+            f"<blockquote><strong><em>{'<blockquote>' * 17}y{'</blockquote>' * 17}</em></strong></blockquote>",
+            id="quote-in-two-runs",
+        ),
+        pytest.param(
+            f"<b>{'<ul><li>' * 9}y",
+            f"<ul><li><strong>{'<ul><li>' * 8}y{'</li></ul>' * 8}</strong></li></ul>",
+            id="list",
+        ),
+    ],
+)
+def test_markdown_runs_around_a_block_past_the_nesting_cap_go_inside_its_html(markup: str, expected: str) -> None:
+    assert parse(markup).to_markdown() == expected
+
+
+def test_markdown_source_runs_around_a_quote_past_the_nesting_cap_go_inside_its_html() -> None:
+    markup = MarkdownIt("commonmark").render(f"<b>\x00\r{'>' * 18}\x00")
+    quotes = "<blockquote>&#10;" * 17
+    ends = "</blockquote>&#10;" * 17
+    expected = f"**\ufffd**\n\n\n\n<blockquote><strong>&#10;{quotes}<p>\ufffd</p>&#10;{ends}</strong></blockquote>"
+    assert parse(markup).to_markdown() == expected
+
+
 def test_text_blockquote_indent_stops_at_the_nesting_cap() -> None:
     text = parse(f"<p>{_FUNDING}</p>{'<blockquote>' * 22}x").to_text()
     assert text.rsplit("\n", 1)[-1] == f"{' ' * 68}x"
