@@ -438,8 +438,9 @@ jobs:
           release: "10.1"
           usesh: true
           mem: 12288
+          # the image's pcre2 falls behind the package set's, and pkg_add refuses git's dependency on the newer one
           prepare: >-
-            /usr/sbin/pkg_add git-base curl bash python312 ninja-build pkgconf libxml2 libxslt mozilla-rootcerts-openssl
+            /usr/sbin/pkg_add -u pcre2 && /usr/sbin/pkg_add git-base curl bash python312 ninja-build pkgconf libxml2 libxslt mozilla-rootcerts-openssl
           run: bash tools/vm_ci.sh python3.12
       - name: 🧪 Build and run the suite on OpenBSD
         if: matrix.system == 'openbsd'
