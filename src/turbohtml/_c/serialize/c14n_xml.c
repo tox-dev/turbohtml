@@ -10,6 +10,8 @@
 #include <string.h>
 
 static const Py_UCS4 C14N_XML[] = U"http://www.w3.org/XML/1998/namespace";
+static const Py_UCS4 C14N_XLINK[] = U"http://www.w3.org/1999/xlink";
+#define C14N_XLINK_LEN ((Py_ssize_t)(sizeof(C14N_XLINK) / sizeof(Py_UCS4)) - 1)
 #define C14N_STACK_ATTRS 32
 /* Comparing two namespace URIs as text reads at most the shorter one. Past this length a comparison goes through
    c14n_xml_uris instead, so the text of a long URI is read once per call and not once per attribute or element. */
@@ -71,7 +73,7 @@ typedef struct {
 
 static int c14n_xml_uris_add(c14n_xml_uris *uris, const th_node *node) {
     TH_WORK_STEP();
-    if (node->type != TH_NODE_ELEMENT) {
+    if (node->type != TH_NODE_ELEMENT || node->html_attrs) {
         return 0;
     }
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
@@ -288,12 +290,102 @@ static Py_ssize_t c14n_xml_prefix_intern(c14n_xml_scope *scope, const char *name
     return scope->prefixes_len - 1;
 }
 
+/* Bind prefix [prefix, prefix+prefix_len) to uri on element, which c14n_xml_scope_declare enters. */
+static int c14n_xml_bind(c14n_xml_scope *scope, const th_node *element, const char *prefix, Py_ssize_t prefix_len,
+                         const Py_UCS4 *uri, Py_ssize_t uri_len, int inherited, Py_ssize_t chain) {
+    Py_ssize_t record = c14n_xml_prefix_intern(scope, prefix, prefix_len, 0);
+    if (record < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return -1;    /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    if (inherited && scope->prefixes[record].binding >= 0) {
+        return 0;
+    }
+    c14n_xml_binding *bindings =
+        ser_reserve(scope->bindings, scope->bindings_len, &scope->bindings_cap, sizeof(c14n_xml_binding));
+    if (bindings == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return -1;          /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    scope->bindings = bindings;
+    c14n_xml_binding *binding = &scope->bindings[scope->bindings_len];
+    binding->ns = (c14n_xml_ns){prefix, prefix_len, uri, uri_len, element};
+    binding->prefix = record;
+    binding->shadowed = scope->prefixes[record].binding;
+    binding->outer = binding->shadowed >= chain ? scope->bindings[binding->shadowed].outer : binding->shadowed;
+    binding->uri_rank = -1;
+    binding->absolute = c14n_absolute_uri(uri, uri_len);
+    scope->prefixes[record].binding = scope->bindings_len++;
+    return 0;
+}
+
+/* The default namespace an element declares by its namespace enum, as the XML serialization writes it: an SVG or
+   MathML element, which only an HTML parse makes, its own whatever its xmlns attribute says, and an element right below
+   one none unless it declares one itself. NULL for any other element, whose declarations decide. */
+static const Py_UCS4 *c14n_xml_fixed_default(const th_node *element, Py_ssize_t *len) {
+    static const Py_UCS4 SVG[] = U"http://www.w3.org/2000/svg";
+    static const Py_UCS4 MATHML[] = U"http://www.w3.org/1998/Math/MathML";
+    static const Py_UCS4 NONE[] = U"";
+    if (element->ns != TH_NS_HTML) {
+        *len = element->ns == TH_NS_SVG ? (Py_ssize_t)(sizeof(SVG) / sizeof(Py_UCS4)) - 1
+                                        : (Py_ssize_t)(sizeof(MATHML) / sizeof(Py_UCS4)) - 1;
+        return element->ns == TH_NS_SVG ? SVG : MATHML;
+    }
+    const th_node *parent = element->parent;
+    *len = 0;
+    return parent != NULL && parent->type == TH_NODE_ELEMENT && parent->ns != TH_NS_HTML ? NONE : NULL;
+}
+
+/* Whether element carries an attribute adjust foreign attributes put in XLink, whose prefix it binds there. */
+static int c14n_xml_carries_xlink(th_tree *tree, const th_node *element) {
+    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(tree, element->attrs[index].name_atom, &name_len);
+        if (ser_xml_adjusted_xlink(name, name_len)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Bind what the HTML parser fixed for element: the default namespace c14n_xml_fixed_default names, for an element an
+   HTML parse made instead of its xmlns attributes, which declare nothing. Returns 1 when element declares nothing more,
+   0 when its own declarations follow, and -1 on allocation failure. */
+static int c14n_xml_scope_fix(c14n_xml_scope *scope, th_tree *tree, const th_node *element, int inherited,
+                              Py_ssize_t chain) {
+    Py_ssize_t fixed_len;
+    const Py_UCS4 *fixed = c14n_xml_fixed_default(element, &fixed_len);
+    /* GCOVR_EXCL_BR_START: allocation failure */
+    if (fixed != NULL && c14n_xml_bind(scope, element, "", 0, fixed, fixed_len, inherited, chain) < 0) {
+        return -1; /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    if (!element->html_attrs) {
+        return 0;
+    }
+    /* as the XML serialization does, a carrier declares XLink for its attribute and its descendants; above the apex it
+       declares nothing, so the apex keeps the binding from above that its own serialization copies */
+    if (!inherited && fixed_len > 0 && c14n_xml_carries_xlink(tree, element)) {
+        int bound = c14n_xml_bind(scope, element, "xlink", 5, C14N_XLINK, C14N_XLINK_LEN, 0, chain);
+        if (bound < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+            return -1;   /* GCOVR_EXCL_LINE: allocation-failure path */
+        }
+    }
+    return 1;
+}
+
 /* Enter the xmlns declarations `element` carries. The apex's ancestors are entered innermost first,
    so `inherited` keeps only the prefixes nothing nearer has bound; the walk never pops those. `chain`
    is the first binding of the left-out run element is written in place of or belongs to, so the
    binding a declaration hides there does not count as the one its written ancestor has. */
 static int c14n_xml_scope_declare(c14n_xml_scope *scope, th_tree *tree, const th_node *element, int inherited,
                                   Py_ssize_t chain) {
+    /* only a tree that took a copy from an HTML tree holds an element whose namespaces the HTML parser fixed */
+    int fixed = tree->has_html_attrs ? c14n_xml_scope_fix(scope, tree, element, inherited, chain) : 0;
+    if (fixed < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
+        return -1;   /* GCOVR_EXCL_LINE: allocation-failure path */
+    }
+    if (fixed > 0) {
+        return 0;
+    }
     for (Py_ssize_t index = 0; index < element->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, element->attrs[index].name_atom, &name_len);
@@ -306,28 +398,12 @@ static int c14n_xml_scope_declare(c14n_xml_scope *scope, th_tree *tree, const th
         if (prefix_len == 3 && memcmp(prefix, "xml", 3) == 0) {
             continue;
         }
-        Py_ssize_t record = c14n_xml_prefix_intern(scope, prefix, prefix_len, 0);
-        if (record < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-            return -1;    /* GCOVR_EXCL_LINE: allocation-failure path */
+        /* GCOVR_EXCL_BR_START: allocation failure */
+        if (c14n_xml_bind(scope, element, prefix, prefix_len, element->attrs[index].value,
+                          element->attrs[index].value_len, inherited, chain) < 0) {
+            return -1; /* GCOVR_EXCL_LINE: allocation-failure path */
         }
-        if (inherited && scope->prefixes[record].binding >= 0) {
-            continue;
-        }
-        c14n_xml_binding *bindings =
-            ser_reserve(scope->bindings, scope->bindings_len, &scope->bindings_cap, sizeof(c14n_xml_binding));
-        if (bindings == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
-            return -1;          /* GCOVR_EXCL_LINE: allocation-failure path */
-        }
-        scope->bindings = bindings;
-        c14n_xml_binding *binding = &scope->bindings[scope->bindings_len];
-        binding->ns =
-            (c14n_xml_ns){prefix, prefix_len, element->attrs[index].value, element->attrs[index].value_len, element};
-        binding->prefix = record;
-        binding->shadowed = scope->prefixes[record].binding;
-        binding->outer = binding->shadowed >= chain ? scope->bindings[binding->shadowed].outer : binding->shadowed;
-        binding->uri_rank = -1;
-        binding->absolute = c14n_absolute_uri(binding->ns.uri, binding->ns.uri_len);
-        scope->prefixes[record].binding = scope->bindings_len++;
+        /* GCOVR_EXCL_BR_STOP */
     }
     return 0;
 }
@@ -459,7 +535,7 @@ static int c14n_xml_name_left_out(c14n_xml_scope *scope, th_tree *tree, th_node 
     if (bytes < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return -1;   /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+    for (Py_ssize_t index = 0; !node->html_attrs && index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
         if (name_len == bytes + 6 && memcmp(name, "xmlns:", 6) == 0 &&

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import io
-import statistics
 import time
 from typing import TYPE_CHECKING, Final, cast
 
@@ -497,8 +496,9 @@ def test_records_with_equal_long_headers_do_not_rescan_each_row() -> None:
         assert records[0][header] == ("last" if table is equal else "first")
         return duration
 
-    control = statistics.median(elapsed(distinct) for _ in range(3))
-    repeated = statistics.median(elapsed(equal) for _ in range(3))
+    # the fastest of several runs: a loaded machine only ever adds time, and a rescan slows every run
+    control = min(elapsed(distinct) for _ in range(5))
+    repeated = min(elapsed(equal) for _ in range(5))
     assert repeated <= control * 2.5
 
 

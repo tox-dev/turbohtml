@@ -456,7 +456,7 @@ static uint8_t namespace_of_uri(const Py_UCS4 *value, Py_ssize_t len) {
 /* Enter an element: its declarations shadow those of the same names until ns_scope_leave drops them. Any other name
    that starts with xmlns rides along, since only xmlns and xmlns:P are ever looked up. */
 static int ns_scope_enter(sanitizer *s, const th_node *element) {
-    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+    for (Py_ssize_t index = 0; !element->html_attrs && index < element->attr_count; index++) {
         TH_WORK_STEP();
         const th_node_attr *attr = &element->attrs[index];
         Py_ssize_t len;
@@ -544,7 +544,7 @@ static int ns_scope_resolve(sanitizer *s, const th_node *element, const char *na
     }
     memcpy(s->ns_name, "xmlns:", (size_t)(len - prefix_len));
     memcpy(s->ns_name + len - prefix_len, name, (size_t)prefix_len);
-    for (Py_ssize_t index = 0; index < element->attr_count; index++) {
+    for (Py_ssize_t index = 0; !element->html_attrs && index < element->attr_count; index++) {
         TH_WORK_STEP();
         const th_node_attr *attr = &element->attrs[index];
         Py_ssize_t attr_len;

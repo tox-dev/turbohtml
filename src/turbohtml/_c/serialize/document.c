@@ -347,7 +347,7 @@ static void ser_xml_prefixes_enter(sbuf *out, th_tree *tree, th_xml_prefixes *wa
         ser_xml_prefixes_drop(walk, closed);
     }
     walk->last = node;
-    if (node->type != TH_NODE_ELEMENT) {
+    if (node->type != TH_NODE_ELEMENT || node->html_attrs) {
         return;
     }
     for (Py_ssize_t position = 0; position < node->attr_count; position++) {
@@ -1731,8 +1731,9 @@ static int ser_xml_unwrap_push(th_tree *tree, const th_serialize_opts *opts, con
     for (Py_ssize_t position = 0; position < element->attr_count; position++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, element->attrs[position].name_atom, &name_len);
-        if (!ser_xml_ns_name(name, name_len) || (!th_tree_is_xml(tree) && (opts->xml_prefixes != TH_XML_PREFIXES_KEEP ||
-                                                                           ser_xml_tree_binding(name, name_len)))) {
+        if (!ser_xml_ns_name(name, name_len) ||
+            ((!th_tree_is_xml(tree) || element->html_attrs) &&
+             (opts->xml_prefixes != TH_XML_PREFIXES_KEEP || ser_xml_tree_binding(name, name_len)))) {
             continue;
         }
         const th_node_attr **decls = ser_reserve(unwrap->decls, unwrap->decls_len, &unwrap->decls_cap, sizeof(*decls));
@@ -1844,7 +1845,9 @@ SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_
         decls[kept++] = (ser_xml_run_decl){name, name_len, attr, index};
     }
     qsort(decls, (size_t)kept, sizeof(ser_xml_run_decl), ser_xml_run_decl_cmp);
-    for (Py_ssize_t position = 0; position < node->attr_count; position++) {
+    /* in another kind of tree the bit marks a built element, whose declarations stand as any other's */
+    int html_made = tree->xml && node->html_attrs;
+    for (Py_ssize_t position = 0; !html_made && position < node->attr_count; position++) {
         const th_node_attr *attr = &node->attrs[position];
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attr->name_atom, &name_len);
@@ -1855,6 +1858,12 @@ SER_NOINLINE void ser_xml_unwrapped_ns_decls(sbuf *out, th_tree *tree, const th_
         Py_ssize_t found = ser_xml_run_decl_find(decls, kept, name, name_len);
         if (found < kept) {
             decls[found].attr = NULL; /* node's own declaration is written with its attributes */
+        }
+    }
+    if (html_made && ser_xml_xlink_carrier(tree, node)) {
+        Py_ssize_t found = ser_xml_run_decl_find(decls, kept, "xmlns:xlink", 11);
+        if (found < kept) {
+            decls[found].attr = NULL; /* ser_xml_ns_decls bound the prefix to XLink on this start tag */
         }
     }
     for (Py_ssize_t index = 0; index < kept; index++) {
@@ -2127,7 +2136,16 @@ static inline int xml_has_visible_child(sbuf *out, th_tree *tree, th_node *paren
     return xml_scan_visible_child(out, tree, parent, opts);
 }
 
-static int table_cell_needs_wrap(th_node *node, th_node *root) {
+/* The runs open around a raw block go inside its tags, which keeps the tag that opens its HTML block at the line head,
+   and where the content model takes no run: a list's own items, and a table's own cells, since a run between the
+   table's tags would be foster-parented out of it */
+static int markdown_html_needs_wrap(th_node *node, th_node *root) {
+    if (root->atom == TH_TAG_UL || root->atom == TH_TAG_OL || root->atom == TH_TAG_MENU) {
+        return node->ns == TH_NS_HTML && node->atom == TH_TAG_LI && node->parent == root;
+    }
+    if (root->atom != TH_TAG_TABLE) {
+        return node == root;
+    }
     if (node->ns != TH_NS_HTML || (node->atom != TH_TAG_TD && node->atom != TH_TAG_TH)) {
         return 0;
     }
@@ -2263,7 +2281,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
         }
         sbuf_putc(out, '>');
         ser_inject_head_meta(out, tree, node, opts);
-        int wrapped_cell = cell_wrap != NULL && table_cell_needs_wrap(node, root);
+        int wrapped_cell = cell_wrap != NULL && markdown_html_needs_wrap(node, root);
         if (wrapped_cell) {
             sbuf_put_run(out, cell_wrap->open, cell_wrap->open_len);
         }
@@ -2405,7 +2423,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
                 ser_xml_unwrap_leave(opts, node)) {
                 continue;
             }
-            if (cell_wrap != NULL && table_cell_needs_wrap(node, root)) {
+            if (cell_wrap != NULL && markdown_html_needs_wrap(node, root)) {
                 sbuf_put_run(out, cell_wrap->close, cell_wrap->close_len);
             }
             ser_close_tag(out, node);
@@ -3375,12 +3393,11 @@ Py_UCS4 *th_node_markdown_open_tag(th_tree *tree, th_node *node, th_markdown_htm
     return sbuf_finish(&out, out_len);
 }
 
-Py_UCS4 *th_node_markdown_table_html(th_tree *tree, th_node *node, const th_cell_wrap *wrap, Py_ssize_t *clone_budget,
-                                     Py_ssize_t *out_len) {
+Py_UCS4 *th_node_markdown_wrapped_html(th_tree *tree, th_node *node, th_markdown_html context, const th_cell_wrap *wrap,
+                                       Py_ssize_t *clone_budget, Py_ssize_t *out_len) {
     sbuf out = {0};
-    const th_serialize_opts opts = {
-        TH_FMT_WHATWG, 0,    0, NULL, 0, 0, 0, NULL, TH_MARKDOWN_HTML_CELL, NULL, clone_budget, NULL,
-        NULL,          NULL, 0, NULL, 0, 0, 0, 0};
+    const th_serialize_opts opts = {TH_FMT_WHATWG, 0,    0, NULL, 0, 0, 0, NULL, (int)context, NULL, clone_budget, NULL,
+                                    NULL,          NULL, 0, NULL, 0, 0, 0, 0};
     th_node *current = node;
     while (current != NULL) {
         current = serialize_compact_step(&out, tree, current, node, &opts, wrap);

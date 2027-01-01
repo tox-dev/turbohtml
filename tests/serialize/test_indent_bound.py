@@ -39,6 +39,43 @@ def test_markdown_blockquote_past_the_nesting_cap_is_written_as_html() -> None:
     assert parse(f"{'<blockquote>' * 22}x").to_markdown() == f"{'<blockquote>' * 22}x{'</blockquote>' * 22}"
 
 
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        pytest.param(
+            f"<b>x{'<blockquote>' * 18}<p>y</p>",
+            f"**x**\n\n<blockquote><strong>{'<blockquote>' * 17}<p>y</p>{'</blockquote>' * 17}</strong></blockquote>",
+            id="quote",
+        ),
+        pytest.param(
+            f"<b><i>{'<blockquote>' * 18}y",
+            f"<blockquote><strong><em>{'<blockquote>' * 17}y{'</blockquote>' * 17}</em></strong></blockquote>",
+            id="quote-in-two-runs",
+        ),
+        pytest.param(
+            f"<b>{'<ul><li>' * 9}y<svg></svg>",
+            f"<ul><li><strong>{'<ul><li>' * 8}y<svg></svg>{'</li></ul>' * 8}</strong></li></ul>",
+            id="list",
+        ),
+        pytest.param(
+            f"<b>{'<menu><li>' * 9}y",
+            f"<menu><li><strong>{'<menu><li>' * 8}y{'</li></menu>' * 8}</strong></li></menu>",
+            id="menu",
+        ),
+    ],
+)
+def test_markdown_runs_around_a_block_past_the_nesting_cap_go_inside_its_html(markup: str, expected: str) -> None:
+    assert parse(markup).to_markdown() == expected
+
+
+def test_markdown_source_runs_around_a_quote_past_the_nesting_cap_go_inside_its_html() -> None:
+    markup = MarkdownIt("commonmark").render(f"<b>\x00\r{'>' * 18}\x00")
+    quotes = "<blockquote>&#10;" * 17
+    ends = "</blockquote>&#10;" * 17
+    expected = f"**\ufffd**\n\n\n\n<blockquote><strong>&#10;{quotes}<p>\ufffd</p>&#10;{ends}</strong></blockquote>"
+    assert parse(markup).to_markdown() == expected
+
+
 def test_text_blockquote_indent_stops_at_the_nesting_cap() -> None:
     text = parse(f"<p>{_FUNDING}</p>{'<blockquote>' * 22}x").to_text()
     assert text.rsplit("\n", 1)[-1] == f"{' ' * 68}x"
@@ -234,10 +271,10 @@ def test_moved_clone_attributes_past_the_budget_are_left_out() -> None:
     assert "three" in text
 
 
-def test_moved_clone_namespace_declarations_past_the_budget_are_left_out() -> None:
+def test_moved_clone_namespace_attributes_declare_nothing() -> None:
     text = _xml_root_with(f"<p><a xmlns:y=urn:{_WIDE_TARGET} href=/u>one<p>two<p>three").canonicalize().decode()
-    assert text.count("xmlns:y=") == 2
-    assert text.count("href=") == 2
+    assert text.count("xmlns:y=") == 0
+    assert text.count("href=") == 3
 
 
 def test_clone_attributes_moved_back_into_an_html_tree_stay_linear(work_steps: WorkSteps) -> None:
@@ -313,8 +350,7 @@ def test_prefix_declared_clone_keeps_its_value_once_its_source_is_removed() -> N
 
 
 def _moved_body(markup: str) -> Element:
-    # an HTML parse's xmlns:P attributes declare nothing, but an XML tree the elements move into reads them as
-    # declarations
+    # an HTML parse's xmlns:P attributes declare nothing, in the XML tree the elements move into too
     body = parse(markup).select_one("body")
     holder = parse_xml("<w/>").root
     assert body is not None
@@ -353,11 +389,9 @@ def test_xml_clone_leaves_out_an_attribute_name_xml_cannot_hold() -> None:
     assert 'a"b' not in text
 
 
-def test_xml_clone_keeps_only_the_namespace_bindings_xml_can_read() -> None:
-    assert parse("<p><a xmlns:y=urn:y href=/u>one<p>two").serialize(Html(xml=True)).count("xmlns:y") == 0
-    assert _moved_body('<p><a xmlns:y="" href=/u>one<p>two').serialize(Html(xml=True)).count("xmlns:y") == 0
-    bound = _moved_body("<p><a xmlns:y=urn:y href=/u>one<p>two").serialize(Html(xml=True))
-    assert bound.count('xmlns:y="urn:y"') == 2
+@pytest.mark.parametrize("build", [pytest.param(parse, id="html"), pytest.param(_moved_body, id="moved-html")])
+def test_xml_clone_writes_no_namespace_attribute_of_an_html_parse(build: Callable[[str], Document | Element]) -> None:
+    assert build("<p><a xmlns:y=urn:y href=/u>one<p>two").serialize(Html(xml=True)).count("xmlns:y") == 0
 
 
 def test_markdown_raw_clone_leaves_out_an_attribute_name_commonmark_cannot_read() -> None:

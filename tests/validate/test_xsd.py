@@ -17,7 +17,7 @@ from bench.ci import benchmarks
 from bench.core import OPERATIONS
 from bench.operations import INPUTS
 
-from turbohtml import Node, parse, parse_xml
+from turbohtml import Element, Node, Text, parse, parse_xml
 from turbohtml.validate import RelaxNG, SchemaValidationError, ValidationResult, XMLSchema
 
 if TYPE_CHECKING:
@@ -6889,6 +6889,31 @@ def test_datatype_boundary_edges(
 ) -> None:  # a pytest parametrize value, not a boolean-trap call site
     schema = f'<xs:schema {_XS}><xs:element name="v" type="{type_name}"/></xs:schema>'
     assert xsd_ok(schema, f"<v>{value}</v>") is ok
+
+
+_ANY_ATTRIBUTES: Final[str] = (
+    f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:sequence><xs:element name="v">'
+    '<xs:complexType><xs:simpleContent><xs:extension base="xs:string"><xs:anyAttribute processContents="skip"/>'
+    "</xs:extension></xs:simpleContent></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element>"
+    "</xs:schema>"
+)
+
+
+def test_xmlns_attribute_of_a_moved_html_element_declares_nothing() -> None:
+    # the HTML parser fixed the namespaces of the element it made, so its xmlns attribute binds nothing in the XML tree
+    # it moved into, and the element's name stays in no namespace there
+    instance = parse_xml("<r/>")
+    moved = parse('<v xmlns="urn:v">y</v>').select_one("v")
+    assert instance.root is not None
+    assert moved is not None
+    instance.root.append(moved)
+    assert XMLSchema(_ANY_ATTRIBUTES).is_valid(instance)
+
+
+def test_xmlns_attribute_of_a_built_element_declares_outside_an_xml_tree() -> None:
+    # only in an XML tree does the mark on a built element mean anything; here its xmlns binds as it always has
+    schema = f'<xs:schema {_XS} targetNamespace="urn:v"><xs:element name="v" type="xs:string"/></xs:schema>'
+    assert XMLSchema(schema).is_valid(Element("v", {"xmlns": "urn:v"}, children=[Text("y")]))
 
 
 @pytest.mark.parametrize("type_name", ["xs:Name", "xs:NCName", "xs:QName"])

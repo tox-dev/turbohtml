@@ -3966,7 +3966,9 @@ static void md_put_html_run(md_ctx *ctx, const Py_UCS4 *text, Py_ssize_t len, in
 static void md_emit_raw_html(md_ctx *ctx, th_node *node) {
     sbuf cell_open = {0};
     sbuf cell_close = {0};
-    if (node->atom == TH_TAG_TABLE) {
+    /* a reader takes an HTML block verbatim, so the runs open around a block reach its text only as tags inside it,
+       while an image sits in the inline content those runs already enclose */
+    if (node->atom != TH_TAG_IMG) {
         /* every cell takes the whole wrap, so past the depth where runs span blocks as raw HTML it holds only the
            outermost run of each kind, or the output grows with the nesting depth times the cell count */
         Py_ssize_t nested[MD_HTML_STRIKE + 1] = {0};
@@ -3990,10 +3992,12 @@ static void md_emit_raw_html(md_ctx *ctx, th_node *node) {
         return;                                  /* GCOVR_EXCL_LINE: allocation failure */
     }
     const th_cell_wrap wrap = {cell_open.data, cell_open.len, cell_close.data, cell_close.len};
+    th_markdown_html context =
+        ctx->in_cell || node->atom == TH_TAG_TABLE ? TH_MARKDOWN_HTML_CELL : TH_MARKDOWN_HTML_BLOCK;
     Py_ssize_t len;
     Py_UCS4 *html =
         cell_open.len > 0
-            ? th_node_markdown_table_html(ctx->tree, node, &wrap, &ctx->clone_budget, &len)
+            ? th_node_markdown_wrapped_html(ctx->tree, node, context, &wrap, &ctx->clone_budget, &len)
             : th_node_markdown_html(ctx->tree, node, ctx->in_cell ? TH_MARKDOWN_HTML_CELL : TH_MARKDOWN_HTML_BLOCK,
                                     &ctx->clone_budget, &len);
     PyMem_Free(cell_open.data);
