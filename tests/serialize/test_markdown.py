@@ -1817,6 +1817,11 @@ def test_ordered_list_item_value() -> None:
             id="reversed-keeps-strong-in-each-item",
         ),
         pytest.param(
+            "<b><ol reversed><li>a<ol><li>b</li></ol><svg></svg></li></ol></b>",
+            '<ol reversed=""><li><strong>a<ol><li>b</li></ol><svg></svg></strong></li></ol>',
+            id="reversed-keeps-strong-in-its-own-items-only",
+        ),
+        pytest.param(
             '<ol><li value="-3">a</li><li>b</li></ol>',
             '<ol><li value="-3">a</li><li>b</li></ol>',
             id="negative-first-value",

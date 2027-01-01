@@ -57,6 +57,11 @@ def test_markdown_blockquote_past_the_nesting_cap_is_written_as_html() -> None:
             f"<ul><li><strong>{'<ul><li>' * 8}y{'</li></ul>' * 8}</strong></li></ul>",
             id="list",
         ),
+        pytest.param(
+            f"<b>{'<menu><li>' * 9}y",
+            f"<menu><li><strong>{'<menu><li>' * 8}y{'</li></menu>' * 8}</strong></li></menu>",
+            id="menu",
+        ),
     ],
 )
 def test_markdown_runs_around_a_block_past_the_nesting_cap_go_inside_its_html(markup: str, expected: str) -> None:

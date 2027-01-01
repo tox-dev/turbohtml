@@ -2132,7 +2132,7 @@ static inline int xml_has_visible_child(sbuf *out, th_tree *tree, th_node *paren
    table's tags would be foster-parented out of it */
 static int markdown_html_needs_wrap(th_node *node, th_node *root) {
     if (root->atom == TH_TAG_UL || root->atom == TH_TAG_OL || root->atom == TH_TAG_MENU) {
-        return node->parent == root && node->ns == TH_NS_HTML && node->atom == TH_TAG_LI;
+        return node->ns == TH_NS_HTML && node->atom == TH_TAG_LI && node->parent == root;
     }
     if (root->atom != TH_TAG_TABLE) {
         return node == root;
