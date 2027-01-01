@@ -839,6 +839,54 @@ def test_markdown_oracle_accounts_for_lost_reopened_links(old: str, new: str, ex
     assert markdown_html_check(source, lambda node: node.to_markdown().replace(old.format(href=href), new)) == expected
 
 
+_REOPENED_HREF: Final[str] = f"/{'a' * 299}"
+# the budget left after the first copy pays falls short for the second and fourth copies alone
+_REOPENED_TEXTS: Final[tuple[str, ...]] = ("b" * 10, "c" * 40, "d" * 10, "e" * 300, "f")
+
+
+def _reopened(before: str = "", inside: str = "", title: str = "") -> str:
+    paragraphs = "".join(f"<p>{text}{inside if not index else ''}" for index, text in enumerate(_REOPENED_TEXTS))
+    return f'{before}<p><a href="{_REOPENED_HREF}"{title}>a{paragraphs}'
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(
+            f"example>safe<b>p>ple><p>A <a href={'~' * 94}><p>h<p> <p> <p>old</b>.", id="paid-after-an-unpaid-copy"
+        ),
+        pytest.param(_reopened(), id="two-unpaid-copies-apart"),
+        pytest.param(_reopened(title=f' title="{"t" * 50}"'), id="title"),
+        pytest.param(_reopened(inside=f"<script>{'x' * 100}</script>"), id="unwritten-text"),
+        pytest.param(_reopened(inside=f"<!--{'x' * 100}-->"), id="comment"),
+        pytest.param(_reopened(inside=f"<code>{'x' * 100}</code>"), id="code-span-text"),
+        pytest.param(_reopened(f'<pre><code class="language-{"p" * 100}">z</code></pre>'), id="fence-language"),
+        pytest.param(_reopened(f'<pre><code class="language-{"p" * 100}!">z</code></pre>'), id="invalid-language"),
+        pytest.param(_reopened(f'<pre><code class="language-{"p" * 100}">z</code><b>q</b></pre>'), id="two-elements"),
+        pytest.param(_reopened(f'<pre>q<code class="language-{"p" * 100}">z</code></pre>'), id="text-beside-code"),
+        pytest.param(_reopened(f'<pre><code class="language-{"p" * 100}">z</code> </pre>'), id="space-beside-code"),
+    ],
+)
+def test_markdown_oracle_drops_the_reopened_links_the_budget_leaves_unpaid(source: str) -> None:
+    assert markdown_html_check(source) is None
+
+
+@pytest.mark.parametrize(
+    ("linked", "expected"),
+    [
+        pytest.param((0, 2, 4), None, id="unpaid-copies"),
+        pytest.param((0, 1, 4), "Markdown conversion changes meaning", id="paid-copy-dropped-instead"),
+    ],
+)
+def test_markdown_oracle_checks_which_reopened_links_are_dropped(linked: tuple[int, ...], expected: str | None) -> None:
+    paragraphs = (
+        f"[{text}]({_REOPENED_HREF})" if index in linked else text for index, text in enumerate(_REOPENED_TEXTS)
+    )
+    markdown = "\n\n".join((f"[a]({_REOPENED_HREF})", *paragraphs))
+
+    assert markdown_html_check(_reopened(), lambda _node: markdown) == expected
+
+
 @pytest.mark.parametrize(
     ("data", "encoding", "sniff", "expected"),
     [

@@ -52,17 +52,23 @@ admits no value.
 
 A simple-type restriction may only narrow its base. Compilation raises :class:`ValueError` for a ``whiteSpace``, length,
 bound or digit facet that widens what the base allows, including the bounds of the built-in integer types, so
-``xs:byte`` with ``maxInclusive="1000"`` fails, and for a facet the base marks ``fixed`` that the restriction changes. A
-facet must apply to the base: ``length`` on ``xs:int``, a bound on a list, or ``whiteSpace`` on a union fails. A bound
-must be a value of the built-in type the restriction derives from, so ``maxInclusive="x"`` on ``xs:int`` fails; the
-base's own facets do not limit it, as a restriction may restate the base's ``maxExclusive``. An ``enumeration`` value
-must be a value of the base, its facets included, so a value outside the base's own ``enumeration`` fails. Values match
-an ``enumeration`` by value, not as written: ``01`` and ``+1`` equal ``1`` for ``xs:int``, ``1.0`` equals ``1`` for
-``xs:decimal``, ``2000-01-01+00:00`` equals ``2000-01-01Z``, and ``PT24H`` equals ``P1D``. A string, ``xs:anyURI``,
-``xs:QName`` or ``xs:NOTATION`` value matches as written after its whitespace rule: a QName's prefix is not resolved, so
-``q:a`` does not match ``p:a`` even when both prefixes name one namespace. A date or time whose year lies beyond about
-285 million either way, and a duration of more than 2^53 seconds or months, also match only as written. A bound the
-base's order cannot place against the base's bound, such as ``NaN``, is not compared.
+``xs:byte`` with ``maxInclusive="1000"`` fails, and for a facet the base marks ``fixed`` that the restriction changes.
+In an ``xs:simpleContent`` restriction that holds an inline ``xs:simpleType``, that inline type is the base of the
+facets beside it, and it must derive from the simple type the base's content extends: a base whose content a restriction
+made has an anonymous content type, from which no inline type derives. No restriction may name ``xs:anySimpleType`` as
+its base, nor restrict simple content that extends it without an inline type, since only a list or union derives from
+it. A facet must apply to the base: ``length`` on ``xs:int``, a bound on a list, or ``whiteSpace`` on a union fails. A
+bound must be a value of the built-in type the restriction derives from, so ``maxInclusive="x"`` on ``xs:int`` fails;
+the base's own facets do not limit it, as a restriction may restate the base's ``maxExclusive``. An ``enumeration``
+value must be a value of the base, its facets included, so a value outside the base's own ``enumeration`` fails. Values
+match an ``enumeration`` by value, not as written: ``01`` and ``+1`` equal ``1`` for ``xs:int``, ``1.0`` equals ``1``
+for ``xs:decimal``, ``2000-01-01+00:00`` equals ``2000-01-01Z``, and ``PT24H`` equals ``P1D``. A string or ``xs:anyURI``
+value matches as written after its whitespace rule. An ``xs:QName`` or ``xs:NOTATION`` value matches by its expanded
+name, its prefix resolved where it is written, in the schema or in the instance, so ``q:a`` matches ``p:a`` when both
+prefixes name one namespace; a ``fixed`` value compares the same way, and an instance prefix bound nowhere matches
+nothing. A date or time whose year lies beyond about 285 million either way, and a duration of more than 2^53 seconds or
+months, also match only as written. A bound the base's order cannot place against the base's bound, such as ``NaN``, is
+not compared.
 
 An ``xs:any`` particle matches one child element for each occurrence its ``minOccurs`` and ``maxOccurs`` allow, when the
 ``namespace`` attribute admits the element's namespace. ``processContents="strict"``, the default, requires a global
@@ -83,13 +89,14 @@ Mixed content under a ``fixed`` value holds no child element and, unless empty, 
 have both, and with either its type must be simple, have simple content, or have mixed content that can be empty. A
 ``default`` or ``fixed`` value on an element or attribute must be valid for its type, a QName resolved in the
 declaration's namespace scope, and ``xs:ID`` or a type derived from it takes neither. An element reference takes
-neither, an attribute cannot have both, and an attribute takes a ``default`` only with ``use="optional"``.
-``xsi:schemaLocation`` and ``xsi:noNamespaceSchemaLocation`` are ignored: the validator never loads another schema. An
-element declared ``abstract`` is invalid wherever it appears, and so is an element whose type is an abstract complex
-type, unless ``xsi:type`` names a concrete type derived from it. A global element stands in for every head its
-``substitutionGroup`` chain reaches, unless the head's ``block`` excludes substitution or a method its type derives by;
-a member without a type of its own takes its head's. A complex type whose content is empty and not mixed accepts no
-character data, whitespace included.
+neither, an attribute cannot have both, and an attribute takes a ``default`` only with ``use="optional"``. An attribute
+reference to a declaration with a ``fixed`` value takes no ``default``, and a ``fixed`` value of its own must equal the
+declaration's, compared as enumeration values are. ``xsi:schemaLocation`` and ``xsi:noNamespaceSchemaLocation`` are
+ignored: the validator never loads another schema. An element declared ``abstract`` is invalid wherever it appears, and
+so is an element whose type is an abstract complex type, unless ``xsi:type`` names a concrete type derived from it. A
+global element stands in for every head its ``substitutionGroup`` chain reaches, unless the head's ``block`` excludes
+substitution or a method its type derives by; a member without a type of its own takes its head's. A complex type whose
+content is empty and not mixed accepts no character data, whitespace included.
 
 Compiling a RELAX NG schema raises :class:`ValueError` for a grammar the RELAX NG specification forbids: a ``<ref>``
 with no ``name`` attribute (section 4.10), a reference cycle whose expansion never passes through an ``element``
@@ -135,11 +142,13 @@ the constraint and would accept documents that break it. An ``xs:group`` particl
 no content. A value of an ``xs:list`` type is checked item by item against the item type, and the length facets of a
 restricted list count its items. A value of an ``xs:union`` type is checked against each member type until one accepts
 it. The compiler also raises :class:`ValueError` for an ``xs:complexContent`` or ``xs:simpleContent`` without an
-``xs:extension`` or ``xs:restriction``, an ``xs:list`` without exactly one item type, an ``xs:union`` without a member
-type, a list or union that leads back to itself through its item or member types, one that nests such types more than
-100 deep, and one that lets a value try more than 1,000 member checks. Each atomic member costs at least one check. Each
-pattern costs one check. Each restriction costs one check per 20 enumeration values, rounded up. Inherited restrictions
-count too. A nested list or single-member union adds one check.
+``xs:extension`` or ``xs:restriction``, an ``xs:restriction`` without a ``base`` attribute, unless a simple type's
+restriction holds an inline ``xs:simpleType``, a simple type's restriction with both, an ``xs:simpleContent`` extension
+that holds a facet or an inline ``xs:simpleType``, an ``xs:list`` without exactly one item type, an ``xs:union`` without
+a member type, a list or union that leads back to itself through its item or member types, one that nests such types
+more than 100 deep, and one that lets a value try more than 1,000 member checks. Each atomic member costs at least one
+check. Each pattern costs one check. Each restriction costs one check per 20 enumeration values, rounded up. Inherited
+restrictions count too. A nested list or single-member union adds one check.
 
 Compiling an XSD schema raises :class:`ValueError` for a content model that breaks Unique Particle Attribution (XSD 1.0
 section 3.8.6, cos-nonambig): after any run of children, the particle that takes the next one must follow from its

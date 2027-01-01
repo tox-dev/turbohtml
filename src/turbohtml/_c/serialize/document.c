@@ -2136,7 +2136,16 @@ static inline int xml_has_visible_child(sbuf *out, th_tree *tree, th_node *paren
     return xml_scan_visible_child(out, tree, parent, opts);
 }
 
-static int table_cell_needs_wrap(th_node *node, th_node *root) {
+/* The runs open around a raw block go inside its tags, which keeps the tag that opens its HTML block at the line head,
+   and where the content model takes no run: a list's own items, and a table's own cells, since a run between the
+   table's tags would be foster-parented out of it */
+static int markdown_html_needs_wrap(th_node *node, th_node *root) {
+    if (root->atom == TH_TAG_UL || root->atom == TH_TAG_OL || root->atom == TH_TAG_MENU) {
+        return node->ns == TH_NS_HTML && node->atom == TH_TAG_LI && node->parent == root;
+    }
+    if (root->atom != TH_TAG_TABLE) {
+        return node == root;
+    }
     if (node->ns != TH_NS_HTML || (node->atom != TH_TAG_TD && node->atom != TH_TAG_TH)) {
         return 0;
     }
@@ -2272,7 +2281,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
         }
         sbuf_putc(out, '>');
         ser_inject_head_meta(out, tree, node, opts);
-        int wrapped_cell = cell_wrap != NULL && table_cell_needs_wrap(node, root);
+        int wrapped_cell = cell_wrap != NULL && markdown_html_needs_wrap(node, root);
         if (wrapped_cell) {
             sbuf_put_run(out, cell_wrap->open, cell_wrap->open_len);
         }
@@ -2414,7 +2423,7 @@ static TH_TREE_INLINE th_node *serialize_compact_step_impl(sbuf *out, th_tree *t
                 ser_xml_unwrap_leave(opts, node)) {
                 continue;
             }
-            if (cell_wrap != NULL && table_cell_needs_wrap(node, root)) {
+            if (cell_wrap != NULL && markdown_html_needs_wrap(node, root)) {
                 sbuf_put_run(out, cell_wrap->close, cell_wrap->close_len);
             }
             ser_close_tag(out, node);
@@ -3384,12 +3393,11 @@ Py_UCS4 *th_node_markdown_open_tag(th_tree *tree, th_node *node, th_markdown_htm
     return sbuf_finish(&out, out_len);
 }
 
-Py_UCS4 *th_node_markdown_table_html(th_tree *tree, th_node *node, const th_cell_wrap *wrap, Py_ssize_t *clone_budget,
-                                     Py_ssize_t *out_len) {
+Py_UCS4 *th_node_markdown_wrapped_html(th_tree *tree, th_node *node, th_markdown_html context, const th_cell_wrap *wrap,
+                                       Py_ssize_t *clone_budget, Py_ssize_t *out_len) {
     sbuf out = {0};
-    const th_serialize_opts opts = {
-        TH_FMT_WHATWG, 0,    0, NULL, 0, 0, 0, NULL, TH_MARKDOWN_HTML_CELL, NULL, clone_budget, NULL,
-        NULL,          NULL, 0, NULL, 0, 0, 0, 0};
+    const th_serialize_opts opts = {TH_FMT_WHATWG, 0,    0, NULL, 0, 0, 0, NULL, (int)context, NULL, clone_budget, NULL,
+                                    NULL,          NULL, 0, NULL, 0, 0, 0, 0};
     th_node *current = node;
     while (current != NULL) {
         current = serialize_compact_step(&out, tree, current, node, &opts, wrap);

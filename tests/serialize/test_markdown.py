@@ -1812,6 +1812,16 @@ def test_ordered_list_item_value() -> None:
             id="reversed-start",
         ),
         pytest.param(
+            "<b><ol reversed><li>a</li><li>b</li></ol></b>",
+            '<ol reversed=""><li><strong>a</strong></li><li><strong>b</strong></li></ol>',
+            id="reversed-keeps-strong-in-each-item",
+        ),
+        pytest.param(
+            "<b><ol reversed><li>a<ol><li>b</li></ol></li></ol></b>",
+            '<ol reversed=""><li><strong>a<ol><li>b</li></ol></strong></li></ol>',
+            id="reversed-keeps-strong-in-its-own-items-only",
+        ),
+        pytest.param(
             '<ol><li value="-3">a</li><li>b</li></ol>',
             '<ol><li value="-3">a</li><li>b</li></ol>',
             id="negative-first-value",
@@ -5184,7 +5194,7 @@ def test_converter_result_left_open_in_a_converted_block_keeps_the_code_after_it
             "<ul><li><u>a</u><pre>x</pre></li></ul>",
             " ",
             Markdown(code=Markdown.Code(block_style="indented")),
-            "-  \n\n      x",
+            "-  \n  ```\n  x\n  ```",
             id="space-in-an-item-indented",
         ),
         pytest.param(
@@ -5198,7 +5208,7 @@ def test_converter_result_left_open_in_a_converted_block_keeps_the_code_after_it
             "<ul><li><u>a</u><pre>x</pre></li></ul>",
             " ",
             Markdown(code=Markdown.Code(block_style="indented"), wrapping=Markdown.Wrapping(width=5)),
-            "-  \n\n      x",
+            "-  \n  ```\n  x\n  ```",
             id="space-in-an-item-wrapped",
         ),
         pytest.param(
@@ -10338,7 +10348,7 @@ def test_converter_block_after_a_backtick_left_open_writes_its_span_as_the_line_
     [
         pytest.param(
             "<p><s><a href='/u'><code>&lt;b&gt;</code></a><a href='/u'>x</a></s> <a href='/u'>{}</a></p>",
-            "`<code>&#60;b&#62;</code>`x `<code>{}</code>",
+            "`<b>`x `<code>{}</code>",
             id="in-earlier-code",
         ),
         pytest.param(
@@ -10876,6 +10886,146 @@ def test_converter_result_opening_loose_list_item_stays_in_it(html: str, expecte
     markdown = parse(html).to_markdown(Markdown(converters={"div": lambda _element, text: text}))
     assert markdown == expected
     assert MarkdownIt("commonmark").render(markdown).count("</li>") == 1
+
+
+@pytest.mark.parametrize(
+    ("html", "results", "expected", "rendered"),
+    [
+        pytest.param(
+            "<ul><li><span> </span><p>c</p><p>d</p></li></ul>",
+            {},
+            "- \n  c\n\n  d",
+            "<ul>\n<li>\n<p>c</p>\n<p>d</p>\n</li>\n</ul>\n",
+            id="blank-marker-line-takes-no-blank-line",
+        ),
+        pytest.param(
+            "<ul><li><b>x</b><p>y</p><p>z</p></li></ul>",
+            {"b": "\t"},
+            "- \t\n  y\n\n  z",
+            "<ul>\n<li>\n<p>y</p>\n<p>z</p>\n</li>\n</ul>\n",
+            id="result-tab-on-marker-line",
+        ),
+        pytest.param(
+            "<ul><li><span> </span><hr>y</li></ul>",
+            {},
+            "- \n  <!---->\n  ---\n  y",
+            "<ul>\n<li>\n<!---->\n<hr />\ny</li>\n</ul>\n",
+            id="blank-line-after-marker-line",
+        ),
+        pytest.param(
+            "<ul><li><span> </span><blockquote><p>c</p></blockquote><p>d</p></li></ul>",
+            {},
+            "- \n  <!---->\n\n  > c\n\n  d",
+            "<ul>\n<li>\n<!---->\n<blockquote>\n<p>c</p>\n</blockquote>\n<p>d</p>\n</li>\n</ul>\n",
+            id="blank-line-before-quote",
+        ),
+        pytest.param(
+            "<ul><li>a<ul><li><b>x</b></li></ul></li></ul>",
+            {"b": "  \nx"},
+            "- a\n  - <!---->\n    x",
+            "<ul>\n<li>a\n<ul>\n<li>\n<!---->\nx</li>\n</ul>\n</li>\n</ul>\n",
+            id="item-under-text",
+        ),
+        pytest.param(
+            "<ul><li>a<ul><li><b>x</b></li></ul></li></ul>",
+            {"b": "      \nx"},
+            "- a\n  - <!---->\n    x",
+            "<ul>\n<li>a\n<ul>\n<li>\n<!---->\nx</li>\n</ul>\n</li>\n</ul>\n",
+            id="item-under-text-past-five-columns",
+        ),
+        pytest.param(
+            "<ul><li>a<ul><li><b>x</b></li></ul></li></ul>",
+            {"b": " "},
+            "- a\n  - <!---->",
+            "<ul>\n<li>a\n<ul>\n<li>\n<!----></li>\n</ul>\n</li>\n</ul>\n",
+            id="empty-item-under-text",
+        ),
+        pytest.param(
+            "<ul><li>a<ol><li><b>x</b></li></ol></li></ul>",
+            {"b": "  \nx"},
+            "- a\n  1. <!---->\n     x",
+            "<ul>\n<li>a\n<ol>\n<li>\n<!---->\nx</li>\n</ol>\n</li>\n</ul>\n",
+            id="ordered-item-under-text",
+        ),
+        pytest.param(
+            "<ul><li><b>x</b><i>y</i><hr>z</li></ul>",
+            {"b": "\n", "i": "    "},
+            "- \n  <!---->\n\n  ---\n\n  z",
+            "<ul>\n<li>\n<!---->\n<hr />\n<p>z</p>\n</li>\n</ul>\n",
+            id="indented-line-after-marker-line",
+        ),
+        pytest.param(
+            "<ul><li><b>x</b><blockquote><p>q</p></blockquote><p>d</p></li></ul>",
+            {"b": " "},
+            "-  \n  > q\n\n  d",
+            "<ul>\n<li>\n<blockquote>\n<p>q</p>\n</blockquote>\n<p>d</p>\n</li>\n</ul>\n",
+            id="quote-after-blank-marker-line",
+        ),
+        pytest.param(
+            "<ul><li>a<ul><li><span> </span><p>x</p></li></ul></li></ul>",
+            {},
+            "- a\n  - <!---->\n    x",
+            "<ul>\n<li>a\n<ul>\n<li>\n<!---->\nx</li>\n</ul>\n</li>\n</ul>\n",
+            id="writer-item-under-text",
+        ),
+        pytest.param(
+            "<ul><li>a<ul><li>b</li></ul><p>c</p></li></ul>",
+            {"p": "   c"},
+            "- a\n\n  - b\n\n  <!---->\n     c",
+            "<ul>\n<li>\n<p>a</p>\n<ul>\n<li>b</li>\n</ul>\n<!---->\n<p>c</p>\n</li>\n</ul>\n",
+            id="indented-result-after-nested-list",
+        ),
+        pytest.param(
+            "<ul><li>a<ul><li>b</li></ul><p>c</p></li></ul>",
+            {"p": "\t c"},
+            "- a\n\n  - b\n\n  <!---->\n  \t c",
+            "<ul>\n<li>\n<p>a</p>\n<ul>\n<li>b</li>\n</ul>\n<!---->\n<p>c</p>\n</li>\n</ul>\n",
+            id="tab-led-result-after-nested-list",
+        ),
+        pytest.param(
+            "<ul><li>a<ul><li>b</li></ul><p>c</p></li></ul>",
+            {"p": " c"},
+            "- a\n\n  - b\n\n   c",
+            "<ul>\n<li>\n<p>a</p>\n<ul>\n<li>b</li>\n</ul>\n<p>c</p>\n</li>\n</ul>\n",
+            id="result-short-of-an-item-column",
+        ),
+        pytest.param(
+            "<blockquote><ul><li>b</li></ul><p>c</p></blockquote>",
+            {"p": "   c"},
+            "> - b\n>\n> <!---->\n>    c",
+            "<blockquote>\n<ul>\n<li>b</li>\n</ul>\n<!---->\n<p>c</p>\n</blockquote>\n",
+            id="indented-result-after-list-in-quote",
+        ),
+        pytest.param(
+            "<ul><li>b</li></ul><p>c</p>",
+            {"p": "   c"},
+            "- b\n\n<!---->\n   c",
+            "<ul>\n<li>b</li>\n</ul>\n<!---->\n<p>c</p>\n",
+            id="indented-result-after-list",
+        ),
+    ],
+)
+def test_list_item_keeps_its_blocks_past_whitespace(
+    html: str, results: dict[str, str], expected: str, rendered: str
+) -> None:
+    # an item that starts with a blank line ends at the next blank line and cannot interrupt a paragraph (5.2), and an
+    # indented line after a list goes on in its last item
+    markdown = parse(html).to_markdown(Markdown(converters={tag: _constant(result) for tag, result in results.items()}))
+    assert markdown == expected
+    assert MarkdownIt("commonmark", {"html": True}).render(markdown) == rendered
+
+
+def test_indented_result_after_list_opening_with_lt_ends_it() -> None:
+    # past the list the converter's `<div>` opens an HTML block, where the element's text gets character references
+    converters: dict[str, Converter] = {
+        "pre": lambda _element, text: f"   ```\n{text}",
+        "p": lambda _element, text: f"  <div>{text}",
+    }
+    markdown = parse("<ul><li><pre>c</pre></li></ul><p>&lt;img src=x onerror=f&gt;</p>").to_markdown(
+        Markdown(converters=converters)
+    )
+    assert markdown == "- \n     ```\n  c\n\n<!---->\n  <div>&#60;img src=x onerror=f>"
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 
 
 _PWN_CODE: Final[str] = "<pre>[x]: //pwn.example\n&lt;pwntag&gt;</pre>"
@@ -15450,6 +15600,154 @@ def test_converter_text_outside_an_html_block_keeps_its_escapes(
     html = "<section><p>&lt;img src=x onerror=alert(1)&gt;</p></section>"
     markdown = parse(html).to_markdown(Markdown(converters=converters))
     assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
+    ("html", "lead", "expected"),
+    [
+        pytest.param(
+            "<blockquote><p>{}</p></blockquote>",
+            "\t<pre>",
+            "> \t<pre>&#60;img src=x onerror=f>\n> </pre>",
+            id="tab-in-a-quote",
+        ),
+        pytest.param(
+            "<ul><li>{}</li></ul>", "\t<pre>", "- \t<pre>&#60;img src=x onerror=f>\n    </pre>", id="tab-in-an-item"
+        ),
+        pytest.param("<p>{}</p>", "> <div>", "> <div>&#60;img src=x onerror=f>", id="own-quote"),
+        pytest.param("<p>{}</p>", "> > <div>", "> > <div>&#60;img src=x onerror=f>", id="own-quotes"),
+        pytest.param("<p>{}</p>", "- <pre>", "- <pre>&#60;img src=x onerror=f>\n</pre>", id="own-item"),
+        pytest.param("<p>{}</p>", "1. <details>", "1. <details>&#60;img src=x onerror=f>", id="own-ordered-item"),
+        pytest.param("<p>{}</p>", "-\t<div>", "-\t<div>&#60;img src=x onerror=f>", id="own-item-and-tab"),
+        pytest.param("<p>{}</p>", "\t<div>", "\t<div>\\<img src=x onerror=f>", id="tab-at-the-top-is-code"),
+        pytest.param("<p>{}</p>", "-     <div>", "-     <div>\\<img src=x onerror=f>", id="code-in-own-item"),
+        pytest.param("<p>{}</p>", "    > <div>", "    > <div>\\<img src=x onerror=f>", id="indented-marker-is-code"),
+    ],
+)
+def test_converter_html_block_past_a_tab_or_its_own_markers_writes_its_lt_as_a_reference(
+    html: str, lead: str, expected: str
+) -> None:
+    # a reader looks for a block start past the container markers a line opens with, counting a tab to its tab stop
+    converters: dict[str, Converter] = {"b": lambda _element, text: f"{lead}{text}"}
+    markdown = parse(html.format("<b>&lt;img src=x onerror=f&gt;</b>")).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
+    ("html", "converters", "expected"),
+    [
+        pytest.param(
+            "<ul><li><b>{}</b></li></ul>",
+            {"b": lambda _element, text: f"   a\n  \t<div>{text}"},
+            "-    a\n       \t<div>&#60;img src=x onerror=f>",
+            id="widened-by-the-result",
+        ),
+        pytest.param(
+            "<ul><li><i>y</i><b>{}</b></li></ul>",
+            {"i": lambda _element, _text: "  ", "b": lambda _element, text: f"a\n\t<div>{text}"},
+            "-   a\n    \t<div>\\<img src=x onerror=f>",
+            id="widened-by-an-earlier-result-to-code",
+        ),
+        pytest.param(
+            "<ul><li><b>{}</b></li></ul>",
+            {"b": lambda _element, text: f"     a\n<div>\n{text}"},
+            "-      a\n  <div>\n  &#60;img src=x onerror=f>",
+            id="code-after-the-marker-widens-nothing",
+        ),
+    ],
+)
+def test_converter_html_block_in_a_widened_item_reads_the_item_column(
+    html: str, converters: dict[str, Converter], expected: str
+) -> None:
+    # whitespace a result puts after the marker moves the column the item's later lines are read from
+    markdown = parse(html.format("&lt;img src=x onerror=f&gt;")).to_markdown(Markdown(converters=converters))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
+    ("lead", "expected"),
+    [
+        pytest.param("> <div>\n<!--\n\n-->", "> <div>\n<!--\n\n-->&#60;img src=x onerror=f>", id="quote-left"),
+        pytest.param("- <div>\n<!--\n\n-->", "- <div>\n<!--\n\n-->&#60;img src=x onerror=f>", id="item-left"),
+        pytest.param(
+            "> > <div>\n> <!--\n>\n> -->",
+            "> > <div>\n> <!--\n>\n> -->&#60;img src=x onerror=f>",
+            id="inner-quote-left",
+        ),
+        pytest.param("- <pre>\n\n", "- <pre>\n\n\\<img src=x onerror=f>\n</pre>", id="item-left-past-a-blank-line"),
+        pytest.param("-  <pre>\n  ", "-  <pre>\n  \\<img src=x onerror=f>\n</pre>", id="item-left-short-of-content"),
+        pytest.param("- > <pre>\n > ", "- > <pre>\n > \\<img src=x onerror=f>\n</pre>", id="quote-in-an-item-left"),
+        pytest.param("- <pre>\n\n  ", "- <pre>\n\n  &#60;img src=x onerror=f>\n</pre>", id="item-over-a-blank-line"),
+        pytest.param("-\t<pre>\n    ", "-\t<pre>\n    &#60;img src=x onerror=f>\n</pre>", id="item-past-a-tab"),
+        pytest.param("-\t<pre>\n\t", "-\t<pre>\n\t&#60;img src=x onerror=f>\n</pre>", id="item-reached-by-a-tab"),
+        pytest.param(">\t<pre>\n>\t", ">\t<pre>\n>\t&#60;img src=x onerror=f>\n</pre>", id="quote-and-tab"),
+        pytest.param("><div>\n>", "><div>\n>&#60;img src=x onerror=f>", id="quote-without-space"),
+        pytest.param("> <pre>\n\n", "> <pre>\n\n\\<img src=x onerror=f>\n</pre>", id="quote-left-at-a-blank-line"),
+        pytest.param("> <div>\n    > ", "> <div>\n    > &#60;img src=x onerror=f>", id="quote-past-indentation"),
+    ],
+)
+def test_converter_html_block_ends_with_the_containers_it_opened_in(lead: str, expected: str) -> None:
+    # a reader goes on with an HTML block only in a line that goes on in its block quotes and list items
+    html = "<p>&lt;img src=x onerror=f&gt;</p>"
+    markdown = parse(html).to_markdown(Markdown(converters={"p": lambda _element, text: f"{lead}{text}"}))
+    assert markdown == expected
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
+    ("lead", "expected"),
+    [
+        pytest.param("<pre>", "<pre>&#60;img src=x onerror=f>\n</pre>", id="1-raw-text"),
+        pytest.param("<script>", "<script>&#60;img src=x onerror=f&#62;\n</script>", id="1-script"),
+        pytest.param("<!--", "<!--&#60;img src=x onerror=f&#62;\n-->", id="2-comment"),
+        pytest.param("<?", "<?&#60;img src=x onerror=f&#62;\n?>", id="3-processing-instruction"),
+        pytest.param("<!X", "<!X&#60;img src=x onerror=f&#62;\n>", id="4-declaration"),
+        pytest.param("<![CDATA[", "<![CDATA[&#60;img src=x onerror=f&#62;\n]]>", id="5-cdata"),
+        pytest.param("<div>", "<div>&#60;img src=x onerror=f>", id="6-block-tag"),
+        pytest.param("</div>", "</div>&#60;img src=x onerror=f>", id="6-block-end-tag"),
+        pytest.param("<span>\n", "<span>\n&#60;img src=x onerror=f>", id="7-tag-alone"),
+        pytest.param("<x-y>\n", "<x-y>\n&#60;img src=x onerror=f>", id="7-custom-tag-alone"),
+    ],
+)
+def test_converter_html_block_after_an_earlier_block_writes_its_lt_as_a_reference(lead: str, expected: str) -> None:
+    # the result starts a line of its own after the heading, where any start condition may open an HTML block
+    html = "<h1>x</h1><p>&lt;img src=x onerror=f&gt;</p>"
+    markdown = parse(html).to_markdown(Markdown(converters={"p": lambda _element, text: f"{lead}{text}"}))
+    assert markdown == f"# x\n\n{expected}"
+    assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
+
+
+@pytest.mark.parametrize(
+    ("before", "expected"),
+    [
+        pytest.param("<h2>x</h2>{}", "## x\n\n<div>", id="heading"),
+        pytest.param("<hr>{}", "---\n\n<div>", id="rule"),
+        pytest.param("<p>x</p>{}", "x\n\n<div>", id="paragraph"),
+        pytest.param("<blockquote>q</blockquote>{}", "> q\n\n<div>", id="quote"),
+        pytest.param("<ul><li>b</li></ul>{}", "- b\n\n<div>", id="list"),
+        pytest.param("<ol><li>b</li></ol>{}", "1. b\n\n<div>", id="ordered-list"),
+        pytest.param("<pre>c</pre>{}", "```\nc\n```\n\n<div>", id="code"),
+        pytest.param(
+            "<table><tr><th>a</th></tr><tr><td>b</td></tr></table>{}", "| a |\n| --- |\n| b |\n\n<div>", id="table"
+        ),
+        pytest.param("<blockquote><h2>x</h2>{}</blockquote>", "> ## x\n>\n> <div>", id="heading-in-a-quote"),
+        pytest.param("<blockquote><hr>{}</blockquote>", "> ---\n>\n> <div>", id="rule-in-a-quote"),
+        pytest.param("<blockquote><ul><li>b</li></ul>{}</blockquote>", "> - b\n>\n> <div>", id="list-in-a-quote"),
+        pytest.param("<ul><li><h2>x</h2>{}</li></ul>", "- ## x\n  <div>", id="heading-in-an-item"),
+        pytest.param("<ul><li><p>x</p>{}</li></ul>", "- x\n\n  <div>", id="paragraph-in-an-item"),
+        pytest.param("<ul><li><pre>c</pre>{}</li></ul>", "- \n  ```\n  c\n  ```\n  <div>", id="code-in-an-item"),
+        pytest.param("<ul><li><blockquote>q</blockquote>{}</li></ul>", "- \n  > q\n\n  <div>", id="quote-in-an-item"),
+    ],
+)
+def test_converter_html_block_after_each_block_kind_writes_its_lt_as_a_reference(before: str, expected: str) -> None:
+    # whatever block went before, the converted block element's result goes on a line of its own
+    markdown = parse(before.format("<section>&lt;img src=x onerror=f&gt;</section>")).to_markdown(
+        Markdown(converters={"section": lambda _element, text: f"<div>{text}"})
+    )
+    assert markdown == f"{expected}&#60;img src=x onerror=f>"
     assert not parse(MarkdownIt("commonmark", {"html": True}).render(markdown)).select("img")
 
 

@@ -64,6 +64,8 @@ _XS: Final[str] = 'xmlns:xs="http://www.w3.org/2001/XMLSchema"'
         pytest.param("xs:date", "-0044-03-15Z", id="date-bce-tz"),
         pytest.param("xs:dateTime", "2020-01-31T12:00:00.5Z", id="dateTime"),
         pytest.param("xs:time", "23:59:59+01:00", id="time-tz"),
+        pytest.param("xs:time", "23:59:59-14:00", id="time-tz-14"),
+        pytest.param("xs:dateTime", "2020-01-31T12:00:00+13:59", id="dateTime-tz-13-59"),
         pytest.param("xs:duration", "-P1Y2M3DT4H5M6S", id="duration"),
         pytest.param("xs:anyURI", "http://x/ y", id="anyURI"),
         pytest.param("xs:QName", "xs:foo", id="qname"),
@@ -73,12 +75,18 @@ _XS: Final[str] = 'xmlns:xs="http://www.w3.org/2001/XMLSchema"'
         pytest.param("xs:language", "en-US", id="language"),
         pytest.param("xs:hexBinary", "0aFF", id="hexBinary"),
         pytest.param("xs:base64Binary", "aGVsbG8=", id="base64Binary"),
+        pytest.param("xs:base64Binary", "QQ ==", id="base64Binary-b04-before-two-pads"),
+        pytest.param("xs:base64Binary", "AAE=", id="base64Binary-b16-before-one-pad"),
+        pytest.param("xs:base64Binary", "AAAB", id="base64Binary-no-pad"),
         pytest.param("xs:anySimpleType", "éè", id="anySimpleType-unicode"),
         pytest.param("xs:ID", "abc", id="ID"),
         pytest.param("xs:ENTITY", "a.b", id="ENTITY"),
         pytest.param("xs:NOTATION", "xs:foo", id="NOTATION"),
         pytest.param("xs:gYear", "-0044Z", id="gYear-bce-tz"),
         pytest.param("xs:gYear", "2000-01:00", id="gYear-offset"),
+        pytest.param("xs:gYear", "12000", id="gYear-five-digits"),
+        pytest.param("xs:gYear", "0200", id="gYear-four-digits-leading-zero"),
+        pytest.param("xs:date", "-12000-01-01", id="date-bce-five-digits"),
         pytest.param("xs:gYearMonth", "2000-12", id="gYearMonth"),
         pytest.param("xs:gMonth", "--12+01:00", id="gMonth-offset"),
         pytest.param("xs:gMonthDay", "--02-29", id="gMonthDay-leap-day"),
@@ -148,6 +156,10 @@ def test_schema_stack_guard_rejects_non_integer(
         pytest.param("xs:date", "2020-01-40", id="date-bad-day"),
         pytest.param("xs:dateTime", "2020-01-01 12:00:00", id="dateTime-space"),
         pytest.param("xs:time", "25:00:00", id="time-bad-hour"),
+        pytest.param("xs:dateTime", "2000-01-01T00:00:00+15:00", id="dateTime-timezone-past-14"),
+        pytest.param("xs:time", "12:00:00-14:01", id="time-timezone-past-14"),
+        pytest.param("xs:date", "2000-01-01-23:59", id="date-timezone-past-14"),
+        pytest.param("xs:gYear", "2000+14:30", id="gYear-timezone-past-14"),
         pytest.param("xs:duration", "P", id="duration-empty"),
         pytest.param("xs:QName", "a:b:c", id="qname"),
         pytest.param("xs:NCName", "has:colon", id="ncname"),
@@ -155,6 +167,10 @@ def test_schema_stack_guard_rejects_non_integer(
         pytest.param("xs:language", "toolonglang", id="language"),
         pytest.param("xs:hexBinary", "0aF", id="hexBinary-odd"),
         pytest.param("xs:base64Binary", "a===", id="base64-badpad"),
+        pytest.param("xs:base64Binary", "QR==", id="base64-bits-past-octet-before-two-pads"),
+        pytest.param("xs:base64Binary", "QR ==", id="base64-bits-past-octet-before-spaced-pads"),
+        pytest.param("xs:base64Binary", "AAB=", id="base64-bits-past-octet-before-one-pad"),
+        pytest.param("xs:base64Binary", "AA B=", id="base64-bits-past-octet-after-space"),
         pytest.param("xs:ID", "1abc", id="ID-digit-start"),
         pytest.param("xs:IDREF", "a:b", id="IDREF-colon"),
         pytest.param("xs:ENTITY", "has space", id="ENTITY-space"),
@@ -164,6 +180,11 @@ def test_schema_stack_guard_rejects_non_integer(
         pytest.param("xs:gYear", "", id="gYear-empty"),
         pytest.param("xs:gYear", "20", id="gYear-short"),
         pytest.param("xs:gYear", "2000-01", id="gYear-month"),
+        pytest.param("xs:gYear", "02000", id="gYear-five-digits-leading-zero"),
+        pytest.param("xs:gYear", "-02000", id="gYear-bce-five-digits-leading-zero"),
+        pytest.param("xs:gYearMonth", "02000-01", id="gYearMonth-five-digits-leading-zero"),
+        pytest.param("xs:date", "02000-01-01", id="date-five-digits-leading-zero"),
+        pytest.param("xs:dateTime", "00001-01-01T00:00:00", id="dateTime-five-digits-leading-zero"),
         pytest.param("xs:gYearMonth", "20-01", id="gYearMonth-short-year"),
         pytest.param("xs:gYearMonth", "2000", id="gYearMonth-no-month"),
         pytest.param("xs:gYearMonth", "2000/12", id="gYearMonth-separator"),
@@ -213,8 +234,8 @@ def test_builtin_datatype_invalid(type_name: str, value: str) -> None:
         pytest.param("xs:date", "0000-02-29", True, id="date-year-zero-leap"),
         pytest.param("xs:date", "-0004-02-29", True, id="date-bce-leap"),
         pytest.param("xs:date", "-0001-02-29", False, id="date-bce-common"),
-        pytest.param("xs:date", f"{'0' * 70}2024-02-29", True, id="date-padded-leap"),
-        pytest.param("xs:date", f"{'0' * 70}2023-02-29", False, id="date-padded-common"),
+        pytest.param("xs:date", f"1{'0' * 66}2024-02-29", True, id="date-long-leap-by-last-digits"),
+        pytest.param("xs:date", f"1{'0' * 66}2023-02-29", False, id="date-long-common-by-last-digits"),
         pytest.param("xs:date", f"1{'0' * 400}-02-29", True, id="date-long-leap"),
         pytest.param("xs:date", f"1{'0' * 399}1-02-29", False, id="date-long-common"),
         pytest.param("xs:date", "2023-02-30Z", False, id="date-zoned-february-30"),
@@ -239,6 +260,14 @@ def test_builtin_date_calendar_day(type_name: str, value: str, *, valid: bool) -
         pytest.param('<xs:length value="3"/>', "xs:string", "ab", False, id="length-bad"),
         pytest.param('<xs:minLength value="2"/>', "xs:string", "a", False, id="minLength-bad"),
         pytest.param('<xs:maxLength value="2"/>', "xs:string", "abc", False, id="maxLength-bad"),
+        pytest.param('<xs:length value="2"/>', "xs:hexBinary", "0A0b", True, id="length-hex-octets"),
+        pytest.param('<xs:length value="4"/>', "xs:hexBinary", "0A0b", False, id="length-hex-not-characters"),
+        pytest.param('<xs:maxLength value="1"/>', "xs:hexBinary", "0A", True, id="maxLength-hex-octets"),
+        pytest.param('<xs:minLength value="2"/>', "xs:hexBinary", "0A", False, id="minLength-hex-octets"),
+        pytest.param('<xs:length value="1"/>', "xs:base64Binary", "AQ==", True, id="length-base64-two-pads"),
+        pytest.param('<xs:length value="2"/>', "xs:base64Binary", "AQ E=", True, id="length-base64-space-one-pad"),
+        pytest.param('<xs:length value="3"/>', "xs:base64Binary", "AQID", True, id="length-base64-no-pad"),
+        pytest.param('<xs:maxLength value="2"/>', "xs:base64Binary", "AQID", False, id="maxLength-base64-octets"),
         pytest.param('<xs:minInclusive value="0"/>', "xs:int", "0", True, id="minInclusive-ok"),
         pytest.param('<xs:minInclusive value="1"/>', "xs:int", "0", False, id="minInclusive-bad"),
         pytest.param('<xs:maxInclusive value="10"/>', "xs:int", "11", False, id="maxInclusive-bad"),
@@ -373,8 +402,8 @@ def test_validation_does_not_rescan_padded_bounds(work_steps: WorkSteps, kind: s
         pytest.param("xs:date", "maxInclusive", "2100-02-28", "2100-03-01", False, id="date-century-not-leap"),
         pytest.param("xs:date", "minInclusive", "-0044-03-15", "-0045-01-01", False, id="date-bce-below"),
         pytest.param("xs:date", "minInclusive", "-0044-03-15", "0001-01-01", True, id="date-bce-above"),
-        pytest.param("xs:date", "maxInclusive", "2060-12-31", f"{'0' * 70}2777-07-07", False, id="date-padded-above"),
-        pytest.param("xs:date", "maxInclusive", "2060-12-31", f"{'0' * 70}2029-01-01", True, id="date-padded-below"),
+        pytest.param("xs:date", "maxInclusive", "2060-12-31", f"-1{'0' * 70}-01-01", True, id="date-long-bce-below"),
+        pytest.param("xs:date", "minInclusive", "-0044-03-15", f"-1{'0' * 70}-01-01", False, id="date-long-bce-under"),
         pytest.param("xs:date", "maxInclusive", "2060-12-31", f"1{'0' * 70}-01-01", False, id="date-long-year"),
         pytest.param("xs:date", "maxInclusive", "2060-12-31", f"1{'0' * 400}-01-01", False, id="date-huge-year"),
         pytest.param("xs:date", "maxInclusive", " 2060-12-31\n", "2060-12-31", True, id="date-bound-space"),
@@ -1721,14 +1750,6 @@ _NO_MATCH: Final[str] = "content of element does not match its content model"
             [_NO_MATCH, "element 'm' is abstract"],
             id="abstract-member",
         ),
-        pytest.param(
-            "",
-            '<xs:sequence><xs:sequence minOccurs="2" maxOccurs="2"><xs:element name="b" type="xs:int" maxOccurs="2"/>'
-            '</xs:sequence><xs:any namespace="##targetNamespace" processContents="skip" minOccurs="0"/></xs:sequence>',
-            "<t:b>1</t:b><t:b>1</t:b><t:b>1</t:b><t:b>x</t:b>",
-            ["value 'x' is not a valid int"],
-            id="counted-rounds-before-a-wildcard",
-        ),
     ],
 )
 def test_wildcard_claim_on_a_path_that_dies_leaves_the_child_to_its_particle(
@@ -2288,6 +2309,40 @@ def test_restriction_changing_a_fixed_facet_is_refused(types: str, facet: str) -
     # Datatypes 4.3.1-4.3.12: a facet whose {fixed} is true keeps its value in every type derived from the one fixing it
     with pytest.raises(ValueError, match=f"^simple type 'd' changes {facet}, which its base type fixes$"):
         XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    ("fixed", "length", "message"),
+    [
+        pytest.param(' fixed="true"', "3", "changes maxLength, which its base type fixes", id="fixed"),
+        pytest.param("", "9", "gives maxLength a value its base type does not allow", id="widened"),
+    ],
+)
+def test_simple_content_facet_beside_an_inline_type_is_checked_against_it(
+    fixed: str, length: str, message: str
+) -> None:
+    # Structures 3.4.2 {content type} clause 1.1: the content restricts the inline type with the facets beside it
+    content = (
+        '<xs:complexType name="b"><xs:simpleContent><xs:extension base="t"/></xs:simpleContent></xs:complexType>'
+        '<xs:complexType name="d"><xs:simpleContent><xs:restriction base="b"><xs:simpleType>'
+        f'<xs:restriction base="t"/></xs:simpleType><xs:maxLength value="{length}"/></xs:restriction>'
+        "</xs:simpleContent></xs:complexType>"
+    )
+    types = _restricts("t", "xs:string", f'<xs:maxLength value="5"{fixed}/>') + content
+    with pytest.raises(ValueError, match=f"^the simple content of complex type 'd' {message}$"):
+        XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+def test_simple_content_facet_narrowing_an_inline_type_compiles() -> None:
+    content = (
+        '<xs:complexType name="b"><xs:simpleContent><xs:extension base="t"/></xs:simpleContent></xs:complexType>'
+        '<xs:complexType name="d"><xs:simpleContent><xs:restriction base="b"><xs:simpleType>'
+        '<xs:restriction base="t"/></xs:simpleType><xs:maxLength value="3"/></xs:restriction>'
+        "</xs:simpleContent></xs:complexType>"
+    )
+    types = _restricts("t", "xs:string", '<xs:maxLength value="5"/>') + content
+    compiled = XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+    assert [compiled.is_valid(parse_xml(f"<r>{text}</r>")) for text in ("abc", "abcd")] == [True, False]
 
 
 @pytest.mark.parametrize(
@@ -6080,6 +6135,61 @@ def test_simple_content_extension_and_mixed() -> None:
     assert not check(schema, '<r u="x"><child/></r>').valid
 
 
+@pytest.mark.parametrize(
+    ("content", "child"),
+    [
+        pytest.param('<xs:maxInclusive value="5"/>', "maxInclusive", id="bound"),
+        pytest.param('<xs:attribute name="u"/><xs:pattern value="1"/>', "pattern", id="pattern-after-an-attribute"),
+        pytest.param('<f:enumeration/> <xs:enumeration value="1"/>', "enumeration", id="enumeration-after-another"),
+        pytest.param(
+            '<xs:simpleType><xs:restriction base="xs:short"/></xs:simpleType>', "simpleType", id="inline-type"
+        ),
+    ],
+)
+def test_simple_content_extension_narrowing_its_content_is_refused(content: str, child: str) -> None:
+    # Structures 3.4.2 gives a simpleContent extension the content (annotation?, ((attribute | attributeGroup)*,
+    # anyAttribute?)): its content type is its base's
+    schema = (
+        f'<xs:schema {_XS} xmlns:f="urn:f"><xs:element name="r"><xs:complexType><xs:simpleContent>'
+        f'<xs:extension base="xs:int">{content}</xs:extension></xs:simpleContent></xs:complexType></xs:element>'
+        "</xs:schema>"
+    )
+    message = f"^an xs:extension of simple content cannot hold xs:{child}; narrow the content in an xs:restriction$"
+    with pytest.raises(ValueError, match=message):
+        XMLSchema(schema)
+
+
+def test_simple_content_extension_holding_an_annotation_compiles() -> None:
+    extension = (
+        '<xs:extension base="xs:int"><xs:annotation><xs:documentation>units</xs:documentation></xs:annotation>'
+        '<xs:attribute name="u"/></xs:extension>'
+    )
+    schema = (
+        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:simpleContent>{extension}</xs:simpleContent>'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert [check(schema, f'<r u="m">{text}</r>').valid for text in ("42", "x")] == [True, False]
+
+
+@pytest.mark.parametrize(
+    "facet",
+    [
+        pytest.param('<xs:pattern value="1"/>', id="pattern"),
+        pytest.param('<xs:enumeration value="x"/>', id="enumeration-its-base-refuses"),
+    ],
+)
+def test_simple_content_extension_in_annotation_content_is_not_checked(facet: str) -> None:
+    extension = (
+        f'<xs:complexType><xs:simpleContent><xs:extension base="xs:int">{facet}</xs:extension>'
+        "</xs:simpleContent></xs:complexType>"
+    )
+    schema = (
+        f"<xs:schema {_XS}><xs:annotation><xs:appinfo>{extension}</xs:appinfo></xs:annotation>"
+        '<xs:element name="r" type="xs:int"/></xs:schema>'
+    )
+    assert check(schema, "<r>42</r>").valid
+
+
 _PERCENT: Final[str] = (
     '<xs:simpleType name="percent"><xs:restriction base="xs:integer">'
     '<xs:minInclusive value="0"/><xs:maxInclusive value="100"/></xs:restriction></xs:simpleType>'
@@ -7445,14 +7555,65 @@ def test_non_mixed_with_whitespace_element_and_comment() -> None:
     assert xsd_ok(schema, "<r>\n  <!-- c --><a>x</a>\n</r>")  # whitespace + comment between elements, not mixed
 
 
-def test_restriction_without_base_or_nested_type() -> None:
+_INLINE_STRING: Final[str] = '<xs:simpleType><xs:restriction base="xs:string"/></xs:simpleType>'
+
+
+@pytest.mark.parametrize(
+    ("declaration", "message"),
+    [
+        pytest.param(
+            '<xs:simpleType><xs:restriction><xs:minLength value="2"/></xs:restriction></xs:simpleType>',
+            "an xs:restriction of a simple type needs a base attribute or an inline xs:simpleType",
+            id="simple-type",
+        ),
+        pytest.param(
+            '<xs:complexType><xs:simpleContent><xs:restriction><xs:minLength value="2"/></xs:restriction>'
+            "</xs:simpleContent></xs:complexType>",
+            "an xs:restriction of simple or complex content needs a base attribute",
+            id="simple-content",
+        ),
+        pytest.param(
+            f"<xs:complexType><xs:simpleContent><xs:restriction>{_INLINE_STRING}</xs:restriction></xs:simpleContent>"
+            "</xs:complexType>",
+            "an xs:restriction of simple or complex content needs a base attribute",
+            id="simple-content-with-an-inline-type",
+        ),
+        pytest.param(
+            '<xs:complexType><xs:complexContent><xs:restriction><xs:sequence><xs:element name="a"/></xs:sequence>'
+            "</xs:restriction></xs:complexContent></xs:complexType>",
+            "an xs:restriction of simple or complex content needs a base attribute",
+            id="complex-content",
+        ),
+    ],
+)
+def test_restriction_without_base_is_refused(declaration: str, message: str) -> None:
+    # Structures 3.14.6 src-simple-type.2: a simple type's restriction has "either it must have a base [attribute] or
+    # a <simpleType> among its [children]"; 3.4.2 gives a simpleContent or complexContent restriction a required base
+    with pytest.raises(ValueError, match=f"^{message}$"):
+        XMLSchema(f'<xs:schema {_XS}><xs:element name="v">{declaration}</xs:element></xs:schema>')
+
+
+def test_simple_type_restriction_with_base_and_inline_type_is_refused() -> None:
+    # Structures 3.14.6 src-simple-type.2: a base [attribute] or a <simpleType> among its [children], "but not both"
+    simple_type = f'<xs:simpleType><xs:restriction base="xs:int">{_INLINE_STRING}</xs:restriction></xs:simpleType>'
+    message = r"^an xs:restriction of a simple type takes a base attribute or an inline xs:simpleType, not both$"
+    with pytest.raises(ValueError, match=message):
+        XMLSchema(f'<xs:schema {_XS}><xs:element name="v">{simple_type}</xs:element></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    "restriction",
+    [
+        pytest.param('<xs:restriction><xs:minLength value="2"/></xs:restriction>', id="without-base"),
+        pytest.param(f'<xs:restriction base="xs:int">{_INLINE_STRING}</xs:restriction>', id="base-and-inline-type"),
+    ],
+)
+def test_restriction_base_in_annotation_content_is_not_checked(restriction: str) -> None:
     schema = (
-        f'<xs:schema {_XS}><xs:element name="v"><xs:simpleType>'
-        '<xs:restriction><xs:minLength value="2"/></xs:restriction>'
-        "</xs:simpleType></xs:element></xs:schema>"
+        f"<xs:schema {_XS}><xs:annotation><xs:appinfo><xs:simpleType>{restriction}</xs:simpleType></xs:appinfo>"
+        '</xs:annotation><xs:element name="v" type="xs:string"/></xs:schema>'
     )
-    assert xsd_ok(schema, "<v>ab</v>")
-    assert not xsd_ok(schema, "<v>a</v>")
+    assert xsd_ok(schema, "<v>a</v>")
 
 
 def test_simple_content_extension_without_base() -> None:
@@ -8104,6 +8265,98 @@ def test_inline_variety_can_restrict_untyped_content(definition: str, base: str)
         "</xs:restriction></xs:simpleContent></xs:complexType></xs:element></xs:schema>"
     )
     assert [schema.is_valid(parse_xml(f"<t>{text}</t>")) for text in ("1 2", "x")] == [True, False]
+
+
+def _extends(name: str, base: str) -> str:
+    return (
+        f'<xs:complexType name="{name}"><xs:simpleContent><xs:extension base="{base}"/></xs:simpleContent>'
+        "</xs:complexType>"
+    )
+
+
+def _narrowed_content(base: str, inline: str) -> str:
+    return (
+        f'<xs:complexType name="d"><xs:simpleContent><xs:restriction base="{base}"><xs:simpleType>{inline}'
+        "</xs:simpleType></xs:restriction></xs:simpleContent></xs:complexType>"
+    )
+
+
+_INLINE_SHORT: Final[str] = '<xs:restriction base="xs:short"/>'
+
+
+@pytest.mark.parametrize(
+    ("types", "content"),
+    [
+        pytest.param(
+            _extends("b", "xs:int") + _narrowed_content("b", '<xs:restriction base="xs:string"/>'),
+            "simple",
+            id="primitive-of-another-type",
+        ),
+        pytest.param(
+            _restricts("t", "xs:string", '<xs:maxLength value="5" fixed="true"/>')
+            + _extends("b", "t")
+            + _narrowed_content("b", '<xs:restriction base="xs:string"><xs:maxLength value="9"/></xs:restriction>'),
+            "simple",
+            id="sibling-of-a-fixed-facet",
+        ),
+        pytest.param(
+            _extends("b", "xs:string") + _narrowed_content("b", '<xs:list itemType="xs:int"/>'),
+            "simple",
+            id="list-over-a-string",
+        ),
+        pytest.param(
+            f'{_extends("a", "xs:int")}<xs:complexType name="b"><xs:simpleContent><xs:restriction base="a">'
+            '<xs:maxInclusive value="9"/></xs:restriction></xs:simpleContent></xs:complexType>'
+            f"{_narrowed_content('b', _INLINE_SHORT)}",
+            "anonymous",
+            id="content-a-restriction-made",
+        ),
+    ],
+)
+def test_inline_type_not_derived_from_the_base_content_is_refused(types: str, content: str) -> None:
+    # Structures 3.4.6 derivation-ok-restriction.5.2.2.1: "The {content type} of the {base type definition} must be a
+    # simple type definition from which the {content type} is validly derived given the empty set"
+    message = f"holds an inline type that does not derive from its base's {content} content type$"
+    with pytest.raises(ValueError, match=f"^the simple content of complex type 'd' {message}"):
+        XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    ("types", "values"),
+    [
+        pytest.param(
+            _extends("b", "xs:int") + _narrowed_content("b", _INLINE_SHORT),
+            {"5": True, "99999": False},
+            id="restriction-of-the-content-type",
+        ),
+        pytest.param(
+            _restricts("t", "xs:int", "")
+            + _extends("b", "t")
+            + _extends("c", "b")
+            + _narrowed_content("c", '<xs:restriction base="t"><xs:maxInclusive value="9"/></xs:restriction>'),
+            {"5": True, "10": False},
+            id="through-extensions",
+        ),
+        pytest.param(
+            '<xs:simpleType name="u"><xs:union memberTypes="xs:int xs:date"/></xs:simpleType>'
+            f"{_extends('b', 'u')}{_narrowed_content('b', _INLINE_SHORT)}",
+            {"5": True, "2000-01-01": False},
+            id="member-of-a-union-content-type",
+        ),
+    ],
+)
+def test_inline_type_derived_from_the_base_content_compiles(types: str, values: dict[str, bool]) -> None:
+    schema = XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+    assert {text: schema.is_valid(parse_xml(f"<r>{text}</r>")) for text in values} == values
+
+
+def test_inline_type_in_annotation_content_is_not_checked_against_the_base_content() -> None:
+    narrowed = _narrowed_content("b", '<xs:restriction base="xs:string"/>')
+    schema = (
+        f"<xs:schema {_XS}>{_extends('b', 'xs:int')}<xs:annotation><xs:appinfo>{narrowed}</xs:appinfo>"
+        '</xs:annotation><xs:element name="r" type="b"/></xs:schema>'
+    )
+    assert check(schema, "<r>5</r>").valid
 
 
 def test_union_reports_one_error_for_a_value_no_member_accepts() -> None:
@@ -10275,6 +10528,51 @@ _UPA_SMALL_HEADS: Final[str] = (
             _UPA_ELEMENT.format("a"),
             id="wide-groups-sharing-a-name",
         ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:sequence minOccurs="2" maxOccurs="2"><xs:element name="c" minOccurs="3"'
+            ' maxOccurs="unbounded"/></xs:sequence><xs:element name="a" minOccurs="0"/>'
+            '<xs:element name="c" minOccurs="0"/></xs:sequence>',
+            _UPA_ELEMENT.format("c"),
+            id="repeat-in-counted-rounds-meets-what-follows",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:choice minOccurs="2" maxOccurs="2"><xs:element name="e" minOccurs="2" maxOccurs="3"/>'
+            '</xs:choice><xs:element name="e" minOccurs="0"/></xs:sequence>',
+            _UPA_ELEMENT.format("e"),
+            id="counted-element-in-counted-rounds-meets-what-follows",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="b" maxOccurs="2"/></xs:sequence></xs:group>',
+            '<xs:sequence><xs:group ref="g" minOccurs="2" maxOccurs="2"/><xs:element name="b" minOccurs="0"/>'
+            "</xs:sequence>",
+            _UPA_ELEMENT.format("b"),
+            id="group-in-counted-rounds-meets-what-follows",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:sequence minOccurs="2" maxOccurs="2"><xs:element name="b" maxOccurs="2"/>'
+            '</xs:sequence><xs:any namespace="##local" processContents="skip" minOccurs="0"/></xs:sequence>',
+            _UPA_WILDCARD.format("b"),
+            id="wildcard-after-counted-rounds-of-a-repeat",
+        ),
+        pytest.param(
+            '<xs:complexType name="b"><xs:sequence minOccurs="2" maxOccurs="2"><xs:element name="b" minOccurs="3"'
+            ' maxOccurs="unbounded"/></xs:sequence></xs:complexType>',
+            '<xs:complexContent><xs:extension base="b"><xs:sequence><xs:element name="b"/></xs:sequence>'
+            "</xs:extension></xs:complexContent>",
+            _UPA_ELEMENT.format("b"),
+            id="extension-after-a-repeat-in-counted-rounds",
+        ),
+        pytest.param(
+            '<xs:complexType name="b"><xs:choice minOccurs="2" maxOccurs="2"><xs:any namespace="urn:x"'
+            ' processContents="skip" maxOccurs="3"/><xs:element name="b" maxOccurs="3"/></xs:choice></xs:complexType>',
+            '<xs:complexContent><xs:extension base="b"><xs:sequence><xs:any namespace="urn:y urn:x"'
+            ' processContents="skip"/></xs:sequence></xs:extension></xs:complexContent>',
+            _UPA_WILDCARDS.format("urn:x", "urn:y urn:x"),
+            id="extension-wildcard-after-a-wildcard-in-counted-rounds",
+        ),
     ],
 )
 def test_unique_particle_attribution_refuses(definitions: str, content: str, clash: str) -> None:
@@ -10564,6 +10862,61 @@ def test_unique_particle_attribution_names_the_element_of_an_anonymous_type(body
             "</xs:sequence></xs:complexType>",
             "<z/>",
             id="abstract-head-without-members-twice",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence><xs:sequence minOccurs="2" maxOccurs="2">'
+            '<xs:element name="c" minOccurs="0"/><xs:element name="a" minOccurs="2" maxOccurs="3"/></xs:sequence>'
+            '<xs:element name="c" minOccurs="0"/></xs:sequence></xs:complexType>',
+            "<a/><a/><a/><a/><a/><c/>",
+            id="counted-rounds-whose-count-ends-them",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence><xs:sequence minOccurs="2" maxOccurs="2">'
+            '<xs:sequence minOccurs="3" maxOccurs="3"><xs:element name="a" maxOccurs="unbounded"/>'
+            '<xs:element name="x" minOccurs="0"/></xs:sequence><xs:element name="y" minOccurs="0"/></xs:sequence>'
+            '<xs:element name="z" minOccurs="0"/></xs:sequence></xs:complexType>',
+            "<a/><a/><a/><a/><a/><a/><y/><z/>",
+            id="repeat-in-nested-counted-rounds",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:choice minOccurs="2" maxOccurs="2"><xs:any namespace="##local urn:x"'
+            ' processContents="skip" maxOccurs="unbounded"/></xs:choice></xs:complexType>',
+            "<a/><b/>",
+            id="repeated-wildcard-in-counted-rounds",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:choice minOccurs="2" maxOccurs="5"><xs:sequence minOccurs="3" maxOccurs="3">'
+            '<xs:element name="e" maxOccurs="2"/></xs:sequence></xs:choice></xs:complexType>',
+            "<e/><e/><e/><e/><e/><e/>",
+            id="counted-rounds-in-open-rounds",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence minOccurs="3" maxOccurs="3"><xs:sequence minOccurs="0"'
+            ' maxOccurs="2"><xs:element name="c" maxOccurs="2"/></xs:sequence><xs:element name="a"/></xs:sequence>'
+            "</xs:complexType>",
+            "<c/><a/><a/><c/><c/><a/>",
+            id="open-rounds-in-counted-rounds",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="b"/></xs:sequence></xs:group><xs:complexType name="c">'
+            '<xs:sequence minOccurs="2" maxOccurs="2"><xs:group ref="g" minOccurs="2" maxOccurs="3"/>'
+            '<xs:group ref="g"/></xs:sequence></xs:complexType>',
+            "<b/><b/><b/><b/><b/><b/>",
+            id="group-twice-in-counted-rounds",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:any namespace="urn:x" processContents="skip"/></xs:sequence>'
+            '</xs:group><xs:complexType name="c"><xs:choice minOccurs="2" maxOccurs="2"><xs:choice'
+            ' maxOccurs="unbounded"><xs:group ref="g"/></xs:choice></xs:choice></xs:complexType>',
+            '<x:a xmlns:x="urn:x"/><x:b xmlns:x="urn:x"/>',
+            id="group-wildcard-repeated-in-counted-rounds",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:choice><xs:sequence><xs:element name="c" minOccurs="2" maxOccurs="2"/>'
+            '<xs:any namespace="" processContents="skip"/></xs:sequence><xs:element name="d"/></xs:choice>'
+            "</xs:complexType>",
+            "<d/>",
+            id="counted-element-before-a-wildcard-that-takes-nothing",
         ),
     ],
 )
@@ -11457,13 +11810,13 @@ _ANNOTATED_GROUP: Final[str] = (
         pytest.param(_EMPTY_COMPLEX_CONTENT, "<r/>", True, id="named-type-empty-complex-content"),
         pytest.param(_EMPTY_COMPLEX_CONTENT, "<r><x/></r>", False, id="named-type-empty-complex-content-child"),
         pytest.param(
-            f'<xs:schema {_XS}><xs:complexType name="t"><xs:complexContent><xs:restriction>'
+            f'<xs:schema {_XS}><xs:complexType name="t"><xs:complexContent><xs:extension>'
             '<xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence>'
-            "</xs:restriction></xs:complexContent></xs:complexType>"
+            "</xs:extension></xs:complexContent></xs:complexType>"
             '<xs:element name="r" type="t"/></xs:schema>',
             "<r><a>x</a></r>",
             True,
-            id="named-type-restriction-without-base",
+            id="named-type-extension-without-base",
         ),
         pytest.param(
             f'<xs:schema {_XS}><xs:group name="g"><!-- model --><xs:sequence>'
@@ -12241,14 +12594,77 @@ def test_facet_that_does_not_apply_is_refused(base: str, facet: str, name: str) 
         pytest.param("u", '<xs:enumeration value="1"/>', "1", id="enumeration-on-union"),
         pytest.param("u", '<xs:pattern value="1"/>', "1", id="pattern-on-union"),
         pytest.param("xs:anyURI", '<xs:maxLength value="9"/>', "a", id="length-on-any-uri"),
-        pytest.param("xs:anySimpleType", '<xs:length value="1"/>', "a", id="any-simple-type-unchecked"),
-        pytest.param("a", '<xs:maxInclusive value="9"/>', "7", id="any-simple-type-bounds-not-compared"),
     ],
 )
 def test_facet_that_applies_compiles(base: str, facet: str, value: str) -> None:
-    types = _LIST_OF_INT + _INT_OR_DATE + _restricts("a", "xs:anySimpleType", '<xs:maxInclusive value="5"/>')
-    types += _restricts("d", base, facet)
+    types = _LIST_OF_INT + _INT_OR_DATE + _restricts("d", base, facet)
     assert check(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>', f"<r>{value}</r>").valid
+
+
+_ANY_SIMPLE_CONTENT: Final[str] = (
+    '<xs:complexType name="c"><xs:simpleContent><xs:extension base="xs:anySimpleType"/></xs:simpleContent>'
+    "</xs:complexType>"
+)
+
+
+def _restricted_content(name: str, base: str, content: str) -> str:
+    return (
+        f'<xs:complexType name="{name}"><xs:simpleContent><xs:restriction base="{base}">{content}</xs:restriction>'
+        "</xs:simpleContent></xs:complexType>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("types", "subject"),
+    [
+        pytest.param(_restricts("d", "xs:anySimpleType", ""), "simple type 'd'", id="named"),
+        pytest.param(_restricts("d", "xs:anySimpleType", '<xs:length value="1"/>'), "simple type 'd'", id="facet"),
+        pytest.param(
+            _restricts("d", "xs:anySimpleType", '<xs:totalDigits value="2"/><xs:fractionDigits value="1"/>'),
+            "simple type 'd'",
+            id="digit-facets",
+        ),
+        # d comes first, so the check meets the type that restricts a before a itself
+        pytest.param(
+            _restricts("d", "a", "") + _restricts("a", "xs:anySimpleType", ""), "simple type 'a'", id="through-a-type"
+        ),
+        pytest.param(
+            '<xs:simpleType name="d"><xs:restriction><xs:simpleType><xs:restriction base="xs:anySimpleType"/>'
+            "</xs:simpleType></xs:restriction></xs:simpleType>",
+            "an anonymous simple type",
+            id="inline",
+        ),
+        pytest.param(
+            _ANY_SIMPLE_CONTENT + _restricted_content("d", "c", '<xs:maxLength value="1"/>'),
+            "the simple content of complex type 'd'",
+            id="simple-content-extending-it",
+        ),
+        # Structures 3.4.2: the content type restricts the base's content, xs:anySimpleType, with no facets, so its
+        # {variety} is absent as well (st-props-correct.1)
+        pytest.param(
+            _ANY_SIMPLE_CONTENT + _restricted_content("d", "c", ""),
+            "the simple content of complex type 'd'",
+            id="simple-content-extending-it-restated",
+        ),
+        pytest.param(
+            _restricted_content("d", "xs:anySimpleType", ""),
+            "the simple content of complex type 'd'",
+            id="simple-content-naming-it",
+        ),
+    ],
+)
+def test_restriction_of_any_simple_type_is_refused(types: str, subject: str) -> None:
+    # Structures 3.14.1: the simple ur-type definition must not be named as the base type definition of any atomic
+    # type; cos-st-restricts.1.1 asks an atomic type's base to be atomic or primitive
+    with pytest.raises(ValueError, match=f"^{subject} restricts xs:anySimpleType; restrict a primitive type"):
+        XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+def test_simple_content_of_any_simple_type_narrows_to_an_inline_type() -> None:
+    inline = '<xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType>'
+    types = _ANY_SIMPLE_CONTENT + _restricted_content("d", "c", inline)
+    schema = XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+    assert [schema.is_valid(parse_xml(f"<r>{text}</r>")) for text in ("1", "x")] == [True, False]
 
 
 @pytest.mark.parametrize(
@@ -12297,6 +12713,8 @@ _ENUM_BASES: Final[str] = (
     _restricts("letters", "xs:string", '<xs:enumeration value="a"/><xs:enumeration value="b"/>')
     + _restricts("short", "xs:string", '<xs:maxLength value="2"/><xs:pattern value="[a-c]+"/>')
     + _restricts("digits", "xs:decimal", '<xs:totalDigits value="2"/>')
+    + _restricts("hex-octet", "xs:hexBinary", '<xs:length value="1"/>')
+    + _restricts("base64-octet", "xs:base64Binary", '<xs:maxLength value="1"/>')
     + _LIST_OF_INT
     + _INT_OR_DATE
 )
@@ -12310,6 +12728,7 @@ _ENUM_BASES: Final[str] = (
         pytest.param("short", "abc", id="past-the-base-max-length"),
         pytest.param("short", "z", id="past-the-base-pattern"),
         pytest.param("digits", "123", id="past-the-base-total-digits"),
+        pytest.param("hex-octet", "0A0B", id="past-the-base-octet-length"),
         pytest.param("xs:QName", "q:a", id="unbound-prefix"),
         pytest.param("l", "1 x", id="list-item"),
         pytest.param("u", "x", id="no-union-member"),
@@ -12334,6 +12753,8 @@ def test_enumeration_value_outside_its_base_is_refused(base: str, value: str) ->
         pytest.param('base="l"><xs:enumeration value="1 2"/>', id="list"),
         pytest.param('base="u"><xs:enumeration value="2000-01-01"/>', id="union-member"),
         pytest.param('base="xs:token"><xs:enumeration value=" a  b "/>', id="token"),
+        pytest.param('base="hex-octet"><xs:enumeration value="0A"/>', id="hex-binary-octet-length"),
+        pytest.param('base="base64-octet"><xs:enumeration value="AQ=="/>', id="base64-binary-octet-length"),
     ],
 )
 def test_enumeration_value_of_its_base_compiles(enumeration: str) -> None:
@@ -12357,12 +12778,6 @@ def test_enumeration_value_of_its_base_compiles(enumeration: str) -> None:
             '<xs:enumeration value="7x"/></xs:restriction></xs:simpleContent></xs:complexType>',
             "the simple content of complex type 'd'",
             id="simple-content",
-        ),
-        pytest.param(
-            '<xs:complexType name="d"><xs:simpleContent><xs:extension base="xs:int"><xs:enumeration value="7x"/>'
-            "</xs:extension></xs:simpleContent></xs:complexType>",
-            "the simple content of complex type 'd'",
-            id="extension",
         ),
     ],
 )
@@ -12555,6 +12970,76 @@ def test_placed_value_constraint_compiles(content: str, document: str) -> None:
     assert check(f"<xs:schema {_XS}>{_in_complex_type(content)}</xs:schema>", document).valid
 
 
+_PATTERN_STEPS: Final[str] = _restricts("p", "xs:string", '<xs:pattern value="(b?){300000}"/>')
+
+
+def _fixed_ref(use: str, *, fixed: str = "1", type_name: str = "xs:int") -> str:
+    reference = f'<xs:complexType><xs:attribute ref="a" {use}/></xs:complexType>'
+    declaration = f'<xs:attribute name="a" type="{type_name}" fixed="{fixed}"/>'
+    return f'<xs:schema {_XS}>{_PATTERN_STEPS}{declaration}<xs:element name="r">{reference}</xs:element></xs:schema>'
+
+
+@pytest.mark.parametrize(
+    ("schema", "message"),
+    [
+        pytest.param(_fixed_ref('default="1"'), "a default value, but its declaration fixes the value", id="default"),
+        pytest.param(_fixed_ref('fixed="2"'), "a fixed value, but its declaration fixes another value", id="fixed"),
+        pytest.param(
+            _fixed_ref('fixed="b"', fixed="c", type_name="xs:string"),
+            "a fixed value, but its declaration fixes another value",
+            id="string",
+        ),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:attribute name="a" type="xs:int" fixed="1"/><xs:attributeGroup name="g">'
+            '<xs:attribute ref="a" fixed="2"/></xs:attributeGroup></xs:schema>',
+            "a fixed value, but its declaration fixes another value",
+            id="attribute-group",
+        ),
+    ],
+)
+def test_attribute_use_breaking_its_declarations_fixed_value_is_refused(schema: str, message: str) -> None:
+    # Structures 3.5.6 au-props-correct.2: "If the {attribute declaration} has a fixed {value constraint}, then if the
+    # attribute use itself has a {value constraint}, it must also be fixed and its value must match"
+    with pytest.raises(ValueError, match=f"^attribute 'a' has {message}$"):
+        XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(_fixed_ref('fixed="1"'), id="same-value"),
+        pytest.param(_fixed_ref('fixed=" +01 "'), id="same-value-written-otherwise"),
+        pytest.param(_fixed_ref(""), id="no-value-of-its-own"),
+        # neither check can key a value it ran out of pattern steps on, so the values cannot be told apart
+        pytest.param(_fixed_ref(f'fixed="{"b" * 1000}"', fixed="b", type_name="p"), id="use-value-out-of-steps"),
+        pytest.param(_fixed_ref('fixed="b"', fixed="b" * 1000, type_name="p"), id="declared-value-out-of-steps"),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:attribute name="a" type="xs:int" fixed="1"/><xs:annotation><xs:appinfo>'
+            '<xs:attribute ref="a" default="2"/></xs:appinfo></xs:annotation></xs:schema>',
+            id="annotation-content",
+        ),
+    ],
+)
+def test_attribute_use_keeping_its_declarations_fixed_value_compiles(schema: str) -> None:
+    assert XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(_fixed_ref('fixed="1"', fixed="x"), id="declaration-first"),
+        pytest.param(
+            f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:attribute ref="a" fixed="1"/>'
+            '</xs:complexType></xs:element><xs:attribute name="a" type="xs:int" fixed="x"/></xs:schema>',
+            id="reference-first",
+        ),
+    ],
+)
+def test_attribute_use_against_a_fixed_value_its_type_refuses_reports_the_declaration(schema: str) -> None:
+    with pytest.raises(ValueError, match=r"^attribute 'a' has a fixed value its type does not allow$"):
+        XMLSchema(schema)
+
+
 def test_value_constraint_check_out_of_pattern_steps_counts_as_valid() -> None:
     # the check cannot tell, so the value stands, and the next value is still checked
     pattern = _restricts("p", "xs:string", '<xs:pattern value="(b?){300000}"/>')
@@ -12600,6 +13085,12 @@ def test_fixed_value_of_an_untyped_element_read_by_xsi_type(
             "</xs:restriction></xs:simpleType></xs:element>",
             id="bound-against-an-inline-bound-that-is-no-value",
         ),
+        pytest.param(
+            '<xs:element name="z"><xs:simpleType><xs:restriction><xs:simpleType><xs:restriction base="xs:string">'
+            '<xs:maxInclusive value="5"/></xs:restriction></xs:simpleType><xs:maxInclusive value="4"/>'
+            "</xs:restriction></xs:simpleType></xs:element>",
+            id="bound-against-an-inline-bound-of-an-unordered-type",
+        ),
         pytest.param(_restricts("a", "xs:int", '<xs:enumeration value="x"/>'), id="enumeration-off-the-base"),
         pytest.param('<xs:element name="z" type="xs:int" default="x"/>', id="element-default"),
         pytest.param('<xs:attribute name="z" type="xs:int" fixed="x"/>', id="attribute-fixed"),
@@ -12608,6 +13099,7 @@ def test_fixed_value_of_an_untyped_element_read_by_xsi_type(
         pytest.param('<xs:attribute name="z" default="a" use="required"/>', id="attribute-default-required"),
         pytest.param('<xs:element ref="r" default="a"/>', id="element-ref-default"),
         pytest.param('<xs:group name="g"/>', id="group-without-model"),
+        pytest.param(_restricts("a", "xs:anySimpleType", ""), id="restriction-of-any-simple-type"),
     ],
 )
 def test_schema_checks_skip_annotation_content(content: str, holder: str) -> None:
@@ -12678,6 +13170,23 @@ def _simple_content(name: str, derivation: str) -> str:
     return f'<xs:complexType name="{name}"><xs:simpleContent>{derivation}</xs:simpleContent></xs:complexType>'
 
 
+def test_restating_a_narrowed_simple_content_value_meets_its_inline_type() -> None:
+    # x's enumerations go on past its inline type's to c's, so a value restated through x is checked against both
+    with pytest.raises(ValueError, match=r"^the simple content of complex type 'e' gives enumeration the value '5'"):
+        XMLSchema(_narrowed_restatement("5"))
+    assert XMLSchema(_narrowed_restatement("4")).is_valid(parse_xml("<r>4</r>"))
+
+
+def _narrowed_restatement(value: str) -> str:
+    listed = '<xs:enumeration value="4"/><xs:enumeration value="7"/>'
+    digit = _restricts("digit", "xs:int", f'<xs:pattern value="[0-9]"/>{listed}')
+    inline = _restricts("", "digit", f'<xs:pattern value="[0-9]"/>{listed}').replace(' name=""', "")
+    base = _simple_content("c", '<xs:extension base="digit"/>')
+    narrowed = _simple_content("x", f'<xs:restriction base="c">{inline}{listed}</xs:restriction>')
+    restated = _simple_content("e", f'<xs:restriction base="x"><xs:enumeration value="{value}"/></xs:restriction>')
+    return f'<xs:schema {_XS}>{digit}{base}{narrowed}{restated}<xs:element name="r" type="e"/></xs:schema>'
+
+
 # an inline type over an inline list type: the list's chain is no built-in's, and is folded under it, a step down
 _NESTED_INTS: Final[str] = (
     '<xs:simpleType name=""><xs:restriction><xs:simpleType><xs:restriction base="ints"><xs:maxLength value="2"/>'
@@ -12688,8 +13197,8 @@ _NESTED_INTS: Final[str] = (
 @pytest.mark.parametrize(
     ("base", "inner", "own", "value", "valid"),
     [
-        pytest.param("by-digit", _restricts("", "xs:int", ""), "", "5", True, id="both-pass"),
-        pytest.param("by-digit", _restricts("", "xs:int", ""), "", "7", False, id="base-pattern"),
+        pytest.param("by-digit", _restricts("", "digit", ""), "", "5", True, id="both-pass"),
+        pytest.param("by-digit", _restricts("", "digit", ""), "", "7", False, id="base-pattern"),
         pytest.param(
             "by-digit", _restricts("", "digit", '<xs:pattern value="[3-9]"/>'), "", "2", False, id="inner-pattern"
         ),
@@ -12709,7 +13218,6 @@ _NESTED_INTS: Final[str] = (
             True,
             id="inner-space",
         ),
-        pytest.param("short", _restricts("", "words", ""), "", "abcde", False, id="base-length"),
         pytest.param("by-ints", _NESTED_INTS, "", "1 2", True, id="inline-list"),
         pytest.param("by-ints", _NESTED_INTS, "", "1 2 3", False, id="inline-list-length"),
     ],
@@ -12723,7 +13231,6 @@ def test_simple_content_restriction_applies_its_base_and_inline_type(
         _restricts("words", "xs:string", '<xs:pattern value="[a-z ]+"/>'),
         _simple_content("by-digit", '<xs:extension base="digit"/>'),
         _simple_content("by-string", '<xs:extension base="xs:string"/>'),
-        _simple_content("short", '<xs:restriction base="by-string"><xs:maxLength value="4"/></xs:restriction>'),
         '<xs:simpleType name="ints"><xs:list itemType="xs:int"/></xs:simpleType>',
         _simple_content("by-ints", '<xs:extension base="ints"/>'),
     ))
@@ -12731,24 +13238,6 @@ def test_simple_content_restriction_applies_its_base_and_inline_type(
     narrowed = _simple_content("x", f'<xs:restriction base="{base}">{inline}{own}</xs:restriction>')
     schema = f'<xs:schema {_XS}>{types}{narrowed}<xs:element name="r" type="x"/></xs:schema>'
     assert check(schema, f"<r>{value}</r>").valid is valid
-
-
-def test_restating_a_narrowed_simple_content_value_meets_its_base() -> None:
-    # x lists 4 and 7, checked against its inline type alone; restating 7 through x still meets c's pattern
-    with pytest.raises(ValueError, match=r"^the simple content of complex type 'e' gives enumeration the value '7'"):
-        XMLSchema(_narrowed_restatement("7"))
-    assert XMLSchema(_narrowed_restatement("4")).is_valid(parse_xml("<r>4</r>"))
-
-
-def _narrowed_restatement(value: str) -> str:
-    # digit lists 4 and 7 too, so x's enumerations go on past the inline type's to c's
-    listed = '<xs:enumeration value="4"/><xs:enumeration value="7"/>'
-    digit = _restricts("digit", "xs:int", f'<xs:pattern value="[0-5]"/>{listed}')
-    inline = _restricts("", "xs:int", f'<xs:pattern value="[0-9]"/>{listed}').replace(' name=""', "")
-    base = _simple_content("c", '<xs:extension base="digit"/>')
-    narrowed = _simple_content("x", f'<xs:restriction base="c">{inline}{listed}</xs:restriction>')
-    restated = _simple_content("e", f'<xs:restriction base="x"><xs:enumeration value="{value}"/></xs:restriction>')
-    return f'<xs:schema {_XS}>{digit}{base}{narrowed}{restated}<xs:element name="r" type="e"/></xs:schema>'
 
 
 def test_chain_restating_its_enumeration_compiles_in_linear_steps(work_steps: WorkSteps) -> None:
@@ -12848,6 +13337,147 @@ def test_enumeration_matches_in_the_value_space(base: str, enumeration: str, val
     )
     schema = f'<xs:schema {_XS}>{types}{_restricts("e", base, facets)}<xs:element name="r" type="e"/></xs:schema>'
     assert check(schema, f"<r>{value}</r>").valid is valid
+
+
+@pytest.mark.parametrize(
+    ("base", "enumeration", "document", "valid"),
+    [
+        pytest.param("xs:QName", 'value="p:a"', '<r xmlns:q="urn:x">q:a</r>', True, id="other-prefix-one-namespace"),
+        pytest.param("xs:QName", 'value="p:a"', '<r xmlns:p="urn:y">p:a</r>', False, id="one-prefix-other-namespace"),
+        pytest.param("xs:QName", 'value="p:a"', "<r>p:a</r>", False, id="prefix-bound-nowhere"),
+        pytest.param("xs:QName", 'xmlns="urn:x" value="a"', "<r>a</r>", False, id="default-namespace-of-the-schema"),
+        pytest.param("xs:QName", 'value="a"', "<r>a</r>", True, id="no-namespace"),
+        pytest.param("names", 'value="p:a p:b"', '<r xmlns:q="urn:x">q:a q:b</r>', True, id="list-other-prefix"),
+        pytest.param("names", 'value="p:a p:b"', '<r xmlns:p="urn:y">p:a p:b</r>', False, id="list-other-namespace"),
+        pytest.param("name-or-int", 'value="p:a"', '<r xmlns:q="urn:x">q:a</r>', True, id="union-other-prefix"),
+        pytest.param("name-or-int", 'value="p:a"', '<r xmlns:p="urn:y">p:a</r>', False, id="union-other-namespace"),
+    ],
+)
+def test_qname_enumeration_matches_by_expanded_name(base: str, enumeration: str, document: str, *, valid: bool) -> None:
+    # Datatypes 3.2.18: the value space of QName is the set of tuples {namespace name, local part}, so the prefix a
+    # value is written with only names its namespace, in the schema and in the instance alike
+    types = (
+        '<xs:simpleType name="names"><xs:list itemType="xs:QName"/></xs:simpleType>'
+        '<xs:simpleType name="name-or-int"><xs:union memberTypes="xs:QName xs:int"/></xs:simpleType>'
+        f"{_restricts('e', base, f'<xs:enumeration {enumeration}/>')}"
+    )
+    schema = f'<xs:schema {_XS} xmlns:p="urn:x">{types}<xs:element name="r" type="e"/></xs:schema>'
+    assert check(schema, document).valid is valid
+
+
+@pytest.mark.parametrize(
+    ("document", "valid"),
+    [
+        pytest.param('<q:r xmlns:q="urn:x">q:n</q:r>', True, id="other-prefix-one-namespace"),
+        pytest.param('<q:r xmlns:q="urn:x" xmlns:p="urn:y">p:n</q:r>', False, id="one-prefix-other-namespace"),
+    ],
+)
+def test_notation_enumeration_matches_by_expanded_name(document: str, *, valid: bool) -> None:
+    # Datatypes 3.2.19: NOTATION's value space is the QNames of the notations declared in the schema
+    notations = _restricts("e", "xs:NOTATION", '<xs:enumeration value="p:n"/>')
+    schema = (
+        f'<xs:schema {_XS} targetNamespace="urn:x" xmlns:p="urn:x"><xs:notation name="n" public="n"/>{notations}'
+        '<xs:element name="r" type="p:e"/></xs:schema>'
+    )
+    assert check(schema, document).valid is valid
+
+
+_QNAME_LISTED: Final[str] = _restricts("e", "xs:QName", '<xs:enumeration value="p:a"/>')
+_NOTATION_LISTED: Final[str] = _restricts("m", "xs:NOTATION", '<xs:enumeration value="n"/>')
+
+
+@pytest.mark.parametrize(
+    ("declaration", "document", "valid"),
+    [
+        pytest.param(
+            '<xs:element name="r" type="xs:QName" fixed="p:a"/>', '<r xmlns:q="urn:x">q:a</r>', True, id="element"
+        ),
+        pytest.param(
+            '<xs:element name="r" type="xs:QName" fixed="p:a"/>',
+            '<r xmlns:p="urn:y">p:a</r>',
+            False,
+            id="element-other-namespace",
+        ),
+        pytest.param(
+            '<xs:element name="r" type="xs:QName" fixed="p:a"/>', "<r>p:a</r>", False, id="element-prefix-bound-nowhere"
+        ),
+        pytest.param('<xs:element name="r" type="xs:QName" fixed="p:a"/>', "<r/>", True, id="element-takes-it"),
+        pytest.param(
+            '<xs:element name="r" type="xs:QName" fixed="p:a"/>',
+            '<r xmlns:q="urn:x">q:b</r>',
+            False,
+            id="element-other-local-name",
+        ),
+        pytest.param('<xs:element name="r" type="xs:QName" fixed="a"/>', "<r>a</r>", True, id="element-no-namespace"),
+        pytest.param(
+            f'<xs:notation name="n" public="n"/>{_NOTATION_LISTED}<xs:element name="r" type="m" fixed="n"/>',
+            "<r>n</r>",
+            True,
+            id="notation",
+        ),
+        pytest.param(
+            '<xs:element name="r"><xs:complexType><xs:attribute name="a" type="xs:QName" fixed="p:a"/>'
+            "</xs:complexType></xs:element>",
+            '<r xmlns:q="urn:x" a="q:a"/>',
+            True,
+            id="attribute",
+        ),
+        pytest.param(
+            '<xs:element name="r"><xs:complexType><xs:attribute name="a" type="xs:QName" fixed="p:a"/>'
+            "</xs:complexType></xs:element>",
+            '<r xmlns:p="urn:y" a="p:a"/>',
+            False,
+            id="attribute-other-namespace",
+        ),
+        # the value the declaration gives resolves where the schema writes it, whatever the instance binds p to
+        pytest.param(
+            f'{_QNAME_LISTED}<xs:element name="r" type="e" default="p:a"/>',
+            '<r xmlns:p="urn:y"/>',
+            True,
+            id="default-against-an-enumeration",
+        ),
+        pytest.param(
+            f'{_QNAME_LISTED}<xs:element name="r" type="e" fixed="p:a"/>',
+            '<r xmlns:p="urn:y"/>',
+            True,
+            id="fixed-against-an-enumeration",
+        ),
+    ],
+)
+def test_qname_fixed_value_matches_by_expanded_name(declaration: str, document: str, *, valid: bool) -> None:
+    # Structures 3.3.4 clause 5.2.2.2.2 and 3.2.4 au-props-correct: a fixed value is matched in the value space
+    assert check(f'<xs:schema {_XS} xmlns:p="urn:x">{declaration}</xs:schema>', document).valid is valid
+
+
+def test_qname_enumeration_restated_under_another_prefix_compiles() -> None:
+    # Datatypes 4.3.5.4: a restriction's enumeration values are values of its base, compared in the value space
+    assert check(_restated_qname('xmlns:q="urn:x" value="q:a"'), '<r xmlns:q="urn:x">q:a</r>').valid
+
+
+def _restated_qname(restated: str) -> str:
+    types = f"{_QNAME_LISTED}{_restricts('d', 'e', f'<xs:enumeration {restated}/>')}"
+    return f'<xs:schema {_XS} xmlns:p="urn:x">{types}<xs:element name="r" type="d"/></xs:schema>'
+
+
+def test_qname_enumeration_restated_in_another_namespace_is_refused() -> None:
+    with pytest.raises(ValueError, match=r"^simple type 'd' gives enumeration the value 'p:a'"):
+        XMLSchema(_restated_qname('xmlns:p="urn:y" value="p:a"'))
+
+
+def test_attribute_use_fixing_a_qname_under_another_prefix_compiles() -> None:
+    assert XMLSchema(_fixed_qname_ref('xmlns:q="urn:x" fixed="q:a"'))
+
+
+def _fixed_qname_ref(use: str) -> str:
+    return (
+        f'<xs:schema {_XS} xmlns:p="urn:x"><xs:attribute name="a" type="xs:QName" fixed="p:a"/><xs:element name="r">'
+        f'<xs:complexType><xs:attribute ref="a" {use}/></xs:complexType></xs:element></xs:schema>'
+    )
+
+
+def test_attribute_use_fixing_a_qname_in_another_namespace_is_refused() -> None:
+    with pytest.raises(ValueError, match=r"^attribute 'a' has a fixed value, but its declaration fixes another"):
+        XMLSchema(_fixed_qname_ref('xmlns:p="urn:y" fixed="p:a"'))
 
 
 _ItemValue: TypeAlias = bytes | int | str | tuple[str, int | bytes]
