@@ -53,8 +53,8 @@ def test_markdown_blockquote_past_the_nesting_cap_is_written_as_html() -> None:
             id="quote-in-two-runs",
         ),
         pytest.param(
-            f"<b>{'<ul><li>' * 9}y",
-            f"<ul><li><strong>{'<ul><li>' * 8}y{'</li></ul>' * 8}</strong></li></ul>",
+            f"<b>{'<ul><li>' * 9}y<svg></svg>",
+            f"<ul><li><strong>{'<ul><li>' * 8}y<svg></svg>{'</li></ul>' * 8}</strong></li></ul>",
             id="list",
         ),
         pytest.param(
