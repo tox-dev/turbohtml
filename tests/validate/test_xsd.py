@@ -7777,13 +7777,31 @@ def test_simple_content_restriction_of_any_type_takes_its_inline_type() -> None:
     assert [schema.is_valid(parse_xml(f"<v>{text}</v>")) for text in ("5", "x")] == [True, False]
 
 
-def test_simple_content_extension_without_base() -> None:
-    schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:simpleContent>'
-        '<xs:extension><xs:attribute name="u" type="xs:string"/></xs:extension>'
-        "</xs:simpleContent></xs:complexType></xs:element></xs:schema>"
-    )
-    assert xsd_ok(schema, '<r u="x">anything</r>')
+@pytest.mark.parametrize(
+    "definitions",
+    [
+        pytest.param(
+            '<xs:element name="r"><xs:complexType><xs:simpleContent><xs:extension>'
+            '<xs:attribute name="u" type="xs:string"/></xs:extension></xs:simpleContent></xs:complexType></xs:element>',
+            id="simple-content",
+        ),
+        pytest.param(
+            '<xs:element name="r"><xs:complexType><xs:complexContent><xs:extension><xs:sequence>'
+            '<xs:element name="a" type="xs:string"/></xs:sequence></xs:extension></xs:complexContent></xs:complexType>'
+            "</xs:element>",
+            id="complex-content",
+        ),
+        pytest.param(
+            '<xs:complexType name="t"><xs:complexContent><xs:extension/></xs:complexContent></xs:complexType>',
+            id="named-type",
+        ),
+    ],
+)
+def test_extension_without_base_is_refused(definitions: str) -> None:
+    # the schema for schemas gives xs:extensionType <xs:attribute name="base" type="xs:QName" use="required"/>, and
+    # Structures 3.4.2 writes <extension base = QName>: an extension names the type it extends
+    with pytest.raises(ValueError, match=r"^an xs:extension needs a base attribute naming the type it extends$"):
+        XMLSchema(f"<xs:schema {_XS}>{definitions}</xs:schema>")
 
 
 def test_xsd_attribute_no_type() -> None:
@@ -7792,15 +7810,6 @@ def test_xsd_attribute_no_type() -> None:
         '<xs:attribute name="a"/></xs:complexType></xs:element></xs:schema>'
     )
     assert xsd_ok(schema, '<r a="anything"/>')
-
-
-def test_extension_without_base_attr() -> None:
-    schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:complexContent>'
-        '<xs:extension><xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence></xs:extension>'
-        "</xs:complexContent></xs:complexType></xs:element></xs:schema>"
-    )
-    assert xsd_ok(schema, "<r><a>x</a></r>")
 
 
 @pytest.mark.parametrize(
@@ -11979,15 +11988,6 @@ _ANNOTATED_GROUP: Final[str] = (
         pytest.param(_EMPTY_COMPLEX_CONTENT, "<r/>", True, id="named-type-empty-complex-content"),
         pytest.param(_EMPTY_COMPLEX_CONTENT, "<r><x/></r>", False, id="named-type-empty-complex-content-child"),
         pytest.param(
-            f'<xs:schema {_XS}><xs:complexType name="t"><xs:complexContent><xs:extension>'
-            '<xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence>'
-            "</xs:extension></xs:complexContent></xs:complexType>"
-            '<xs:element name="r" type="t"/></xs:schema>',
-            "<r><a>x</a></r>",
-            True,
-            id="named-type-extension-without-base",
-        ),
-        pytest.param(
             f'<xs:schema {_XS}><xs:group name="g"><!-- model --><xs:sequence>'
             '<xs:element name="x" type="xs:string"/></xs:sequence></xs:group>'
             '<xs:element name="r"><xs:complexType><xs:group ref="g"/></xs:complexType></xs:element></xs:schema>',
@@ -11996,7 +11996,7 @@ _ANNOTATED_GROUP: Final[str] = (
             id="group-definition-with-a-comment-child",
         ),
         pytest.param(
-            f'<xs:schema {_XS}><xs:attributeGroup name="g"><xs:complexContent><xs:extension>'
+            f'<xs:schema {_XS}><xs:attributeGroup name="g"><xs:complexContent><xs:extension base="xs:anyType">'
             '<xs:attributeGroup ref="g"/></xs:extension></xs:complexContent></xs:attributeGroup>'
             '<xs:element name="r"><xs:complexType><xs:attributeGroup ref="g"/></xs:complexType></xs:element>'
             "</xs:schema>",
@@ -13373,6 +13373,10 @@ def test_fixed_value_of_an_untyped_element_read_by_xsi_type(
             '<xs:complexType name="z"><xs:simpleContent><xs:extension base="xs:anyType"/></xs:simpleContent>'
             "</xs:complexType>",
             id="simple-content-extension-of-any-type",
+        ),
+        pytest.param(
+            '<xs:complexType name="z"><xs:complexContent><xs:extension/></xs:complexContent></xs:complexType>',
+            id="extension-without-base",
         ),
     ],
 )

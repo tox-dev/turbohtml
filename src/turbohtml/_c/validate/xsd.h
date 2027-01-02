@@ -2191,7 +2191,15 @@ static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
     Py_ssize_t base_len = 0;
     const Py_UCS4 *base = xsd_attr(tree, node, "base", &base_len);
     if (base == NULL) {
-        return kind == XSD_RESTRICTION ? xsd_require_restricted(schema, node) : 0;
+        if (kind == XSD_RESTRICTION) {
+            return xsd_require_restricted(schema, node);
+        }
+        /* the schema for schemas gives xs:extensionType <xs:attribute name="base" type="xs:QName" use="required"/> */
+        if (xsd_in_annotation(schema, node)) {
+            return 0;
+        }
+        PyErr_SetString(PyExc_ValueError, "an xs:extension needs a base attribute naming the type it extends");
+        return -1;
     }
     const qname written = schema_node_entry(schema, node)->base;
     const Py_UCS4 *local = written.local;
