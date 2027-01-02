@@ -3690,6 +3690,17 @@ def test_built_xlink_named_element_needs_a_declaration_in_canonical_xml(declared
     assert document.canonicalize() == f'<r xmlns:p="urn:p"{declared}>{written}</r>'.encode()
 
 
+@pytest.mark.parametrize(
+    "declared", [pytest.param({}, id="undeclared"), pytest.param({"xmlns:q": "urn:q"}, id="own-declaration")]
+)
+def test_built_prefixed_attribute_is_left_out_of_html_canonical_form(declared: dict[str, str]) -> None:
+    # an HTML tree binds no prefix, not even through the built element's own xmlns:q
+    holder = parse("<div></div>").select_one("div")
+    assert holder is not None
+    holder.append(Element("p", {"q:k": "v", **declared}))
+    assert holder.canonicalize() == b'<div xmlns="http://www.w3.org/1999/xhtml"><p></p></div>'
+
+
 @pytest.mark.parametrize("declared", [pytest.param("", id="unscoped"), pytest.param(' xmlns:z="urn:z"', id="scoped")])
 @pytest.mark.parametrize(
     ("base", "markup"),
