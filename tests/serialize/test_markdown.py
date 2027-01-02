@@ -1385,6 +1385,21 @@ _LOOSE_NAV_HTML: Final[str] = (
         ),
         pytest.param("<ul><li>x<p><code></code></p></li></ul>", "- x", id="empty-code-span-block-item"),
         pytest.param(
+            "<ul><li>x<ul><li>y</li></ul><table><tr><td>a</td></tr></table></li></ul>",
+            "- x\n\n  - y\n\n  | a |\n  | --- |",
+            id="table-after-a-nested-list-item",
+        ),
+        pytest.param(
+            "<ul><li>x<blockquote>q</blockquote><div><table><tr><td>a</td></tr></table></div></li></ul>",
+            "- x\n\n  > q\n\n  | a |\n  | --- |",
+            id="table-after-a-quote-item",
+        ),
+        pytest.param(
+            "<ul><li>x<pre>c</pre><table><tr><td>a</td></tr></table></li></ul>",
+            "- x\n  ```\n  c\n  ```\n  | a |\n  | --- |",
+            id="table-after-a-code-block-item",
+        ),
+        pytest.param(
             "<ul><li><p>a</p><p>b</p></li><li>c</li></ul>",
             "- a\n\n  b\n\n- c",
             id="one-loose-item-makes-the-list-loose",

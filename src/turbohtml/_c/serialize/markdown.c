@@ -4982,11 +4982,19 @@ static int md_item_is_loose(md_ctx *ctx, th_node *node) {
             if (is_md_block(atom)) {
                 in_run = 0;
                 switch (atom) {
+                case TH_TAG_TABLE:
+                    /* a table cannot interrupt the lazy paragraph a nested block leaves open, which would read its
+                       rows as text (GFM 4.10) */
+                    if (absorbs) {
+                        return 1;
+                    }
+                    absorbs = 1;
+                    child = child->next_sibling;
+                    continue;
                 case TH_TAG_UL:
                 case TH_TAG_OL:
                 case TH_TAG_MENU:
                 case TH_TAG_BLOCKQUOTE:
-                case TH_TAG_TABLE:
                     absorbs = 1;
                     child = child->next_sibling;
                     continue;
