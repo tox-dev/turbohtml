@@ -1912,13 +1912,14 @@ static int schema_inherited_declarations(th_tree *tree, th_node *element, PyObje
             continue;
         }
         for (Py_ssize_t position = 0; position < scope->attr_count; position++) {
+            const th_node_attr *attr = &scope->attrs[position];
             Py_ssize_t name_len = 0;
-            const char *name = th_attr_name(tree, scope->attrs[position].name_atom, &name_len);
-            if (!is_xmlns_decl(name, name_len) || scope->attrs[position].value == NULL) {
+            const char *name = th_attr_name(tree, attr->name_atom, &name_len);
+            if (!is_xmlns_decl(name, name_len) || attr->value == NULL) {
                 continue;
             }
-            if (schema_note_declaration(seen, inherited, name, name_len, &scope->attrs[position], scope == element) <
-                0) {             /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+            int status = schema_note_declaration(seen, inherited, name, name_len, attr, scope == element);
+            if (status < 0) {    /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
                 Py_DECREF(seen); /* GCOVR_EXCL_LINE */
                 return -1;       /* GCOVR_EXCL_LINE */
             }

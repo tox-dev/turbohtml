@@ -3669,9 +3669,9 @@ def test_left_out_html_apex_joins_no_base_the_html_parser_made() -> None:
 def test_left_out_apex_child_joins_its_base_onto_the_ancestors(declared: str) -> None:
     holder = parse_xml(f'<r{declared} xml:base="http://e/a/"><s/></r>').select_one("s")
     assert holder is not None
-    left_out = Element("1a", children=[Element("b", {"xml:base": "c/"})])
+    left_out = Element("1a", children=[Element("b", {"k": "v", "xml:base": "c/"})])
     holder.append(left_out)
-    expected = f'<b{declared} xml:base="http://e/a/c/"></b>'.encode()
+    expected = f'<b{declared} k="v" xml:base="http://e/a/c/"></b>'.encode()
     assert left_out.canonicalize(Canonical(version="1.1")) == expected
 
 

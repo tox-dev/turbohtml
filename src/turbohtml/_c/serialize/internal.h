@@ -1957,8 +1957,9 @@ static inline xml_ns_emitted ser_xml_ns_decls(sbuf *out, th_tree *tree, const th
         has_xlink_decl = 1;
     }
     /* A local binding is written with attributes; an XML ancestor already binds the prefix, unless to another URI than
-       the one the HTML parser put a carrier's attribute in. */
-    if (uses_xlink && (!has_xlink_decl || (node->html_attrs && ser_xml_xlink_carrier(tree, node)))) {
+       the one the HTML parser put a carrier's attribute in. An element an HTML parse made uses xlink only as a carrier:
+       its other xlink: names are left out. */
+    if (uses_xlink && (!has_xlink_decl || node->html_attrs)) {
         sbuf_puts(out, " xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
     }
     ser_xml_copied_ns_decls(out, tree, node, emitted, opts, unwrapped, parent);
