@@ -171,6 +171,20 @@ def test_clone_past_the_budget_after_every_kind_of_node_is_accepted() -> None:
     assert _mutation_detail(tree, serialized, Policy()) is None
 
 
+@pytest.mark.parametrize(
+    "leaf",
+    [
+        pytest.param("x", id="text"),
+        # the 500 start tags fund the copies, so the title outgrows them to leave the fourth one past the budget
+        pytest.param(f'<a title="{"t" * 1500}"><form><header><p>  </a>', id="clone-past-the-budget"),
+    ],
+)
+def test_tree_just_under_the_depth_cap_is_compared(leaf: str) -> None:
+    # the oracle compares trees up to 511 levels deep, so each level may take only one frame of Python's recursion
+    tree = sanitize_node(parse_fragment(f"{'<div>' * 500}{leaf}", "div", positions=False), _TITLED)
+    assert _mutation_detail(tree, tree.inner_html, _TITLED) is None
+
+
 def test_node_without_a_dump_line_stays_out_of_the_comparison() -> None:
     tree = parse_fragment("<b>x</b>", "div", positions=False)
     tree.append(ProcessingInstruction("target", "data"))

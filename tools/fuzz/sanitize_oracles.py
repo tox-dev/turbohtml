@@ -293,7 +293,7 @@ def _clone_budget_refuses(tree: Node, policy: Policy, bare: frozenset[int]) -> b
     value_sets: set[tuple[str, str, tuple[tuple[str, str], ...]]] = set()
     copied = 0
     allowance = 256  # TH_CLONE_ALLOWANCE (dom/tree.h), what a serializer lends copies before its output funds them
-    for node in _written_nodes(tree.children, None, policy):
+    for node in _written_nodes(tree, policy):
         if isinstance(node, Text):
             written += len(node.data)
         elif isinstance(node, Comment):
@@ -318,15 +318,18 @@ def _clone_budget_refuses(tree: Node, policy: Policy, bare: frozenset[int]) -> b
     return True
 
 
-def _written_nodes(nodes: Sequence[Node], parent: Node | None, policy: Policy) -> Iterator[Node]:
-    # Yield the nodes the serializer writes, in the order it writes their start, as _dump_turbohtml walks them.
-    for node in _unwrapped(nodes, parent, policy):
+def _written_nodes(tree: Node, policy: Policy) -> Iterator[Node]:
+    # Yield the nodes the serializer writes, in the order it writes their start, as _dump_turbohtml walks them. A stack
+    # of walks instead of nested generators, as a tree up to _DEPTH_CAP deep would pass Python's recursion limit.
+    walks = [_unwrapped(tree.children, None, policy)]
+    while walks:
+        if (node := next(walks[-1], None)) is None:
+            walks.pop()
+            continue
         yield node
         if isinstance(node, Element):
-            if node.namespace is Namespace.HTML and node.tag == "template":
-                yield from _written_nodes(node.children[0].children, node.children[0], policy)
-            else:
-                yield from _written_nodes(node.children, node, policy)
+            holder = node.children[0] if node.namespace is Namespace.HTML and node.tag == "template" else node
+            walks.append(_unwrapped(holder.children, holder, policy))
 
 
 def _normalized_dump(tree: Node, policy: Policy) -> str:
@@ -370,7 +373,16 @@ def _dump_turbohtml(
             _dump_line(out, owners, f'{pad}"{pending_text}"')
             pending_text = ""
         if isinstance(node, Element):
-            _dump_element(out, node, policy, depth, layout)
+            foreign = node.namespace is not Namespace.HTML
+            _dump_line(out, owners, f"{pad}<{f'{node.namespace.value} ' if foreign else ''}{node.tag}>")
+            _dump_attributes(out, node, pad, layout, foreign=foreign)
+            # the recursion stays in this one function, so a tree _DEPTH_CAP deep stays under Python's recursion limit
+            if not foreign and node.tag == "template":
+                _dump_line(out, owners, f"{pad}  content")
+                content = node.children[0]
+                out.extend(_dump_turbohtml(content.children, policy, content, depth + 2, layout))
+            else:
+                out.extend(_dump_turbohtml(node.children, policy, node, depth + 1, layout))
         elif isinstance(node, Comment):
             _dump_line(out, owners, f"{pad}<!-- {node.data} -->")
     if pending_text:
@@ -378,21 +390,12 @@ def _dump_turbohtml(
     return out
 
 
-def _dump_element(out: list[str], element: Element, policy: Policy, depth: int, layout: _DumpLayout) -> None:
-    pad = f"{layout.bar}{'  ' * depth}"
-    foreign = element.namespace is not Namespace.HTML
-    _dump_line(out, layout.owners, f"{pad}<{f'{element.namespace.value} ' if foreign else ''}{element.tag}>")
+def _dump_attributes(out: list[str], element: Element, pad: str, layout: _DumpLayout, *, foreign: bool) -> None:
     if id(element) not in layout.bare:
         for line in sorted(
             f'{pad}  {_attr_name(name, foreign=foreign)}="{_attr_text(value)}"' for name, value in element.attrs.items()
         ):
             _dump_line(out, layout.owners, line, element)
-    if not foreign and element.tag == "template":
-        _dump_line(out, layout.owners, f"{pad}  content")
-        content = element.children[0]
-        out.extend(_dump_turbohtml(content.children, policy, content, depth + 2, layout))
-    else:
-        out.extend(_dump_turbohtml(element.children, policy, element, depth + 1, layout))
 
 
 def _dump_line(out: list[str], owners: list[Element | None] | None, line: str, owner: Element | None = None) -> None:
