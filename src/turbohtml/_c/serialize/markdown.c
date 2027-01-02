@@ -4524,14 +4524,26 @@ static int md_br_trailing(md_ctx *ctx, th_node *node) {
     return ctx->br_trailing;
 }
 
-/* Whether the nearest block around a node is a heading; a tree with no block above the
-   node (see md_br_scan) has none. */
-static int md_in_heading_element(th_node *node) {
-    th_node *block = node->parent;
-    while (block != NULL && !is_md_block(block->ns == TH_NS_HTML ? block->atom : TH_TAG_UNKNOWN)) {
-        block = block->parent;
+/* Whether a heading flattened into link text or a cell holds a node, however deep in the heading's blocks, which
+   flatten with it. The climb ends at the cell, past which no heading flattens into it, and outside a cell at the link;
+   a table or list a cell writes as HTML keeps its own lines, so it ends the climb too. A list in the link text is
+   flattened, and a link holds no other link, so one met on the way up leaves the lists above it written as HTML. A
+   tree with no block above the node (see md_br_scan) has no heading either. */
+static int md_in_heading_element(const md_ctx *ctx, th_node *node) {
+    int linked = 0;
+    for (th_node *block = node->parent; block != NULL && (ctx->in_cell || block != ctx->link); block = block->parent) {
+        TH_WORK_STEP();
+        uint16_t atom = block->ns == TH_NS_HTML ? block->atom : TH_TAG_UNKNOWN;
+        if (atom >= TH_TAG_H1 && atom <= TH_TAG_H6) {
+            return 1;
+        }
+        linked |= atom == TH_TAG_A;
+        if (ctx->in_cell &&
+            (atom == TH_TAG_TD || atom == TH_TAG_TH || (md_is_cell_block(atom) && (linked || !ctx->inline_only)))) {
+            return 0;
+        }
     }
-    return block != NULL && block->atom >= TH_TAG_H1 && block->atom <= TH_TAG_H6;
+    return 0;
 }
 
 /* Render an element (or content node) by its tag, the common path shared by the
@@ -4581,7 +4593,7 @@ static void md_render_inline_tag(md_ctx *ctx, th_node *node) {
         md_emit_image(ctx, node);
         return;
     case TH_TAG_BR:
-        if (ctx->in_heading || ((ctx->inline_only || ctx->in_cell) && md_in_heading_element(node))) {
+        if (ctx->in_heading || ((ctx->inline_only || ctx->in_cell) && md_in_heading_element(ctx, node))) {
             /* a hard break ends the line, but an ATX heading is one line and a
                setext heading joins its lines, so the break reads as a space; a heading
                flattened into link text or a cell keeps that reading */

@@ -826,6 +826,15 @@ def test_code_elements_preserve_text(tag: str, content: str, expected: str) -> N
             "[a b](/t)",
             id="heading-break-under-foreign-content-in-link-text",
         ),
+        pytest.param('<a href="/t"><h1><p>a<br>b</p></h1></a>', "[a b](/t)", id="heading-block-break-in-link-text"),
+        pytest.param(
+            '<a href="/t"><h1><ul><li><br>b</li></ul></h1></a>', "[b](/t)", id="heading-list-break-in-link-text"
+        ),
+        pytest.param(
+            '<a href="/t"><h1><table><tr><td>a<br>b</td></tr></table></h1></a>',
+            "[a b](/t)",
+            id="heading-table-break-in-link-text",
+        ),
         pytest.param('<a href="/t"><div>x<br>y</div></a>', "[x  \ny](/t)", id="break-in-block-in-link-text"),
         pytest.param('<p><img src="/i" alt="<p>"></p>', "![\\<p>](/i)", id="image-alt-escapes-tag"),
         pytest.param(
@@ -6246,6 +6255,31 @@ def test_quote_around_a_block_opens_a_line_only_for_a_mark_it_writes(html: str, 
         ),
         pytest.param(
             "<table><tr><td><h1>a<br>b</h1></td></tr></table>", "| a b |\n| --- |", id="table-heading-break-in-cell"
+        ),
+        pytest.param(
+            "<table><tr><td><h1><p>a<br>b</p></h1></td></tr></table>",
+            "| a b |\n| --- |",
+            id="table-heading-block-break-in-cell",
+        ),
+        pytest.param(
+            '<table><tr><td><h1><a href="/t"><div>a<br>b</div></a></h1></td></tr></table>',
+            "| [a b](/t) |\n| --- |",
+            id="table-heading-link-block-break-in-cell",
+        ),
+        pytest.param(
+            "<table><tr><td><h1><ul><li>a<br>b</li></ul></h1></td></tr></table>",
+            "| <ul><li>a<br>b</li></ul> |\n| --- |",
+            id="table-heading-list-html-keeps-break-in-cell",
+        ),
+        pytest.param(
+            '<table><tr><td><h1><ul><li><a href="/t">a<br>b</a></li></ul></h1></td></tr></table>',
+            '| <ul><li><a href="/t">a<br>b</a></li></ul> |\n| --- |',
+            id="table-heading-list-html-link-keeps-break-in-cell",
+        ),
+        pytest.param(
+            '<table><tr><td><h1><a href="/t"><ul><li>a<br>b</li></ul></a></h1></td></tr></table>',
+            "| [a b](/t) |\n| --- |",
+            id="table-heading-link-list-break-in-cell",
         ),
         pytest.param(
             "<table><tr><td><ul>\n<li>a</li>\n</ul></td></tr></table>",
