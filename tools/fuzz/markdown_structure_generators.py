@@ -292,14 +292,12 @@ def _paragraph(records: list[_Meaning]) -> tuple[_Meaning, ...]:
 def _block_end(records: tuple[_Meaning, ...]) -> tuple[_Meaning, ...]:
     # a hard break that ends a block draws no line in a browser and does nothing in CommonMark (6.7), and a link with
     # no content draws nothing, so a break before one ends the block too; the spaces before what draws nothing end the
-    # line, where they collapse away (CSS Text 3, 4.1.2), whatever run or link they sit in, as do the spaces among
-    # what draws nothing there
+    # line, where they collapse away (CSS Text 3, 4.1.2), whatever run or link they sit in, as do the spaces and breaks
+    # among what draws nothing there
     tail = len(records)
-    while tail and (records[tail - 1][0] == "br" or _draws_nothing(records[tail - 1]) or _blank(records[tail - 1])):
+    while tail and _trails(records[tail - 1]):
         tail -= 1
-    kept: Final[tuple[_Meaning, ...]] = tuple(
-        record for record in records[tail:] if record[0] != "br" and not _blank(record)
-    )
+    kept: Final[tuple[_Meaning, ...]] = tuple(itertools.chain.from_iterable(map(_bare, records[tail:])))
     if not tail:
         return kept
     last: _Meaning = records[tail - 1]
@@ -310,8 +308,14 @@ def _block_end(records: tuple[_Meaning, ...]) -> tuple[_Meaning, ...]:
     return (*records[: tail - 1], last, *kept)
 
 
-def _draws_nothing(record: _Meaning) -> bool:
-    return record[0] in {"a", *_EMPHASIS} and all(map(_draws_nothing, record[2]))
+def _trails(record: _Meaning) -> bool:
+    return record[0] == "br" or _blank(record) or (record[0] in {"a", *_EMPHASIS} and all(map(_trails, record[2])))
+
+
+def _bare(record: _Meaning) -> tuple[_Meaning, ...]:
+    if record[0] == "br" or _blank(record):
+        return ()
+    return (_Meaning(record[0], record[1], tuple(itertools.chain.from_iterable(map(_bare, record[2])))),)
 
 
 def _spacing(records: tuple[_Meaning, ...], *, preserve: bool, inline: bool) -> tuple[_Meaning, ...]:
