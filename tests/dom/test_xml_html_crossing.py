@@ -333,8 +333,9 @@ def test_built_element_declares_in_an_xml_tree(build: Callable[[], Element]) -> 
     canonical = b'<r><p:a xmlns:p="urn:p" p:k="v"><p:b></p:b></p:a></r>'
     assert document.canonicalize() == document.canonicalize(Canonical(exclusive=True)) == canonical
     assert parse_xml(f"<r>{root.inner_xml}</r>").xpath("namespace-uri(/r/*)") == "urn:p"
-    # XPath reads the built element as it always has: xmlns:p one of its attributes, its name in no namespace
-    assert root.xpath("concat(name(*/@*[1]), '|', namespace-uri(*))") == "xmlns:p|"
+    # XPath reads the declaration as the writers do, though nothing parsed into the tree declared a namespace
+    assert root.xpath("concat(name(*/@*), '|', namespace-uri(*/@*), '|', namespace-uri(*))") == "p:k|urn:p|urn:p"
+    assert root.xpath("count(p:a/p:b)", namespaces={"p": "urn:p"}) == 1
 
 
 @pytest.mark.parametrize("build", _BUILDS)

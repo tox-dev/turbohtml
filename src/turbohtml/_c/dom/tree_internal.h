@@ -203,6 +203,8 @@ struct th_tree {
     int has_nul;            /* the input contains a U+0000; otherwise text needs no NUL filtering */
     int xml;                /* parsed under XML rules: tag and attribute names are case-sensitive */
     int has_xml_ns;
+    int has_copied_ns;     /* a copy, such as a built element moved in, brought an xmlns attribute that declares here;
+                              kept apart from has_xml_ns, which also picks the canonical walk */
     int has_prefix_decl;   /* an attribute name xmlns:P was ever interned; canonicalization renders such declarations */
     int has_foreign;       /* an SVG or MathML element was made in or copied into the tree; never cleared */
     int has_html_attrs;    /* an element may have th_node.html_attrs set; only th_tree_clear_html_attrs clears it */

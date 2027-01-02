@@ -1289,7 +1289,7 @@ static uint8_t tree_declarations(const struct th_tree *tree) {
     if (!tree->xml) {
         return XP_DECLS_FOREIGN;
     }
-    return tree->has_xml_ns ? XP_DECLS_XML : XP_DECLS_NONE;
+    return tree->has_xml_ns | tree->has_copied_ns ? XP_DECLS_XML : XP_DECLS_NONE;
 }
 
 /* Whether a name test spells xmlns as its name or prefix. Any other name test compares an atom or an expanded name no
