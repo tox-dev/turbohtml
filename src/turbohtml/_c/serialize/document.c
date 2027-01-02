@@ -468,7 +468,8 @@ SER_NOINLINE int ser_xml_attr_unbound(sbuf *out, th_tree *tree, const th_node *e
     if (prefix_len == 5 && memcmp(name, "xlink", 5) == 0) {
         return 0;
     }
-    if (ser_xml_marked_attr_colon(tree, element, name, name_len)) {
+    /* an HTML-made element binds no prefix; the xml and xlink ones returned above */
+    if (element->html_attrs && tree->xml) {
         return 1;
     }
     return ser_xml_prefix_unbound(out, tree, opts, name, NULL, prefix_len);
@@ -509,13 +510,16 @@ SER_NOINLINE int ser_xml_attr_prefix_reserved(const th_tree *tree, const th_node
 /* ser_xml_left_out for an element whose name is no HTML, SVG or MathML one. */
 SER_NOINLINE static int ser_xml_name_left_out(sbuf *out, th_tree *tree, th_node *element,
                                               const th_serialize_opts *opts) {
-    if (ser_xml_marked_colon_name(tree, element)) {
+    int name_class = xml_element_name_class(element->text, element->text_len);
+    if (name_class == TH_XML_NAME_BARE || name_class == TH_XML_NAME_INVALID) {
+        return name_class == TH_XML_NAME_INVALID;
+    }
+    /* a name with a colon: one an HTML parse made keeps it in its local name, which XML cannot spell */
+    if (element->html_attrs && tree->xml) {
         return 1;
     }
-    int name_class = xml_element_name_class(element->text, element->text_len);
-    if (name_class != TH_XML_NAME_PREFIXED) {
-        return name_class == TH_XML_NAME_INVALID ||
-               (name_class == TH_XML_NAME_RESERVED && !tree->xml && opts->xml_prefixes != TH_XML_PREFIXES_KEEP);
+    if (name_class == TH_XML_NAME_RESERVED) {
+        return !tree->xml && opts->xml_prefixes != TH_XML_PREFIXES_KEEP;
     }
     return ser_xml_prefix_unbound(out, tree, opts, NULL, element->text, ser_xml_qname_prefix_len(element->text));
 }

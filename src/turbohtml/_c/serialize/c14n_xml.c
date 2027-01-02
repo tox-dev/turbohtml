@@ -808,17 +808,17 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_
     }
     Py_ssize_t count = 0;
     int needs_base_fixup = 0;
-    int marked = node->html_attrs;
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
-        if (c14n_name_is_nsdecl(name, name_len) || !ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom) ||
-            (marked && ser_xml_marked_attr_colon(tree, node, name, name_len))) {
+        if (c14n_name_is_nsdecl(name, name_len) || !ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom)) {
             continue;
         }
         c14n_xml_attr attr =
             c14n_xml_make_attr(name, name_len, node->attrs[index].value, node->attrs[index].value_len, scope, count);
-        if (!c14n_xml_attr_unbound(&attr)) {
+        /* only a name with a colon is asked whether HTML keeps it whole, so an attribute without one costs no check */
+        if (!c14n_xml_attr_unbound(&attr) &&
+            (attr.local == name || !ser_xml_marked_attr_colon(tree, node, name, name_len))) {
             attrs[count++] = attr;
         }
     }
