@@ -312,6 +312,8 @@ typedef struct xnode {
        checked the schema (see xsd_resolve_decls): the expected name and the declaration a ref names (else the node
        itself), and for an attribute its own use. want.decl stays NULL until then. */
     edecl want;
+    /* An attribute use: the node whose fixed value it keeps, its own or else its declaration's, or NULL. */
+    th_node *fixed;
     uint64_t hash; /* named_hash of want.local, for an attribute */
     xwild *wild;
     th_node *reference;
@@ -3286,10 +3288,11 @@ static th_node *xsd_attr_type(th_schema *schema, th_node *decl, int *base_id) {
     return xsd_xnode(schema, schema_node_qname(schema, decl))->simple_type;
 }
 
-static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *effective, const th_node_attr *present,
-                                    const char *name_bytes) {
+/* `effective` is the attribute's declaration, and `fixed_at` the node whose fixed value the value must equal, or NULL.
+ */
+static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *effective, th_node *fixed_at,
+                                    const th_node_attr *present, const char *name_bytes) {
     th_schema *schema = ctx->schema;
-    th_tree *tree = schema->tree;
     const Py_UCS4 *value = present->value;
     if (value == NULL) {    /* GCOVR_EXCL_BR_LINE: an XML attribute always has a value */
         value = EMPTY_UCS4; /* GCOVR_EXCL_LINE */
@@ -3298,10 +3301,12 @@ static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *eff
     int base_id = DT_STRING;
     th_node *named = xsd_attr_type(schema, effective, &base_id);
     const int ws = xsd_check_simple(ctx, instance, base_id, named, value, value_len, 0);
+    if (fixed_at == NULL || ws < 0) {
+        return;
+    }
     Py_ssize_t fixed_len = 0;
-    const Py_UCS4 *fixed = xsd_attr(tree, effective, "fixed", &fixed_len);
-    if (fixed != NULL && ws >= 0 &&
-        !xsd_matches_fixed(schema, effective, base_id, named, ws, value, value_len, fixed, fixed_len)) {
+    const Py_UCS4 *fixed = xsd_attr(schema->tree, fixed_at, "fixed", &fixed_len);
+    if (!xsd_matches_fixed(schema, fixed_at, base_id, named, ws, value, value_len, fixed, fixed_len)) {
         report(ctx, instance, "structure", "attribute '%s' must equal its fixed value", name_bytes);
     }
 }
@@ -3360,7 +3365,7 @@ static XSD_FORCEINLINE void xsd_validate_attr_decl(valctx *ctx, th_node *instanc
         report(ctx, instance, "structure", "attribute '%s' is prohibited", name_bytes);
         return;
     }
-    xsd_validate_attr_value(ctx, instance, use->want.decl, present, name_bytes);
+    xsd_validate_attr_value(ctx, instance, use->want.decl, use->fixed, present, name_bytes);
 }
 
 /* Resolve every xs:element and xs:attribute once xsd_compile has checked their refs, for validation to read on each
@@ -3384,6 +3389,13 @@ static void xsd_resolve_decls(th_schema *schema) {
             effective = named_find(&schema->attributes, ref->local, ref->local_len);
         }
         own->want = (edecl){.decl = effective};
+        /* Structures 3.5.4 cvc-au: an item matches "the attribute use's {value constraint} value", which a reference
+           writes itself or takes from its declaration (3.2.2) */
+        own->fixed = (own->value_constraint & XSD_VALUE_FIXED) != 0 ? decl
+                     : effective != decl && (xsd_xnode(schema, schema_node_qname(schema, effective))->value_constraint &
+                                             XSD_VALUE_FIXED) != 0
+                         ? effective
+                         : NULL;
         own->want.local = xsd_attr(tree, effective, "name", &own->want.local_len);
         if (own->want.local != NULL) {
             own->want.uri = xsd_attr_decl_uri(schema, effective, &own->want.uri_len);
@@ -3513,7 +3525,8 @@ static void xsd_validate_wild_attr(valctx *ctx, th_node *instance, int mode, con
         decl = named_find(&schema->attributes, scratch, len);
     }
     if (decl != NULL) {
-        xsd_validate_attr_value(ctx, instance, decl, present, name);
+        xsd_validate_attr_value(ctx, instance, decl, xsd_xnode(schema, schema_node_qname(schema, decl))->fixed, present,
+                                name);
     } else if (mode == WILD_STRICT) {
         report(ctx, instance, "structure", "attribute '%s' is not declared", name);
     }

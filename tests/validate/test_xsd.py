@@ -13146,6 +13146,44 @@ def test_attribute_use_against_a_fixed_value_its_type_refuses_reports_the_declar
         XMLSchema(schema)
 
 
+def _referenced(use: str, declaration: str = "") -> str:
+    return (
+        f'<xs:schema {_XS} xmlns:p="urn:p"><xs:attribute name="a" {declaration}/><xs:element name="r">'
+        f'<xs:complexType><xs:attribute ref="a" {use}/></xs:complexType></xs:element></xs:schema>'
+    )
+
+
+@pytest.mark.parametrize(
+    ("schema", "documents"),
+    [
+        pytest.param(
+            _referenced('fixed="x"'), ('<r a="x"/>', '<r a="y"/>', "<r/>"), id="reference-fixes-a-free-declaration"
+        ),
+        pytest.param(
+            _referenced('fixed="x"', 'fixed="x"'), ('<r a="x"/>', '<r a="y"/>', "<r/>"), id="both-fix-one-value"
+        ),
+        pytest.param(_referenced("", 'fixed="x"'), ('<r a="x"/>', '<r a="y"/>', "<r/>"), id="declaration-fixes-it"),
+        pytest.param(
+            _referenced('fixed=" +01 "', 'type="xs:int"'),
+            ('<r a="1"/>', '<r a="2"/>', "<r/>"),
+            id="reference-fixes-a-value-of-its-type",
+        ),
+        # the reference's value is a QName of the schema, whose prefix resolves where the reference writes it
+        pytest.param(
+            _referenced('fixed="p:x"', 'type="xs:QName"'),
+            ('<r xmlns:q="urn:p" a="q:x"/>', '<r xmlns:p="urn:q" a="p:x"/>', "<r/>"),
+            id="reference-fixes-a-qname",
+        ),
+    ],
+)
+def test_attribute_reference_keeps_its_own_fixed_value(schema: str, documents: tuple[str, ...]) -> None:
+    # Structures 3.5.4 Attribute Locally Valid (Use): the value "must match the canonical lexical representation of the
+    # attribute use's {value constraint} value, if it is present and fixed"; 3.2.2 gives an attribute use made from a
+    # reference the {value constraint} its fixed [attribute] states
+    compiled = XMLSchema(schema)
+    assert [compiled.is_valid(parse_xml(document)) for document in documents] == [True, False, True]
+
+
 def test_value_constraint_check_out_of_pattern_steps_counts_as_valid() -> None:
     # the check cannot tell, so the value stands, and the next value is still checked
     pattern = _restricts("p", "xs:string", '<xs:pattern value="(b?){300000}"/>')
