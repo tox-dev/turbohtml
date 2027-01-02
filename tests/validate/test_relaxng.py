@@ -5988,6 +5988,25 @@ def test_data_param_checked_in_every_pattern(schema: str) -> None:
         RelaxNG(schema)
 
 
+@pytest.mark.parametrize(
+    ("datatype", "param", "values"),
+    [
+        pytest.param("string", "length", ("2", "3"), id="length"),
+        pytest.param("string", "maxLength", ("4", "4"), id="same-value"),
+        pytest.param("int", "maxInclusive", ("5", "9"), id="bound"),
+        pytest.param("decimal", "totalDigits", ("3", " 3 "), id="digits"),
+    ],
+)
+def test_data_param_given_twice(datatype: str, param: str, values: tuple[str, str]) -> None:
+    params = "".join(f'<param name="{param}">{value}</param>' for value in values)
+    schema = grammar(
+        f'<start><element name="r"><data type="{datatype}">{params}</data></element></start>',
+        attrs=f'datatypeLibrary="{_DT}"',
+    )
+    with pytest.raises(ValueError, match=rf"^RELAX NG <data> parameter '{param}' is given more than once$"):
+        RelaxNG(schema)
+
+
 _NAMELESS_PARAM: Final[str] = '<data type="string"><param>2</param></data>'
 
 

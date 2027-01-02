@@ -1133,14 +1133,14 @@ static unsigned rng_xsd_params(int id) {
 
 /* RELAX NG 4.16: a <data> element's parameter list must be one its datatype allows (section 6.2.8). The built-in
    library's string and token allow none (6.2.9). The XSD library allows any number of patterns and each other facet
-   rng_xsd_params gives the datatype, with a value of the type XSD 1.0 part 2 section 4.3 gives that facet: a
+   rng_xsd_params gives the datatype once, with a value of the type XSD 1.0 part 2 section 4.3 gives that facet: a
    nonNegativeInteger for the lengths and fractionDigits, a positiveInteger for totalDigits, a value of the datatype for
    a bound. The Guidelines normalize the value's whitespace first; trimming is enough, since no lexical form of these
    types holds whitespace. Returns 0, or -1 with ValueError set. */
 static int rng_check_params(th_schema *schema, th_node *data) {
     int xsd_library = -1; /* looked up at the first parameter: most <data> elements have none */
     int id = DT_STRING;
-    unsigned allowed = 0;
+    unsigned allowed = 0, seen = 0;
     for (th_node *child = data->first_child; child != NULL; child = child->next_sibling) {
         if (!rng_local_is(child, "param")) {
             continue;
@@ -1168,6 +1168,12 @@ static int rng_check_params(th_schema *schema, th_node *data) {
                          name_utf8(name, name_len, name_text, sizeof(name_text)));
             return -1;
         }
+        if (seen & facet) { /* Guidelines section 2: only pattern may repeat */
+            PyErr_Format(PyExc_ValueError, "RELAX NG <data> parameter '%s' is given more than once",
+                         name_utf8(name, name_len, name_text, sizeof(name_text)));
+            return -1;
+        }
+        seen |= facet;
         Py_ssize_t value_len = 0;
         const Py_UCS4 *value = element_text_raw(schema->tree, child, &value_len);
         if (PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: lazy text OOM */
