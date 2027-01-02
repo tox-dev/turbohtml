@@ -759,17 +759,17 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, attrs[at].name_atom, &name_len);
         int declaration = ns_is_declaration(name, name_len);
-        /* on an element an HTML parse made, an xmlns:P attribute is one name in no namespace */
-        const char *attr_colon = declaration && node->html_attrs ? NULL : memchr(name, ':', (size_t)name_len);
+        /* an attribute HTML's adjust foreign attributes put in a namespace keeps it, whatever binds its prefix where
+           the element is now */
+        const char *adjusted = node->ns != TH_NS_HTML ? xp_adjusted_attr_uri(name, name_len) : NULL;
+        /* on an element an HTML parse made, any other attribute is its whole name in no namespace, colon and all */
+        const char *attr_colon = node->html_attrs && adjusted == NULL ? NULL : memchr(name, ':', (size_t)name_len);
         const char *attr_local = name;
         Py_ssize_t attr_local_len = name_len;
         ns_pair pair = {NS_NONE, 0};
         if (attr_colon != NULL) {
             attr_local = attr_colon + 1;
             attr_local_len = name_len - (attr_local - name);
-            /* and so does an attribute HTML's adjust foreign attributes put in a namespace, whatever binds its prefix
-               where the element is now */
-            const char *adjusted = node->ns != TH_NS_HTML ? xp_adjusted_attr_uri(name, name_len) : NULL;
             if (adjusted != NULL) {
                 pair.ns = ns_intern(index, adjusted, (Py_ssize_t)strlen(adjusted));
                 if (pair.ns == 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */

@@ -397,3 +397,55 @@ def test_pickled_xml_document_keeps_which_elements_an_html_parse_made(build: Cal
     clone = _roundtrip(document)
     assert clone.equals(document)
     assert clone.serialize(Html(xml=True)) == document.serialize(Html(xml=True)) == f"<r><p>t</p>{_DECLARED}</r>"
+
+
+@pytest.mark.parametrize(
+    "root",
+    [
+        pytest.param("<r/>", id="no-declaration"),
+        pytest.param('<r xmlns:a="urn:a" xmlns:xml="http://www.w3.org/XML/1998/namespace"/>', id="prefix-bound"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("markup", "names"),
+    [
+        pytest.param(
+            '<div a:b="1" xml:lang="en" c:d:e="3"></div>',
+            ["a:b||a:b", "xml:lang||xml:lang", "c:d:e||c:d:e"],
+            id="html-element",
+        ),
+        pytest.param(
+            '<svg a:b="1" xml:lang="en" xlink:href="u"></svg>',
+            [
+                "a:b||a:b",
+                "lang|http://www.w3.org/XML/1998/namespace|xml:lang",
+                "href|http://www.w3.org/1999/xlink|xlink:href",
+            ],
+            id="svg-element",
+        ),
+    ],
+)
+def test_attribute_of_an_html_parsed_element_keeps_its_name_in_an_xml_tree(
+    root: str, markup: str, names: list[str]
+) -> None:
+    # HTML gives such an attribute its whole name, colon and all, in no namespace, save the ones adjust foreign
+    # attributes puts in the XML namespace or XLink
+    document = parse_xml(root)
+    assert document.root is not None
+    document.root.append(_html_body_holding_markup(markup).children[0])
+    parts = "concat(local-name({0}), '|', namespace-uri({0}), '|', name({0}))"
+    assert [document.xpath(parts.format(f"/r/*/@*[{index}]")) for index in (1, 2, 3)] == names
+    assert document.xpath("count(/r/*/@b)") == 0
+    sheet = parse_xml(
+        '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:a="urn:a">'
+        '<xsl:output method="text"/><xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+        '<xsl:template match="@b|@a:b">bound </xsl:template>'
+        '<xsl:template match="@*"><xsl:value-of select="local-name()"/><xsl:text> </xsl:text></xsl:template></xsl:stylesheet>'
+    )
+    assert Transform(sheet)(document) == "".join(f"{name.split('|')[0]} " for name in names)
+
+
+def _html_body_holding_markup(markup: str) -> Element:
+    body = parse(markup).select_one("body")
+    assert body is not None
+    return body

@@ -609,6 +609,10 @@ static Py_UCS4 *xml_name_part(xp_ctx *ctx, xp_result *args, int argc, int uri_pa
     if (uri_part && item.attr == -1 && item.node->ns != TH_NS_HTML) {
         return node_namespace_uri(ctx, args, argc, len);
     }
+    /* and the attributes of any element it made keep the names it gave them */
+    if (item.attr != -1 && item.node->html_attrs) {
+        return uri_part ? node_namespace_uri(ctx, args, argc, len) : html_local_name(ctx, args, argc, len);
+    }
     const char *uri;
     const char *local;
     Py_ssize_t uri_len;

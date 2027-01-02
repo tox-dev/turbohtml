@@ -6646,7 +6646,11 @@ static int pattern_name_test(void *context, th_node *node, Py_ssize_t attr, cons
     if (attr >= 0) {
         Py_ssize_t source_len;
         const char *source = th_attr_name(eng->src_tree, node->attrs[attr].name_atom, &source_len);
-        const char *colon = memchr(source, ':', (size_t)source_len);
+        /* HTML's adjust foreign attributes put it in a namespace, which it keeps in the XML tree it moved to, whatever
+           binds its prefix there; any other attribute an HTML parse made is its whole name in no namespace */
+        const char *adjusted = node->ns != TH_NS_HTML ? xp_adjusted_attr_uri(source, source_len) : NULL;
+        const char *colon =
+            declares_nothing(eng->src_tree, node) && adjusted == NULL ? NULL : memchr(source, ':', (size_t)source_len);
         Py_ssize_t source_prefix_len = colon == NULL ? 0 : colon - source;
         const char *source_local = colon == NULL ? source : colon + 1;
         if (!any_local &&
@@ -6656,14 +6660,11 @@ static int pattern_name_test(void *context, th_node *node, Py_ssize_t attr, cons
         if (source_prefix_len == 0) {
             return wanted_uri_len == 0;
         }
-        if (source_prefix_len == 3 && memcmp(source, "xml", 3) == 0) {
-            return ucs4_ascii_eq(wanted_uri, wanted_uri_len, XP_XML_NS_URI);
-        }
-        /* HTML's adjust foreign attributes put it in a namespace, which it keeps in the XML tree it moved to, whatever
-           binds its prefix there */
-        const char *adjusted = node->ns != TH_NS_HTML ? xp_adjusted_attr_uri(source, source_len) : NULL;
         if (adjusted != NULL) {
             return ucs4_ascii_eq(wanted_uri, wanted_uri_len, adjusted);
+        }
+        if (source_prefix_len == 3 && memcmp(source, "xml", 3) == 0) {
+            return ucs4_ascii_eq(wanted_uri, wanted_uri_len, XP_XML_NS_URI);
         }
         const th_node_attr *declared;
         int resolved =
