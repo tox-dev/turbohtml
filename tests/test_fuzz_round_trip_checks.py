@@ -823,6 +823,15 @@ def test_markdown_source_keeps_deep_list_paragraph() -> None:
             "Markdown conversion changes meaning",
             id="run-around-code-dropped",
         ),
+        pytest.param(
+            "<h2><blockquote><s><b>a<p>b</p></b></s></blockquote></h2>", "## ~~**a b**~~", None, id="nested-runs-joined"
+        ),
+        pytest.param(
+            "<h2><blockquote><s><b>a<p>b</p></b></s></blockquote></h2>",
+            "## ~~**a** **b**~~",
+            "Markdown conversion changes meaning",
+            id="nested-runs-split",
+        ),
     ],
 )
 def test_markdown_oracle_flattens_spread_emphasis_as_one_run(source: str, markdown: str, expected: str | None) -> None:

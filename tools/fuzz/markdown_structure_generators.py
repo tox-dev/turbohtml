@@ -523,7 +523,8 @@ def _rejoin(flat: list[_Meaning]) -> list[_Meaning]:
             del output[start:]
             for identity in [identity for identity, index in last.items() if index > start]:
                 del last[identity]
-            joined = _Meaning(record[0], record[1], _spacing(_merge(inner), preserve=False, inline=True))
+            # the runs nested in the pieces were spread over the same blocks, so their own pieces join back too
+            joined = _Meaning(record[0], record[1], _spacing(_merge(_rejoin(list(inner))), preserve=False, inline=True))
         last[record[0], record[1]] = len(output)
         output.append(joined)
     return output
