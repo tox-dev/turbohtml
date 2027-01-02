@@ -1074,7 +1074,14 @@ static int regex_cache_collect_at(th_schema *schema, th_node *node) {
         }
     } else if (schema->kind != 0 && is_schema_el(schema, node, RNG_NS, "param")) {
         const th_node_attr *name = attr_exact(schema->tree, node, "name", 4);
-        if (name != NULL && u_eq_ascii(name->value, name->value_len, "pattern")) {
+        const Py_UCS4 *local = NULL;
+        Py_ssize_t local_len = 0;
+        if (name != NULL) {
+            local = name->value;
+            local_len = name->value_len;
+            dt_trim_bound(&local, &local_len); /* RELAX NG 4.2 strips a name attribute */
+        }
+        if (u_eq_ascii(local, local_len, "pattern")) {
             Py_ssize_t len = 0;
             const Py_UCS4 *text = element_text_raw(schema->tree, node, &len);
             if (PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: lazy text OOM */
