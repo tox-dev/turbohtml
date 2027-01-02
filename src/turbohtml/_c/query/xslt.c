@@ -7789,6 +7789,7 @@ static int compute_binding(engine *eng, th_node *declaration, xp_result *out_val
     if (fragment_tree == NULL) {           /* GCOVR_EXCL_BR_LINE: alloc */
         return fail(eng, "out of memory"); /* GCOVR_EXCL_LINE */
     }
+    th_tree_keep_copies_unmarked(fragment_tree);
     th_node *fragment = th_tree_make_fragment(fragment_tree);
     if (fragment == NULL) {                /* GCOVR_EXCL_BR_LINE: alloc */
         th_tree_free(fragment_tree);       /* GCOVR_EXCL_LINE */
@@ -12689,6 +12690,7 @@ static PyObject *run_transform(engine *eng, th_node *sheet_root, PyObject *param
     if (eng->out_tree == NULL) { /* GCOVR_EXCL_BR_LINE: alloc */
         return PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
     }
+    th_tree_keep_copies_unmarked(eng->out_tree);
     th_node *out_root = th_tree_make_fragment(eng->out_tree);
     if (out_root == NULL) {      /* GCOVR_EXCL_BR_LINE: alloc */
         return PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
@@ -13097,6 +13099,7 @@ static int snapshot_principal_stylesheet(xslt_compiled *compiled, PyObject *styl
     if (compiled->model.merged_tree == NULL) { /* GCOVR_EXCL_BR_LINE: allocation cannot be forced */
         return -1;                             /* GCOVR_EXCL_LINE */
     }
+    th_tree_keep_copies_unmarked(compiled->model.merged_tree);
     int has_root = 0;
     Py_BEGIN_CRITICAL_SECTION(turbohtml_node_handle(stylesheet_obj));
     th_node *sheet_root = stylesheet_root(sheet_node);

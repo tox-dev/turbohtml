@@ -73,6 +73,10 @@ void th_node_note_html_attrs(th_tree *tree, th_node *node) {
     tree->has_html_attrs = 1;
 }
 
+void th_tree_keep_copies_unmarked(th_tree *tree) {
+    tree->copies_unmarked = 1;
+}
+
 void th_tree_clear_html_attrs(th_tree *tree, th_node *root) {
     for (th_node *node = root; node != NULL; node = preorder_next(node, root)) {
         TH_WORK_STEP();
@@ -2380,10 +2384,10 @@ static th_node *copy_node_shallow(th_tree *dest, th_tree *src, th_node *src_node
             }
         }
     }
-    /* html_attrs reads "HTML-made" in an XML tree and "built" in any other: a copy out of another kind of tree into an
-       XML one inverts it, and one out of an XML tree into another kind leaves it clear */
-    if (src_node->type == TH_NODE_ELEMENT &&
-        (src->xml ? dest->xml && src_node->html_attrs : (int)src_node->html_attrs != dest->xml)) {
+    /* html_attrs reads "HTML-made" in an XML tree and "built" in any other: a copy between the two kinds inverts it, so
+       an XML element moved through an HTML tree declares again once back in an XML one */
+    if (src_node->type == TH_NODE_ELEMENT && (int)src_node->html_attrs != (src->xml != dest->xml) &&
+        !(src->xml && !dest->xml && dest->copies_unmarked)) {
         node->html_attrs = 1;
         dest->has_html_attrs = 1;
     }

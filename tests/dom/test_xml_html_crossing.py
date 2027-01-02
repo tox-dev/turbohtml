@@ -449,3 +449,11 @@ def _html_body_holding_markup(markup: str) -> Element:
     body = parse(markup).select_one("body")
     assert body is not None
     return body
+
+
+def test_xml_element_moved_through_an_html_tree_declares_back_in_an_xml_tree() -> None:
+    body = _html_body_holding(_xml_root('<p:a xmlns:p="urn:p" p:k="v"><p:b/></p:a>'))
+    document = _xml_tree_holding([body.children[-1]])
+    expected = '<r><p:a xmlns:p="urn:p" p:k="v"><p:b/></p:a></r>'
+    assert document.serialize(Html(xml=True)) == expected
+    assert document.xpath("count(/r/p:a/p:b)", namespaces={"p": "urn:p"}) == 1

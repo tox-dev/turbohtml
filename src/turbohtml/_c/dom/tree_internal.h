@@ -208,6 +208,8 @@ struct th_tree {
     int has_prefix_decl;   /* an attribute name xmlns:P was ever interned; canonicalization renders such declarations */
     int has_foreign;       /* an SVG or MathML element was made in or copied into the tree; never cleared */
     int has_html_attrs;    /* an element may have th_node.html_attrs set; only th_tree_clear_html_attrs clears it */
+    int copies_unmarked;   /* a copy out of an XML tree leaves th_node.html_attrs clear here: set on an XSLT tree,
+                              which reads every copy as the transform's own */
     int has_cdata;         /* a CDATA section was made in or copied into the tree (node_new); never cleared */
     int has_prefixed_attr; /* an attribute name with a prefix but xml, xlink or xmlns was ever interned: the XML writers
                               leave such a name out where nothing binds its prefix */
