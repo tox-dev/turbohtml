@@ -439,8 +439,8 @@ def test_attribute_of_an_html_parsed_element_keeps_its_name_in_an_xml_tree(
     sheet = parse_xml(
         '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:a="urn:a">'
         '<xsl:output method="text"/><xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
-        '<xsl:template match="@b|@a:b">bound </xsl:template>'
-        '<xsl:template match="@*"><xsl:value-of select="local-name()"/><xsl:text> </xsl:text></xsl:template></xsl:stylesheet>'
+        '<xsl:template match="@b|@a:b">bound </xsl:template><xsl:template match="@*">'
+        '<xsl:value-of select="local-name()"/><xsl:text> </xsl:text></xsl:template></xsl:stylesheet>'
     )
     assert Transform(sheet)(document) == "".join(f"{name.split('|')[0]} " for name in names)
 
