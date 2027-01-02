@@ -890,6 +890,43 @@ def test_markdown_oracle_sees_a_block_break_lost_on_a_flattened_line() -> None:
 
 
 @pytest.mark.parametrize(
+    ("source", "kept", "lost"),
+    [
+        pytest.param('<a href="/t"><h1>a<br>b</h1></a>', "[a  \nb](/t)", "[a b](/t)", id="heading-in-link-text"),
+        pytest.param(
+            '<a href="/t"><h1><p>a<br>b</p></h1></a>', "[a  \nb](/t)", "[a b](/t)", id="heading-block-in-link-text"
+        ),
+        pytest.param(
+            "<table><td><h1>a<br>b</table>", "| a<br>b |\n| --- |", "| a b |\n| --- |", id="heading-in-a-cell"
+        ),
+        pytest.param(
+            "<table><td><h1><p>a<br>b</table>", "| a<br>b |\n| --- |", "| a b |\n| --- |", id="heading-block-in-a-cell"
+        ),
+        pytest.param(
+            '<table><td><h1><a href="/t"><div>a<br>b</table>',
+            "| [a<br>b](/t) |\n| --- |",
+            "| [a b](/t) |\n| --- |",
+            id="heading-link-block-in-a-cell",
+        ),
+    ],
+)
+def test_markdown_oracle_keeps_the_break_of_a_heading_flattened_into_a_line(source: str, kept: str, lost: str) -> None:
+    # a heading in link text or a cell is part of that line, which holds a break, so a browser draws its break
+    assert (
+        markdown_html_check(source, lambda _node: kept),
+        markdown_html_check(source, lambda _node: lost),
+    ) == (None, "Markdown conversion changes meaning")
+
+
+def test_markdown_oracle_reads_the_break_of_a_heading_line_as_a_space() -> None:
+    # an ATX heading is one line (CommonMark 4.2), so a hard break written in it would end the heading
+    assert (
+        markdown_html_check("<h1>a<br>b</h1>", lambda _node: "# a b"),
+        markdown_html_check("<h1>a<br>b</h1>", lambda _node: "# a  \nb"),
+    ) == (None, "Markdown conversion changes meaning")
+
+
+@pytest.mark.parametrize(
     ("old", "new", "expected"),
     [
         pytest.param("One", "One", None, id="reopened-destination"),
