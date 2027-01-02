@@ -22,7 +22,7 @@ from itertools import starmap
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, NamedTuple
 
-from ._html import Element, Node, schema_compile, schema_validate
+from ._html import Element, Node, schema_compile, schema_scope, schema_validate
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -168,22 +168,10 @@ def _text(source: str | Node) -> str:
 def _with_ancestor_namespaces(element: Element) -> str:
     # The schema's QNames, its element names included, resolve against every namespace declaration in scope, the
     # ancestors' as well. Serialized alone the element drops those, so its start tag gains each one it lacks.
-    declared = {name for name in element.attrs if _declares_namespace(name)}
-    inherited: list[str] = []
-    ancestor = element.parent
-    while isinstance(ancestor, Element):
-        for name, value in ancestor.attrs.items():
-            if _declares_namespace(name) and name not in declared and isinstance(value, str):
-                declared.add(name)
-                inherited.append(f' {name}="{value.translate(_ATTRIBUTE_ESCAPES)}"')
-        ancestor = ancestor.parent
+    inherited = "".join(f' {name}="{value.translate(_ATTRIBUTE_ESCAPES)}"' for name, value in schema_scope(element))
     text = element.serialize()
     cut = len(element.tag) + 1
-    return f"{text[:cut]}{''.join(inherited)}{text[cut:]}"
-
-
-def _declares_namespace(name: str) -> bool:
-    return name == "xmlns" or name.startswith("xmlns:")
+    return f"{text[:cut]}{inherited}{text[cut:]}"
 
 
 # a parser normalizes a literal tab, line feed or carriage return in an attribute value to a space

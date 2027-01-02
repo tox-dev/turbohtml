@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Final
 import pytest
 
 from turbohtml import parse_xml
-from turbohtml._html import schema_compile, schema_validate, xslt_compile
+from turbohtml._html import schema_compile, schema_scope, schema_validate, xslt_compile
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -40,3 +40,12 @@ def test_compile_rejects_resource_options_of_another_type(
 ) -> None:
     with pytest.raises(TypeError, match=message):
         schema_compile(1, '<empty xmlns="http://relaxng.org/ns/structure/1.0"/>', *arguments)  # ty: ignore[invalid-argument-type]  # wrong type on purpose
+
+
+@pytest.mark.parametrize(
+    "node",
+    [pytest.param(lambda: 5, id="int"), pytest.param(lambda: parse_xml("<r/>"), id="document")],
+)
+def test_schema_scope_takes_only_an_element(node: Callable[[], object]) -> None:
+    with pytest.raises(TypeError, match=r"^_schema_scope takes an Element$"):
+        schema_scope(node())  # ty: ignore[invalid-argument-type]  # wrong type on purpose
