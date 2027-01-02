@@ -2168,6 +2168,26 @@ static TH_NOINLINE int ser_open_clone_refused(sbuf *out, Py_ssize_t start, th_tr
     return refused;
 }
 
+/* Whether Markdown's raw HTML leaves a clone without its attributes, spending what it writes from the budget its prose
+   funds. All of them or none, as the other writers do: dropping one at a time could keep an href and lose its rel.
+   Markdown writes no XML, so only a name CommonMark cannot read is left out; its own loop keeps ser_open_attrs_cost
+   down to the one caller the HTML writers inline. */
+static TH_NOINLINE int ser_markdown_clone_refused(th_tree *tree, const th_node *node, const th_serialize_opts *opts) {
+    Py_ssize_t cost = 0;
+    for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
+        if (commonmark_attr_name_valid(name, name_len)) {
+            cost += name_len + node->attrs[index].value_len;
+        }
+    }
+    if (cost > *opts->clone_budget) {
+        return 1;
+    }
+    *opts->clone_budget -= cost;
+    return 0;
+}
+
 /* Write an element's start tag up to but not including its closing delimiter,
    "<tag attrs...": attributes in source order, or in name order when opts asks;
    values double-quoted and escaped under the formatter (or the XML rules when
@@ -2189,8 +2209,10 @@ static inline void ser_open_tag(sbuf *out, th_tree *tree, th_node *node, const t
     int charset_kind = opts->inject_meta && !opts->xml ? ser_meta_charset_kind(tree, node) : 0;
     /* Markdown's raw HTML spends the budget its prose funds instead */
     Py_ssize_t clone_start = opts->clone_budget == NULL ? ser_clone_start(out, node) : -1;
+    int implied = (node->tag_flags & TH_ELEM_IMPLIED) != 0;
     Py_ssize_t attr_count = node->attr_count;
-    if (clone_start >= 0 && ser_open_clone_refused(out, clone_start, tree, node, opts, emitted)) {
+    if (clone_start >= 0 ? ser_open_clone_refused(out, clone_start, tree, node, opts, emitted)
+                         : opts->clone_budget != NULL && implied && ser_markdown_clone_refused(tree, node, opts)) {
         attr_count = 0;
     }
     for (Py_ssize_t position = 0; position < attr_count; position++) {
@@ -2201,18 +2223,11 @@ static inline void ser_open_tag(sbuf *out, th_tree *tree, th_node *node, const t
             ser_xml_attr_reserved_left_out(tree, node, name, name_len, opts)) {
             continue;
         }
-        if (opts->clone_budget != NULL) {
-            /* the tree builder reopens an unclosed formatting element in every block after it, attributes and all:
-               a written start tag funds one repeat of each attribute, a clone spends, and an attribute the budget
-               does not cover is left out, so a value spelled once cannot multiply Markdown's raw HTML */
-            Py_ssize_t cost = name_len + attr->value_len;
-            if (!(node->tag_flags & TH_ELEM_IMPLIED)) {
-                *opts->clone_budget += cost;
-            } else if (cost > *opts->clone_budget) {
-                continue;
-            } else {
-                *opts->clone_budget -= cost;
-            }
+        if (opts->clone_budget != NULL && !implied) {
+            /* the tree builder reopens an unclosed formatting element in every block after it, attributes and all: a
+               written start tag funds one repeat of each attribute, so a value spelled once cannot multiply
+               Markdown's raw HTML */
+            *opts->clone_budget += name_len + attr->value_len;
         }
         TH_WORK_STEPS_ADD(name_len + attr->value_len);
         sbuf_putc(out, ' ');

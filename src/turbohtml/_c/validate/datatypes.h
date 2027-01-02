@@ -465,8 +465,9 @@ static int days_in_month(int month, const Py_UCS4 *year, Py_ssize_t year_len) {
 }
 
 /* An optional minus and at least four digits, of which a year of more than four writes no leading zero (Datatypes
-   3.2.7.1); `end` is where the digits stop. */
-static int lex_year_end(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
+   3.2.7.1), and which are not 0000: "There is no year 0, and '0000' is not a valid lexical representation" (3.2.7);
+   `end` is where the digits stop. */
+static inline int lex_year_end(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
     Py_ssize_t index = 0;
     if (index < len && value[index] == '-') { /* a negative (BCE) year is allowed */
         index++;
@@ -475,7 +476,10 @@ static int lex_year_end(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
     while (index < len && is_digit(value[index])) {
         index++;
     }
-    if (index - year_start < 4 || (index - year_start > 4 && value[year_start] == '0')) {
+    const Py_ssize_t digits = index - year_start;
+    if (digits < 4 ||
+        (value[year_start] == '0' && (digits > 4 || (value[year_start + 1] == '0' && value[year_start + 2] == '0' &&
+                                                     value[year_start + 3] == '0')))) {
         return 0;
     }
     *end = index;
@@ -1065,6 +1069,14 @@ static double dt_month_days(double months) {
     return era * 146097 + of_era * 365 + floor(of_era / 4) - floor(of_era / 100) + floor((153 * month + 2) / 5);
 }
 
+/* The days a year written with a minus moves by on dt_month_days's count. That count has a leap year 0, which XSD 1.0
+   has none of: '-0001' is 1 BCE, the year before 0001 (Datatypes 3.2.7). A BCE year follows the leap rule as written,
+   as Appendix E's maximumDayInMonthFor reads it, and so does the count's year -Y, so moving every BCE year 366 days
+   later takes year 0 out and leaves each year its length. */
+static double dt_bce_days(int negative) {
+    return negative ? 366 : 0;
+}
+
 /* A date, dateTime or time on the timeline: its whole seconds, in UTC when the value carries a timezone, and the
    digits of its fraction of a second, which the double has no bits left for once it holds a date. The fraction drops
    its trailing zeros, so a comparison stops within the shorter of two fractions. */
@@ -1121,7 +1133,7 @@ static dt_moment dt_partial_moment_of(int id, const Py_UCS4 *value, Py_ssize_t l
         zone = 5;
         break;
     }
-    moment.seconds = (dt_month_days(year * 12 + month - 1) + day) * 86400;
+    moment.seconds = (dt_month_days(year * 12 + month - 1) + day + dt_bce_days(year < 0)) * 86400;
     dt_moment_zone(&moment, value, zone, len);
     return moment;
 }
@@ -1137,10 +1149,10 @@ static dt_moment dt_moment_of(int id, const Py_UCS4 *value, Py_ssize_t len) {
     if (id != DT_TIME) {
         const int negative = value[0] == '-';
         at = negative;
-        /* years count as written, with 0000 between -0001 and 0001: dt_check_lexical admits it */
         const double year = dt_digit_run(value, len, &at);
         const double months = (negative ? -year : year) * 12 + fixed_digits(value, at + 1, 2, 1, 12) - 1;
-        moment.seconds = (dt_month_days(months) + fixed_digits(value, at + 4, 2, 1, 31)) * 86400;
+        moment.seconds =
+            (dt_month_days(months) + fixed_digits(value, at + 4, 2, 1, 31) + dt_bce_days(negative)) * 86400;
         at += id == DT_DATE ? 6 : 7; /* a dateTime goes on past its T */
     }
     if (id != DT_DATE) {
@@ -1900,32 +1912,12 @@ static int dt_value_key(th_schema *schema, int id, const Py_UCS4 *value, Py_ssiz
     return 0;
 }
 
-/* One derivation of an XSD type's chain whose enumerations or patterns apply, or, with no set, the whole list `sub` of
-   the inline type a simpleContent restriction narrows beside its base, which refers to no other list itself. A type's
-   list ends in the list of the base it took whole, which the types derived from that base share. */
+/* One derivation of an XSD type's chain whose enumerations or patterns apply. A type's list ends in the list of the
+   base it took whole, which the types derived from that base share. */
 typedef struct facet_level {
     const facetset *set;
-    const struct facet_level *sub, *next;
+    const struct facet_level *next;
 } facet_level;
-
-/* `level`, or the first level of the list it refers to, setting `resume` to the level after the reference. */
-static const facet_level *facet_level_enter(const facet_level *level, const facet_level **resume) {
-    if (level != NULL && level->set == NULL) {
-        *resume = level->next;
-        return level->sub;
-    }
-    return level;
-}
-
-/* The level after `level` in a walk that reads each list a level refers to in its place. */
-static const facet_level *facet_level_step(const facet_level *level, const facet_level **resume) {
-    const facet_level *next = level->next;
-    if (next == NULL) {
-        next = *resume;
-        *resume = NULL;
-    }
-    return facet_level_enter(next, resume);
-}
 
 typedef struct {
     const facet_level *enums, *patterns;
@@ -2096,13 +2088,13 @@ static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const
     if (levels->enum_count > 0) {
         /* each derivation's enumeration is its value space (Datatypes 4.3.5), so a value is one of every level's */
         int matched = 1;
-        const facet_level *resume = NULL, *below = ctx->passed_enums;
-        for (const facet_level *level = facet_level_enter(levels->enums, &resume);
-             level != NULL && (level != below || resume != NULL) && matched; level = facet_level_step(level, &resume)) {
+        const facet_level *below = ctx->passed_enums;
+        for (const facet_level *level = levels->enums; level != NULL && level != below && matched;
+             level = level->next) {
             TH_WORK_STEP();
             matched = facet_enumerates(ctx->schema, level->set, value, len, key, atomic ? facets->base_id : -1);
             /* the value equals one of the level's checked values, which is one of every enumeration it was checked
-               against: those of the levels from `below` on, once the walk is outside a referenced list */
+               against: those of the levels from `below` on */
             if (matched && level->set->checked != NULL) {
                 below = level->set->checked->below.enums;
             }
@@ -2112,9 +2104,8 @@ static int facet_check(valctx *ctx, th_node *node, const facetset *facets, const
             ok = 0;
         }
     }
-    const facet_level *resume = NULL;
-    for (const facet_level *level = facet_level_enter(levels->patterns, &resume);
-         level != NULL && (level != ctx->passed_patterns || resume != NULL); level = facet_level_step(level, &resume)) {
+    for (const facet_level *level = levels->patterns; level != NULL && level != ctx->passed_patterns;
+         level = level->next) {
         TH_WORK_STEP();
         const facetset *set = level->set;
         if (!pattern_step_matches(ctx->schema, set->patterns, set->pattern_count, value, len)) {

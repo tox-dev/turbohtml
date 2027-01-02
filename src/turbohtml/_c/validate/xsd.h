@@ -305,13 +305,14 @@ typedef struct {
 /* A schema element as xsd_cache_facets classified it on its visit, so its children read the kind instead of asking
    again. */
 typedef struct xnode {
-    int kind;         /* its XSD_CHILD_NAMES kind, or XSD_CHILD_KINDS */
     size_t children;  /* its child entry, or XSD_NO_ENTRY */
     struct xnode *up; /* its parent's record, NULL for the root */
     /* An xs:element or xs:attribute as validation reads it on every instance node, resolved once xsd_compile has
        checked the schema (see xsd_resolve_decls): the expected name and the declaration a ref names (else the node
        itself), and for an attribute its own use. want.decl stays NULL until then. */
     edecl want;
+    /* An attribute use: the node whose fixed value it keeps, its own or else its declaration's, or NULL. */
+    th_node *fixed;
     uint64_t hash; /* named_hash of want.local, for an attribute */
     xwild *wild;
     th_node *reference;
@@ -335,6 +336,8 @@ typedef struct xnode {
        `heads` bits in schema->stand_ins, the k-th set when it may stand in for the head k steps up its chain, and
        member_count counts the elements that may stand in for it. */
     int heads, enter, leave;
+    /* its XSD_CHILD_NAMES kind, or XSD_CHILD_KINDS; here, beside the other ints, so no padding grows the record */
+    int kind;
     size_t stand_ins;
     Py_ssize_t member_count;
 } xnode;
@@ -1335,8 +1338,6 @@ typedef struct xfacet_entry {
     int keeps_ws;        /* an extension keeps the whiteSpace rule of its named base */
     facetset facets;     /* the built-in type, whiteSpace rule and scalar facets the chain folds to */
     facet_levels levels; /* the derivations of the chain that state enumerations and patterns */
-    int self_contained;  /* folding the chain reads nothing of the facets it starts from; see xsd_self_contained */
-    unsigned stated;     /* the facets some derivation of the chain states, as facet_stated gives them */
 } xfacet_entry;
 
 static int xsd_member_push(th_schema *schema, xfacet_entry *entry, th_node *type, int builtin) {
@@ -1482,7 +1483,7 @@ static int xsd_gather_facets(th_schema *schema, xfacet_entry *entry, int content
 
 static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, int kind);
 static int xsd_require_one_base(th_schema *schema, th_node *node);
-static int xsd_require_bare_extension(th_schema *schema, th_node *node, const qname *name, int kind);
+static int xsd_require_extension_child(th_schema *schema, th_node *node, const qname *name, int kind, int simple);
 static int xsd_check_all_slot(th_schema *schema, th_node *node);
 static int xsd_record_facets(th_schema *schema, th_node *node, int content);
 static int xsd_child_kind(const qname *name);
@@ -1650,9 +1651,8 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
     if (xsd) {
         if (xsd_check_names(schema, node, name, kind) < 0 ||
             (kind == XSD_SIMPLE_TYPE && parent->kind == XSD_RESTRICTION && xsd_require_one_base(schema, node) < 0) ||
-            (parent != NULL && parent->kind == XSD_EXTENSION && parent->up->kind == XSD_SIMPLE_CONTENT &&
-             (kind == XSD_SIMPLE_TYPE || kind == XSD_CHILD_KINDS) &&
-             xsd_require_bare_extension(schema, node, name, kind) < 0)) {
+            (parent != NULL && parent->kind == XSD_EXTENSION &&
+             xsd_require_extension_child(schema, node, name, kind, parent->up->kind == XSD_SIMPLE_CONTENT) < 0)) {
             return NULL;
         }
         if (kind == XSD_SIMPLE_CONTENT || kind == XSD_SIMPLE_TYPE) {
@@ -2087,13 +2087,23 @@ static int xsd_require_members(th_schema *schema, th_node *node, const char *att
     for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
         count += is_schema_el(schema, child, XSD_NS, "simpleType");
     }
-    if (list ? count == 1 : count > 0) {
+    if (list ? count != 1 : count == 0) {
+        PyErr_Format(PyExc_ValueError,
+                     list ? "xs:list requires one item type: an %s attribute or a simpleType child"
+                          : "xs:union requires a member type: a %s attribute or a simpleType child",
+                     attr);
+        return -1;
+    }
+    /* cos-st-restricts.2.1: a list's item type has a {variety} of atomic or union, and xs:anySimpleType has none
+       (Structures 3.14.7) */
+    const qname *item = list && refs->member_count == 1 ? &refs->members[0].name : NULL;
+    if (item == NULL || !xsd_names_builtin(schema, item) ||
+        !u_eq_ascii(item->local, item->local_len, "anySimpleType") || xsd_in_annotation(schema, node)) {
         return 0;
     }
-    PyErr_Format(PyExc_ValueError,
-                 list ? "xs:list requires one item type: an %s attribute or a simpleType child"
-                      : "xs:union requires a member type: a %s attribute or a simpleType child",
-                 attr);
+    PyErr_SetString(PyExc_ValueError,
+                    "xs:list cannot take xs:anySimpleType as its item type, which has no variety; name an atomic or "
+                    "union type");
     return -1;
 }
 
@@ -2112,19 +2122,26 @@ static TH_NOINLINE int xsd_is_builtin_type(const Py_UCS4 *local, Py_ssize_t loca
 }
 
 /* The schema for schemas gives a simpleContent extension the content (annotation?, ((attribute | attributeGroup)*,
-   anyAttribute?)) (Structures 3.4.2): its content type is its base's, so it states no facet and no inline type. Read at
-   an XSD child of such an extension, which the walk tells by the kinds of the child's parent and grandparent. */
-static int xsd_require_bare_extension(th_schema *schema, th_node *node, const qname *name, int kind) {
-    if ((kind != XSD_SIMPLE_TYPE && facet_fix_bit(name->local, name->local_len) == 0 &&
-         !u_eq_ascii(name->local, name->local_len, "pattern") &&
-         !u_eq_ascii(name->local, name->local_len, "enumeration")) ||
+   anyAttribute?)), whose content type is its base's, so it states no facet and no inline type, and a complexContent
+   extension (annotation?, ((group | all | choice | sequence)?, ((attribute | attributeGroup)*, anyAttribute?)))
+   (Structures 3.4.2). Read at an XSD child of an extension, `simple` when the extension is of simple content; the
+   order and count of the children are left alone. */
+static int xsd_require_extension_child(th_schema *schema, th_node *node, const qname *name, int kind, int simple) {
+    const unsigned attributes = (1U << XSD_ATTRIBUTE) | (1U << XSD_ATTRIBUTE_GROUP) | (1U << XSD_ANY_ATTRIBUTE);
+    const unsigned models = (1U << XSD_SEQUENCE) | (1U << XSD_CHOICE) | (1U << XSD_ALL) | (1U << XSD_GROUP);
+    const unsigned allowed = simple ? attributes : attributes | models;
+    if ((kind < XSD_CHILD_KINDS && ((allowed >> kind) & 1U) != 0) ||
+        (kind == XSD_CHILD_KINDS && u_eq_ascii(name->local, name->local_len, "annotation")) ||
         xsd_in_annotation(schema, node)) {
         return 0;
     }
+    const int narrows = kind == XSD_SIMPLE_TYPE || facet_fix_bit(name->local, name->local_len) != 0 ||
+                        u_eq_ascii(name->local, name->local_len, "pattern") ||
+                        u_eq_ascii(name->local, name->local_len, "enumeration");
     char buffer[32];
-    PyErr_Format(PyExc_ValueError,
-                 "an xs:extension of simple content cannot hold xs:%s; narrow the content in an xs:restriction",
-                 name_utf8(name->local, name->local_len, buffer, sizeof(buffer)));
+    PyErr_Format(PyExc_ValueError, "an xs:extension of %s content cannot hold xs:%s%s", simple ? "simple" : "complex",
+                 name_utf8(name->local, name->local_len, buffer, sizeof(buffer)),
+                 simple && narrows ? "; narrow the content in an xs:restriction" : "");
     return -1;
 }
 
@@ -2158,6 +2175,22 @@ static int xsd_require_one_base(th_schema *schema, th_node *node) {
     return -1;
 }
 
+/* src-ct.2.1: the base of a simpleContent restriction is a complex type, one with simple content or, holding the inline
+   xs:simpleType clause 2.2 then asks for, one with mixed and emptiable content such as xs:anyType; only an extension
+   takes a simple type (2.1.3). Read at a restriction whose base names a built-in or a simple type of the schema. */
+static int xsd_require_complex_base(th_schema *schema, th_node *node, const qname *base) {
+    const int any_type = xsd_names_builtin(schema, base) && u_eq_ascii(base->local, base->local_len, "anyType");
+    if ((any_type && first_schema_child(schema, node, XSD_NS, "simpleType") != NULL) ||
+        xsd_in_annotation(schema, node)) {
+        return 0;
+    }
+    PyErr_SetString(PyExc_ValueError, any_type ? "an xs:restriction of simple content with base xs:anyType needs an "
+                                                 "inline xs:simpleType"
+                                               : "an xs:restriction of simple content needs a complex type as its "
+                                                 "base; only an xs:extension of simple content takes a simple type");
+    return -1;
+}
+
 static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
     xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
     own->reference = NULL;
@@ -2165,7 +2198,15 @@ static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
     Py_ssize_t base_len = 0;
     const Py_UCS4 *base = xsd_attr(tree, node, "base", &base_len);
     if (base == NULL) {
-        return kind == XSD_RESTRICTION ? xsd_require_restricted(schema, node) : 0;
+        if (kind == XSD_RESTRICTION) {
+            return xsd_require_restricted(schema, node);
+        }
+        /* the schema for schemas gives xs:extensionType <xs:attribute name="base" type="xs:QName" use="required"/> */
+        if (xsd_in_annotation(schema, node)) {
+            return 0;
+        }
+        PyErr_SetString(PyExc_ValueError, "an xs:extension needs a base attribute naming the type it extends");
+        return -1;
     }
     const qname written = schema_node_entry(schema, node)->base;
     const Py_UCS4 *local = written.local;
@@ -2174,6 +2215,19 @@ static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
     int found;
     if (xsd_names_builtin(schema, &written)) {
         found = xsd_is_builtin_type(local, local_len);
+        /* st-props-correct.2: following a simple type's {base type definition} reaches a built-in primitive or the
+           simple ur-type, never the complex xs:anyType; src-ct.2.1: a simpleContent extension extends a simple type
+           or a complex type with simple content, and xs:anyType's content is mixed */
+        const int simple_type = is_schema_el(schema, parent, XSD_NS, "simpleType");
+        if (found && u_eq_ascii(local, local_len, "anyType") &&
+            (simple_type || (kind == XSD_EXTENSION && is_schema_el(schema, parent, XSD_NS, "simpleContent"))) &&
+            !xsd_in_annotation(schema, node)) {
+            PyErr_SetString(PyExc_ValueError, simple_type ? "a simple type cannot restrict xs:anyType, which is a "
+                                                            "complex type; restrict a primitive type such as xs:string"
+                                                          : "an xs:extension of simple content cannot extend "
+                                                            "xs:anyType, whose content is not simple");
+            return -1;
+        }
     } else if (!xsd_in_target(schema, &written)) {
         found = 0;
     } else if (is_schema_el(schema, parent, XSD_NS, "simpleType")) {
@@ -2184,7 +2238,10 @@ static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
                                            named_find(&schema->simple_types, local, local_len) != NULL);
     }
     if (found) {
-        return 0;
+        return kind == XSD_RESTRICTION && own->reference == NULL &&
+                       is_schema_el(schema, parent, XSD_NS, "simpleContent")
+                   ? xsd_require_complex_base(schema, node, &written)
+                   : 0;
     }
     char buffer[256];
     PyErr_Format(PyExc_ValueError, "base type '%s' does not resolve to a declared type",
@@ -2431,32 +2488,17 @@ static int xsd_take_folded(arena *mem, facetset *facets, const facetset *folded)
     return 0;
 }
 
-/* Lay the fold of `inner` over `facets`, as folding its chain there would: the chain starts over at a built-in type,
-   so its type and whiteSpace rule replace those below, and each facet some derivation of it states replaces the one
-   below, fixed attribute included. */
-static int xsd_lay_over(arena *mem, facetset *facets, const xfacet_entry *inner) {
-    const unsigned fixed = (facets->fixed & ~inner->stated) | inner->facets.fixed;
-    facets->base_id = inner->facets.base_id;
-    if (facet_inherit(mem, facets, &inner->facets) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        return -1;                                        /* GCOVR_EXCL_LINE */
-    }
-    facets->ws = inner->facets.ws;
-    facets->fixed = fixed;
-    return 0;
-}
-
-/* Fold `root` into `facets`: each derivation's named base first, then its inline type, then its own facets. A later
-   scalar facet replaces an earlier one, and every enumeration and pattern on the way applies, so only a pointer to each
-   derivation that states some is kept. Inline types nest as deep as the schema, so the derivations under way sit on an
-   explicit stack. With `shared`, the derivations are folded after the ones they derive from, and the first one the
-   walk meets before it has folded anything is taken whole as it was folded and set in *shared, whose enumerations and
-   patterns the caller adds: a chain is folded once, not once for each type below it. A simpleContent restriction that
-   took its base so narrows an inline type beside it, whose fold is laid over the base's and set in *referenced, for
-   the caller to refer to its enumerations and patterns rather than copy them. Without `shared`, a chain may loop, and
-   a hop counts toward XSD_MAX_BASE_DEPTH from the type being linked. Returns the built-in type reached, or -1 when out
-   of memory. */
+/* Fold `root` into `facets`: each derivation's named base or inline type first, then its own facets. A simpleContent
+   restriction that holds an inline type restricts that type, not its base's content type (Structures 3.4.2, {content
+   type} clause 1.1), so its base is not folded. A later scalar facet replaces an earlier one, and every enumeration and
+   pattern on the way applies, so only a pointer to each derivation that states some is kept. Inline types nest as deep
+   as the schema, so the derivations under way sit on an explicit stack. With `shared`, the derivations are folded
+   after the ones they derive from, and the one the type being linked derives from is taken whole as it was folded and
+   set in *shared, whose enumerations and patterns the caller adds: a chain is folded once, not once for each type below
+   it. Without `shared`, a chain may loop, and a hop counts toward XSD_MAX_BASE_DEPTH from the type being linked.
+   Returns the built-in type reached, or -1 when out of memory. */
 static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facets, xfacet_fold *fold,
-                           const xfacet_entry **shared, const xfacet_entry **referenced) {
+                           const xfacet_entry **shared) {
     xfacet_frame local[16];
     xfacet_frame *stack = local;
     Py_ssize_t depth = 1, cap = 16;
@@ -2480,7 +2522,8 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
             }
             top->base_id = facets->base_id;
             if (entry->base_id >= 0) {
-                if (entry->base != NULL && (shared != NULL || top->depth < XSD_MAX_BASE_DEPTH)) {
+                if (entry->base != NULL && entry->inner == NULL &&
+                    (shared != NULL || top->depth < XSD_MAX_BASE_DEPTH)) {
                     next = entry->base;
                 } else {
                     top->base_id = entry->base_id;
@@ -2511,17 +2554,6 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
                 pristine = 0;
                 continue;
             }
-            /* past the base taken whole, the type being linked meets only its inline type; that is a simple type, which
-               states no base beside it, so its levels refer to no other list */
-            if (shared != NULL && depth == 1 && next->self_contained) {
-                if (xsd_lay_over(mem, facets, next) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-                    result = -1;                           /* GCOVR_EXCL_LINE */
-                    break;                                 /* GCOVR_EXCL_LINE */
-                }
-                top->base_id = result = next->facets.base_id;
-                *referenced = next;
-                continue;
-            }
             xfacet_frame *grown = walk_reserve(stack, local, depth, &cap, sizeof(xfacet_frame));
             if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
                 result = -1;     /* GCOVR_EXCL_LINE */
@@ -2537,43 +2569,23 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
     return result;
 }
 
-/* The levels a walk folded, ahead of a reference to `sub`, the levels of the inline type whose fold it laid over, when
-   there are any, ahead of `tail`, the levels of the derivation it took whole. */
-static int xsd_keep_levels(arena *mem, const xfacet_levels *levels, const facet_level *sub, Py_ssize_t sub_count,
-                           const facet_level *tail, Py_ssize_t tail_count, const facet_level **kept,
-                           Py_ssize_t *count) {
+/* The levels a walk folded, ahead of `tail`, the levels of the derivation it took whole. */
+static int xsd_keep_levels(arena *mem, const xfacet_levels *levels, const facet_level *tail, Py_ssize_t tail_count,
+                           const facet_level **kept, Py_ssize_t *count) {
     *kept = tail;
-    *count = tail_count + sub_count + (Py_ssize_t)levels->count;
-    const size_t referred = sub != NULL;
-    if (levels->count + referred == 0) {
+    *count = tail_count + (Py_ssize_t)levels->count;
+    if (levels->count == 0) {
         return 0;
     }
-    facet_level *nodes = arena_alloc(mem, (levels->count + referred) * sizeof(*nodes));
+    facet_level *nodes = arena_alloc(mem, levels->count * sizeof(*nodes));
     if (nodes == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;       /* GCOVR_EXCL_LINE */
     }
-    if (referred) {
-        nodes[levels->count] = (facet_level){NULL, sub, tail};
-        *kept = &nodes[levels->count];
-    }
     for (size_t index = 0; index < levels->count; index++) {
-        nodes[index] = (facet_level){levels->items[index], NULL, *kept};
+        nodes[index] = (facet_level){levels->items[index], *kept};
         *kept = &nodes[index];
     }
     return 0;
-}
-
-/* Whether folding `entry` reads nothing of the facets the fold starts from, given the derivations below it: it states
-   facets of its own, and its chain ends in a built-in type through one base or inline type at each step. Only an
-   inline type and the simple types below it are asked, and a simple type keeps no whiteSpace rule from below its
-   built-in, so the chain starts from that built-in's. */
-static int xsd_self_contained(const xfacet_entry *entry) {
-    const xfacet_entry *base = entry->base_id >= 0 ? entry->base : NULL;
-    if (entry->own == NULL || (base != NULL && entry->inner != NULL)) {
-        return 0;
-    }
-    const xfacet_entry *below = base != NULL ? base : entry->inner;
-    return below != NULL ? below->self_contained : entry->base_id >= 0;
 }
 
 /* The list or union that the chain of restrictions from each entry ends in, so a value of a restriction of a list is
@@ -2696,29 +2708,24 @@ static int xsd_link_facets(th_schema *schema) {
         facetset *facets = &entry->facets;
         facetset_init(facets, DT_STRING);
         fold.enums.count = fold.patterns.count = 0;
-        const xfacet_entry *shared = NULL, *referenced = NULL;
-        const int folded = xsd_fold_facets(&schema->mem, entry, facets, &fold, cyclic ? NULL : &shared, &referenced);
+        const xfacet_entry *shared = NULL;
+        const int folded = xsd_fold_facets(&schema->mem, entry, facets, &fold, cyclic ? NULL : &shared);
         if (folded < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;    /* GCOVR_EXCL_LINE */
         }
         facet_parse_ranges(facets);
         static const xfacet_entry none = {0};
         const xfacet_entry *taken = shared != NULL ? shared : &none;
-        const xfacet_entry *laid = referenced != NULL ? referenced : &none;
         /* each level keys its enumerations once xsd_check_values has checked them, so the levels are kept by pointer */
-        const int kept_enums =
-            xsd_keep_levels(&schema->mem, &fold.enums, laid->levels.enums, laid->levels.enum_count, taken->levels.enums,
-                            taken->levels.enum_count, &entry->levels.enums, &entry->levels.enum_count);
-        const int kept_patterns = xsd_keep_levels(
-            &schema->mem, &fold.patterns, laid->levels.patterns, laid->levels.pattern_count, taken->levels.patterns,
-            taken->levels.pattern_count, &entry->levels.patterns, &entry->levels.pattern_count);
+        const int kept_enums = xsd_keep_levels(&schema->mem, &fold.enums, taken->levels.enums, taken->levels.enum_count,
+                                               &entry->levels.enums, &entry->levels.enum_count);
+        const int kept_patterns =
+            xsd_keep_levels(&schema->mem, &fold.patterns, taken->levels.patterns, taken->levels.pattern_count,
+                            &entry->levels.patterns, &entry->levels.pattern_count);
         if (kept_enums < 0 || kept_patterns < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;                             /* GCOVR_EXCL_LINE */
         }
-        entry->self_contained = !cyclic && xsd_self_contained(entry);
-        const xfacet_entry *below = entry->base_id >= 0 && entry->base != NULL ? entry->base : entry->inner;
-        entry->stated = (entry->own != NULL ? facet_stated(entry->own) : 0) | (below != NULL ? below->stated : 0);
-        entry->checks = taken->checks + laid->checks;
+        entry->checks = taken->checks;
         for (size_t level = 0; level < fold.enums.count; level++) {
             entry->checks += (fold.enums.items[level]->enum_count + 19) / 20;
         }
@@ -2819,9 +2826,7 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
    a union's as written. Such a value needs no key. */
 static int xsd_texts_listed(const facet_levels *levels, const Py_UCS4 *value, Py_ssize_t len) {
     const strspan text = {value, len, NULL};
-    const facet_level *resume = NULL;
-    for (const facet_level *level = facet_level_enter(levels->enums, &resume); level != NULL;
-         level = facet_level_step(level, &resume)) {
+    for (const facet_level *level = levels->enums; level != NULL; level = level->next) {
         const facet_checked *checked = level->set->checked;
         if (checked == NULL || !dt_key_listed(checked->texts, level->set->enum_count, &text)) {
             return 0;
@@ -2967,32 +2972,51 @@ static int xsd_check_union(valctx *ctx, th_node *node, const xfacet_entry *choic
     return passed ? ws : -1;
 }
 
-/* Characters past the last code point, so no text holds them: one parts a QName key's namespace from its local name,
-   the other opens the key of a QName whose prefix is bound nowhere. */
-enum { XSD_QNAME_APART = 0x110000, XSD_QNAME_UNBOUND = 0x110001 };
+/* A character past the last code point, so no text holds it, that parts a QName key's namespace from its local name. */
+enum { XSD_QNAME_APART = 0x110000 };
 
-/* Adds to the key buffer the key of a QName or NOTATION value: its expanded name (Datatypes 3.2.18 and 3.2.19), so
-   q:a and p:a key alike when both prefixes name one namespace. The prefix resolves on the schema element
-   ctx->qname_scope, else in the instance's scope. A value whose prefix is bound nowhere keys as written, behind
-   XSD_QNAME_UNBOUND, and equals no resolved name. Returns -1 when memory runs out. */
+/* The expanded name a QName or NOTATION value holds, its prefix resolved on the schema element ctx->qname_scope, else
+   in the instance's scope. */
+static qname xsd_value_qname(valctx *ctx, const Py_UCS4 *value, Py_ssize_t len) {
+    th_schema *schema = ctx->schema;
+    return ctx->qname_scope != NULL ? node_qname(schema->tree_ns, ctx->qname_scope, value, len)
+                                    : node_qname_scoped(schema, value, len, 0);
+}
+
+/* Adds to the key buffer the key of a valid QName or NOTATION value: its expanded name (Datatypes 3.2.18 and 3.2.19),
+   so q:a and p:a key alike when both prefixes name one namespace. Returns -1 when memory runs out. */
 static int xsd_qname_key(valctx *ctx, int primitive, const Py_UCS4 *value, Py_ssize_t len) {
     th_schema *schema = ctx->schema;
-    const qname name = ctx->qname_scope != NULL ? node_qname(schema->tree_ns, ctx->qname_scope, value, len)
-                                                : node_qname_scoped(schema, value, len, 0);
-    const int unbound = name.uri == NULL && name.local != value;
-    Py_UCS4 *at = dt_key_room(schema, 2 + (unbound ? len : name.uri_len + name.local_len));
+    const qname name = xsd_value_qname(ctx, value, len);
+    Py_UCS4 *at = dt_key_room(schema, 2 + name.uri_len + name.local_len);
     if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;    /* GCOVR_EXCL_LINE */
     }
     *at++ = primitive == DT_QNAME ? 'Q' : 'N';
-    if (unbound) {
-        *at++ = XSD_QNAME_UNBOUND;
-        dt_key_digits(at, value, len);
-        return 0;
-    }
     at = dt_key_digits(at, name.uri, name.uri_len);
     *at++ = XSD_QNAME_APART;
     dt_key_digits(at, name.local, name.local_len);
+    return 0;
+}
+
+/* Whether a QName or NOTATION value names something, reporting on `node` when it does not: a QName's prefix must be
+   bound (Datatypes 3.2.18), and the value space of NOTATION is the notations the schema declares (3.2.19). Kept out of
+   line so the check of every other type carries none of it. */
+static TH_NOINLINE int xsd_qname_names(valctx *ctx, th_node *node, int primitive, const Py_UCS4 *value,
+                                       Py_ssize_t len) {
+    const qname name = xsd_value_qname(ctx, value, len);
+    const char *problem = NULL;
+    if (name.uri == NULL && name.local != value) {
+        problem = "has a prefix bound to no namespace";
+    } else if (primitive == DT_NOTATION && (!xsd_in_target(ctx->schema, &name) ||
+                                            named_find(&ctx->schema->notations, name.local, name.local_len) == NULL)) {
+        problem = "names no notation the schema declares";
+    }
+    if (problem == NULL) {
+        return 1;
+    }
+    char buffer[128];
+    report(ctx, node, "datatype", "value '%s' %s", name_utf8(value, len, buffer, sizeof(buffer)), problem);
     return 0;
 }
 
@@ -3039,6 +3063,10 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
                DT_NAMES[facets->base_id].name);
         return -1;
     }
+    if (TH_UNLIKELY(facets->base_id == DT_QNAME || facets->base_id == DT_NOTATION) &&
+        !xsd_qname_names(ctx, node, facets->base_id, norm, norm_len)) {
+        return -1;
+    }
     const Py_ssize_t units = dt_length_units(facets, norm, norm_len);
     int passed;
     if (ctx->want_key || levels->enum_count > 0) {
@@ -3071,20 +3099,52 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
     return facets->ws;
 }
 
-/* Whether a value equals the fixed value the schema element `decl` states. A QName or NOTATION compares its expanded
-   name, the instance's prefix resolved in the instance's scope and the fixed value's on `decl`. */
-static int xsd_matches_fixed(th_schema *schema, th_node *decl, int builtin, th_node *simple, int ws,
-                             const Py_UCS4 *value, Py_ssize_t len, const Py_UCS4 *fixed, Py_ssize_t fixed_len) {
+/* Whether a value of a list or union, valid against `simple`, has the key of the fixed value `decl` states: the keys of
+   a list's items, or the one the member that accepts a union's value gives it. Keying checks each value again, which
+   leaves no error, key or identity behind. */
+static int xsd_fixed_key_matches(valctx *ctx, th_node *decl, th_node *simple, const Py_UCS4 *value, Py_ssize_t len,
+                                 const Py_UCS4 *fixed, Py_ssize_t fixed_len) {
+    th_schema *schema = ctx->schema;
+    const int want_key = ctx->want_key, collect_errors = ctx->collect_errors;
+    const Py_ssize_t error_count = ctx->error_count, start = schema->key_len, identities = schema->identities.len;
+    ctx->want_key = 1;
+    ctx->collect_errors = 0;
+    xsd_check_simple(ctx, decl, 0, simple, value, len, 0);
+    const Py_ssize_t middle = schema->key_len;
+    ctx->qname_scope = decl;
+    const int valid = xsd_check_simple(ctx, decl, 0, simple, fixed, fixed_len, 0) >= 0;
+    ctx->qname_scope = NULL;
+    const Py_UCS4 *keys = schema->key_buffer;
+    const int equal = valid && schema->key_len - middle == middle - start &&
+                      memcmp(keys + start, keys + middle, (size_t)(middle - start) * sizeof(*keys)) == 0;
+    schema->key_len = start;
+    schema->identities.len = identities;
+    ctx->error_count = error_count;
+    ctx->collect_errors = collect_errors;
+    ctx->want_key = want_key;
+    return equal;
+}
+
+/* Whether a value equals the fixed value the schema element `decl` states, in the value space of its type (Structures
+   3.3.4 clause 5.2.2.2.2, 3.5.4). A QName or NOTATION compares its expanded name, the instance's prefix resolved in the
+   instance's scope and the fixed value's on `decl`. */
+static int xsd_matches_fixed(valctx *ctx, th_node *decl, int builtin, th_node *simple, int ws, const Py_UCS4 *value,
+                             Py_ssize_t len, const Py_UCS4 *fixed, Py_ssize_t fixed_len) {
     if (value == fixed) {
         return 1;
     }
+    th_schema *schema = ctx->schema;
+    const xfacet_entry *entry = simple != NULL ? xsd_facet_entry(schema, simple) : NULL;
+    if (entry != NULL && entry->root != NULL) {
+        return xsd_fixed_key_matches(ctx, decl, simple, value, len, fixed, fixed_len);
+    }
     value = dt_normalize_ws_arena(&schema->mem, ws, value, len, &len);
     fixed = dt_normalize_ws(schema, ws, fixed, fixed_len, &fixed_len);
-    const int type = simple == NULL ? builtin : xsd_facet_entry(schema, simple)->facets.base_id;
+    const int type = entry == NULL ? builtin : entry->facets.base_id;
     if (type == DT_QNAME || type == DT_NOTATION) {
         const qname got = node_qname_scoped(schema, value, len, 0);
         const qname want = node_qname(schema->tree_ns, decl, fixed, fixed_len);
-        return (got.uri != NULL || got.local == value) && u_eq_u(got.uri, got.uri_len, want.uri, want.uri_len) &&
+        return u_eq_u(got.uri, got.uri_len, want.uri, want.uri_len) &&
                u_eq_u(got.local, got.local_len, want.local, want.local_len);
     }
     if (dt_is_decimal_family(type)) {
@@ -3244,10 +3304,11 @@ static th_node *xsd_attr_type(th_schema *schema, th_node *decl, int *base_id) {
     return xsd_xnode(schema, schema_node_qname(schema, decl))->simple_type;
 }
 
-static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *effective, const th_node_attr *present,
-                                    const char *name_bytes) {
+/* `effective` is the attribute's declaration, and `fixed_at` the node whose fixed value the value must equal, or NULL.
+ */
+static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *effective, th_node *fixed_at,
+                                    const th_node_attr *present, const char *name_bytes) {
     th_schema *schema = ctx->schema;
-    th_tree *tree = schema->tree;
     const Py_UCS4 *value = present->value;
     if (value == NULL) {    /* GCOVR_EXCL_BR_LINE: an XML attribute always has a value */
         value = EMPTY_UCS4; /* GCOVR_EXCL_LINE */
@@ -3256,10 +3317,12 @@ static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *eff
     int base_id = DT_STRING;
     th_node *named = xsd_attr_type(schema, effective, &base_id);
     const int ws = xsd_check_simple(ctx, instance, base_id, named, value, value_len, 0);
+    if (fixed_at == NULL || ws < 0) {
+        return;
+    }
     Py_ssize_t fixed_len = 0;
-    const Py_UCS4 *fixed = xsd_attr(tree, effective, "fixed", &fixed_len);
-    if (fixed != NULL && ws >= 0 &&
-        !xsd_matches_fixed(schema, effective, base_id, named, ws, value, value_len, fixed, fixed_len)) {
+    const Py_UCS4 *fixed = xsd_attr(schema->tree, fixed_at, "fixed", &fixed_len);
+    if (!xsd_matches_fixed(ctx, fixed_at, base_id, named, ws, value, value_len, fixed, fixed_len)) {
         report(ctx, instance, "structure", "attribute '%s' must equal its fixed value", name_bytes);
     }
 }
@@ -3318,7 +3381,7 @@ static XSD_FORCEINLINE void xsd_validate_attr_decl(valctx *ctx, th_node *instanc
         report(ctx, instance, "structure", "attribute '%s' is prohibited", name_bytes);
         return;
     }
-    xsd_validate_attr_value(ctx, instance, use->want.decl, present, name_bytes);
+    xsd_validate_attr_value(ctx, instance, use->want.decl, use->fixed, present, name_bytes);
 }
 
 /* Resolve every xs:element and xs:attribute once xsd_compile has checked their refs, for validation to read on each
@@ -3342,6 +3405,13 @@ static void xsd_resolve_decls(th_schema *schema) {
             effective = named_find(&schema->attributes, ref->local, ref->local_len);
         }
         own->want = (edecl){.decl = effective};
+        /* Structures 3.5.4 cvc-au: an item matches "the attribute use's {value constraint} value", which a reference
+           writes itself or takes from its declaration (3.2.2) */
+        own->fixed = (own->value_constraint & XSD_VALUE_FIXED) != 0 ? decl
+                     : effective != decl && (xsd_xnode(schema, schema_node_qname(schema, effective))->value_constraint &
+                                             XSD_VALUE_FIXED) != 0
+                         ? effective
+                         : NULL;
         own->want.local = xsd_attr(tree, effective, "name", &own->want.local_len);
         if (own->want.local != NULL) {
             own->want.uri = xsd_attr_decl_uri(schema, effective, &own->want.uri_len);
@@ -3471,7 +3541,8 @@ static void xsd_validate_wild_attr(valctx *ctx, th_node *instance, int mode, con
         decl = named_find(&schema->attributes, scratch, len);
     }
     if (decl != NULL) {
-        xsd_validate_attr_value(ctx, instance, decl, present, name);
+        xsd_validate_attr_value(ctx, instance, decl, xsd_xnode(schema, schema_node_qname(schema, decl))->fixed, present,
+                                name);
     } else if (mode == WILD_STRICT) {
         report(ctx, instance, "structure", "attribute '%s' is not declared", name);
     }
@@ -4725,8 +4796,7 @@ static void xsd_element_value(valctx *ctx, th_node *instance, th_node *decl, int
     /* a value the declaration gives is a QName of the schema, whose prefixes resolve where it is written */
     const int ws = xsd_check_simple(ctx, instance, builtin, simple, value, len, 0);
     ctx->qname_scope = NULL;
-    if (fixed != NULL && ws >= 0 &&
-        !xsd_matches_fixed(ctx->schema, decl, builtin, simple, ws, value, len, fixed, fixed_len)) {
+    if (fixed != NULL && ws >= 0 && !xsd_matches_fixed(ctx, decl, builtin, simple, ws, value, len, fixed, fixed_len)) {
         report(ctx, instance, "structure", "element must equal its fixed value");
     }
 }
@@ -5957,8 +6027,10 @@ typedef struct {
     int conflict; /* a state inside it is ambiguous: the kind of the clash, else 0 */
     xupa_clash clash;
     int built;
-    int frozen;    /* first and tail are built: a type's are only once an extension names it as its base */
-    int unchecked; /* it, or a group or base it uses, ran out of its allowance, so it compiles unchecked */
+    int frozen;           /* first and tail are built: a type's are only once an extension names it as its base */
+    int unchecked;        /* it, or a group or base it uses, ran out of its allowance, so it compiles unchecked */
+    unsigned counted : 1; /* a particle it reaches, through its groups and base too, tells its rounds apart */
+    unsigned refs : 2;    /* the group references it reaches, through its groups and base too, counted up to two */
 } xupa_summary;
 
 /* An entry of the state under construction, with the entry its chain had before it: the same hash slot for a name, the
@@ -6000,6 +6072,81 @@ typedef struct xupa_holder {
     struct xupa_holder *next;
 } xupa_holder;
 
+/* A particle of the model the search reads, with its group references and its base's content in place. */
+typedef struct {
+    const xupa_first *first;              /* what an element particle or a wildcard takes; NULL for a model group */
+    th_node *particle;                    /* the element particle or wildcard */
+    Py_ssize_t parent, child, last, next; /* -1 for none */
+    int64_t minimum, maximum;             /* maximum -1 for unbounded */
+    int64_t rounds; /* the rounds its configurations tell apart: past minOccurs, an unbounded count
+                       has one more that repeats */
+    int64_t chain;  /* the most rounds a particle tells apart from it up to the nearest repeat
+                       that can start and end with it, -1 when none can */
+    int counter;    /* where its round sits in a configuration, -1 when it has one round */
+    int depth;      /* the rounds a configuration of a particle under it holds */
+    int hard;       /* the children of a sequence that take some child */
+    unsigned char sequence, empty, nullable;
+} xupa_occ;
+
+/* A configuration: a particle of the model and the round each counted particle around it is in. The hash comes first,
+   as in xupa_set, so one index serves both. */
+typedef struct {
+    uint64_t hash;
+    Py_ssize_t occ, values;
+    int visited;
+} xupa_config;
+
+/* A state that several configurations of one particle reach: they are members[start .. start + count), sorted. */
+typedef struct {
+    uint64_t hash;
+    Py_ssize_t start, count;
+} xupa_set;
+
+/* A particle whose starting configurations are being listed, in rounds round to last, and the child reached. */
+typedef struct {
+    Py_ssize_t occ, child;
+    int64_t round, last;
+} xupa_span;
+
+/* A configuration reached, with its particle, so those of one particle sort together. */
+typedef struct {
+    size_t particle;
+    Py_ssize_t config;
+} xupa_pick;
+
+/* An open-addressing index of configurations or states by hash. */
+typedef struct {
+    Py_ssize_t *slots;
+    Py_ssize_t cap;
+} xupa_index;
+
+/* What the search of one model builds, in an arena of its own that the search frees when it ends. */
+typedef struct {
+    arena mem;
+    xupa_occ *occs;
+    Py_ssize_t occ_count, occ_cap;
+    xupa_config *configs;
+    Py_ssize_t config_count, config_cap;
+    int64_t *values; /* the rounds of each configuration */
+    Py_ssize_t value_count, value_cap;
+    xupa_index config_index, set_index;
+    xupa_set *sets;
+    Py_ssize_t set_count, set_cap;
+    Py_ssize_t *members;
+    Py_ssize_t member_count, member_cap;
+    Py_ssize_t *todo; /* states to visit: a configuration's index times two, or a set's times two plus one */
+    Py_ssize_t todo_count, todo_cap;
+    xupa_pick *picks;
+    Py_ssize_t pick_count, pick_cap;
+    xupa_span *spans;
+    Py_ssize_t span_cap;
+    int64_t *now; /* the rounds of the configuration being built */
+    Py_ssize_t now_cap;
+    th_node **stack;   /* the particles and definitions the model is built from */
+    Py_ssize_t *below; /* the particle each entry of stack goes under */
+    Py_ssize_t stack_cap, below_cap;
+    int repeated; /* two group references put one particle in the model twice */
+} xupa_search;
 typedef struct {
     arena mem;                 /* everything the check builds, freed when it ends */
     th_node *subject;          /* the complexType under check, which an error names */
@@ -6039,6 +6186,16 @@ typedef struct {
     int64_t total_steps, total_bytes; /* left to the whole check */
     int model_overspent;              /* the model being checked ran out of its allowance */
     int overspent;                    /* the whole check ran out of its allowance and stops */
+    xupa_search search;
+    int64_t search_steps; /* left to the searches of the whole check */
+    th_node **referred; /* the group definitions the definition being walked refers to; then the reuse check's queue */
+    Py_ssize_t referred_count, referred_cap;
+    th_node ***lists; /* by xnodes index, the group definitions a definition's own particles refer to, then NULL; set
+                         up at the first reference */
+    int *visits;      /* by xnodes index, the last walk that met a group definition or a particle */
+    int walk;
+    unsigned counted; /* the definition being walked reaches a particle that tells its rounds apart */
+    unsigned refs;    /* the group references the definition being walked reaches, counted up to two */
 } xupa_state;
 
 /* The allowance of a model whose particles are not counted yet. */
@@ -7173,14 +7330,27 @@ static const xupa_first *xsd_upa_first(th_schema *schema, xupa_state *state, th_
     return memo;
 }
 
-/* Checks each state inside a group reference: its tail meets what follows the reference. */
+/* Checks each state inside a group reference: its tail meets what follows the reference. Keeps the group for the
+   check of groups reached twice. */
 static int xsd_upa_reference(th_schema *schema, xupa_state *state, th_node *particle) {
-    const xupa_summary *summary = xsd_upa_summary(schema, state, xsd_group_target(schema, particle), 1);
+    th_node *target = xsd_group_target(schema, particle);
+    const xupa_summary *summary = xsd_upa_summary(schema, state, target, 1);
     if (summary->conflict != 0) {
         state->conflict = summary->conflict;
         state->clash = summary->clash;
         return -1;
     }
+    state->counted |= summary->counted;
+    state->refs = Py_MIN(state->refs + 1U + summary->refs, 2U);
+    if (state->referred_count == state->referred_cap) {
+        /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+        if (xsd_upa_grow(state, (void **)&state->referred, &state->referred_cap, state->referred_count + 1,
+                         sizeof(th_node *), XUPA_PREPAID) < 0) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+    }
+    state->referred[state->referred_count++] = target;
     for (Py_ssize_t index = 0; index < summary->tail_count; index++) {
         if (xsd_upa_query(state, schema, &summary->tail[index]) < 0) {
             return -1;
@@ -7212,6 +7382,8 @@ static int xsd_upa_enter(th_schema *schema, xupa_state *state, th_node *particle
         }
         frame->index = frame->start = limit < count ? count - 1 - limit : 0;
     }
+    /* past one round, the rounds are told apart unless the count is unbounded from at most one */
+    state->counted |= own->maximum > 1 || (own->maximum < 0 && own->minimum > 1);
     if ((own->maximum < 0 || own->maximum > 1) && first->complete) {
         const int counted = !xsd_upa_open_count(own, first->empty);
         if (counted) {
@@ -7434,11 +7606,33 @@ static const xupa_summary *xsd_upa_build(th_schema *schema, xupa_state *state, t
     const int reached = inherited == NULL || inherited->passable;
     const xupa_first *first = NULL;
     state->conflict = 0;
+    state->counted = inherited != NULL && inherited->counted;
+    state->refs = inherited != NULL ? inherited->refs : 0U;
+    state->referred_count = 0;
     if (model != NULL && reached && xsd_upa_definition(schema, state, model, &first) < 0) {
         if (state->conflict == 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return NULL;            /* GCOVR_EXCL_LINE */
         }
         return xsd_upa_keep_clash(state, summary) < 0 ? NULL : summary;
+    }
+    summary->counted = state->counted;
+    summary->refs = state->refs;
+    if (state->referred_count > 0) {
+        const size_t nodes = (size_t)schema->sqname_count, count = (size_t)state->referred_count;
+        if (state->lists == NULL) {
+            state->lists = xsd_upa_take(state, nodes * sizeof(th_node **), XUPA_PREPAID);
+            if (state->lists == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return NULL;            /* GCOVR_EXCL_LINE */
+            }
+            memset(state->lists, 0, nodes * sizeof(th_node **));
+        }
+        th_node **groups = xsd_upa_take(state, (count + 1) * sizeof(th_node *), XUPA_PREPAID);
+        if (groups == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return NULL;      /* GCOVR_EXCL_LINE */
+        }
+        memcpy(groups, state->referred, count * sizeof(th_node *));
+        groups[count] = NULL;
+        state->lists[xsd_upa_index(schema, definition)] = groups;
     }
     /* the type's content is the base's then its own: it starts as the base does, or as its own part does where the
        base may be empty, and it ends as its own part does, or as the base does where its own part may be empty */
@@ -7533,6 +7727,636 @@ static const xupa_summary *xsd_upa_summary(th_schema *schema, xupa_state *state,
     return built;
 }
 
+/* The search of the states several configurations of one particle reach. A configuration is a particle of the model
+   and the round each counted particle around it is in, the rounds of an unbounded count past its minimum read as one:
+   the copies Appendix H unrolls a count into. The walk above checks what may follow one configuration at a time, but
+   the rounds of nested counts can end after different children, so two configurations of one particle can follow the
+   same children, and then what may follow either is one state. The search builds a complexType's model with its base's
+   content and its groups' particles in place and runs the subset construction over configurations: it follows each
+   configuration alone to find the states several configurations reach, and checks each such state as the walk checks
+   one. Two references to one group put its particles in the model twice under one name each, which the subset
+   construction reads the same way. A model only searches when it counts rounds or reaches one group twice, and two
+   configurations of one particle can follow one state, and within an allowance of its own, drawn from one that the
+   searches of the whole check share: past either, it compiles with the check of one configuration at a time. */
+
+/* The memory the search takes costs it a step per this many bytes, so its step allowance bounds both. */
+#define XUPA_SEARCH_BYTES 8
+/* A span that has not entered its particle's round yet. */
+#define XUPA_BEGIN (-2)
+
+/* Grows an array of the search's arena to hold `need` items; -1 out of memory. */
+static int xsd_upa_search_grow(xupa_state *state, void **items, Py_ssize_t *cap, Py_ssize_t need, size_t size) {
+    if (need <= *cap) {
+        return 0;
+    }
+    const Py_ssize_t next = Py_MAX(Py_MAX(*cap * 2, need), 16);
+    xsd_upa_spend(state, (int64_t)((size_t)next * size / XUPA_SEARCH_BYTES));
+    void *grown = arena_alloc(&state->search.mem, (size_t)next * size);
+    if (grown == NULL) {          /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        state->mem.no_memory = 1; /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();         /* GCOVR_EXCL_LINE */
+        return -1;                /* GCOVR_EXCL_LINE */
+    }
+    if (*cap > 0) {
+        memcpy(grown, *items, (size_t)*cap * size);
+    }
+    *items = grown;
+    *cap = next;
+    return 0;
+}
+
+/* Makes room in an index for one more of `count` entries, each an item of `size` bytes that starts with its hash,
+   keeping it at most half full; -1 out of memory. */
+static int xsd_upa_reserve(xupa_state *state, xupa_index *index, const void *items, size_t size, Py_ssize_t count) {
+    if ((count + 1) * 2 <= index->cap) {
+        return 0;
+    }
+    Py_ssize_t *slots = NULL, cap = 0;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&slots, &cap, Py_MAX(index->cap * 2, 64), sizeof(Py_ssize_t)) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    const size_t mask = (size_t)cap - 1;
+    for (Py_ssize_t slot = 0; slot < cap; slot++) {
+        slots[slot] = -1;
+    }
+    for (Py_ssize_t entry = 0; entry < count; entry++) {
+        size_t slot = *(const uint64_t *)((const char *)items + (size_t)entry * size) & mask;
+        while (slots[slot] >= 0) {
+            slot = (slot + 1) & mask;
+        }
+        slots[slot] = entry;
+    }
+    xsd_upa_spend(state, count);
+    index->slots = slots;
+    index->cap = cap;
+    return 0;
+}
+
+/* The configuration of element particle or wildcard `occ` in the rounds search->now holds, added when new; -1 out of
+   memory. */
+static Py_ssize_t xsd_upa_config(xupa_state *state, Py_ssize_t occ) {
+    xupa_search *search = &state->search;
+    const Py_ssize_t depth = search->occs[occ].depth;
+    xsd_upa_spend(state, depth);
+    uint64_t hash = (uint64_t)occ * 0x9E3779B97F4A7C15u;
+    for (Py_ssize_t index = 0; index < depth; index++) {
+        hash = (hash ^ (uint64_t)search->now[index]) * 0x100000001B3u;
+    }
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_reserve(state, &search->config_index, search->configs, sizeof(xupa_config), search->config_count) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    const size_t mask = (size_t)search->config_index.cap - 1;
+    size_t slot = hash & mask;
+    for (;; slot = (slot + 1) & mask) {
+        const Py_ssize_t id = search->config_index.slots[slot];
+        if (id < 0) {
+            break;
+        }
+        const xupa_config *config = &search->configs[id];
+        if (config->occ == occ &&
+            memcmp(search->values + config->values, search->now, (size_t)depth * sizeof(int64_t)) == 0) {
+            return id;
+        }
+    }
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&search->configs, &search->config_cap, search->config_count + 1,
+                            sizeof(xupa_config)) < 0 ||
+        xsd_upa_search_grow(state, (void **)&search->values, &search->value_cap, search->value_count + depth,
+                            sizeof(int64_t)) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    if (depth > 0) {
+        memcpy(search->values + search->value_count, search->now, (size_t)depth * sizeof(int64_t));
+    }
+    search->configs[search->config_count] = (xupa_config){hash, occ, search->value_count, 0};
+    search->value_count += depth;
+    search->config_index.slots[slot] = search->config_count;
+    return search->config_count++;
+}
+
+/* Lists into the picks the configurations the particles under `occ` start with in its rounds `round` to `last`, the
+   rounds of the counted particles around it read from search->now: each child of a choice, and each child of a
+   sequence up to the first that takes some child, in each round of its own the rounds before may leave empty. -1 when
+   the allowance or memory runs out. */
+static int xsd_upa_starts(th_schema *schema, xupa_state *state, Py_ssize_t occ, int64_t round, int64_t last) {
+    xupa_search *search = &state->search;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&search->spans, &search->span_cap, 1, sizeof(xupa_span)) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    search->spans[0] = (xupa_span){occ, XUPA_BEGIN, round, last};
+    Py_ssize_t depth = 1;
+    while (depth > 0) {
+        xsd_upa_spend(state, 1);
+        if (state->steps < 0) {
+            return -1;
+        }
+        xupa_span *span = &search->spans[depth - 1];
+        const xupa_occ *at = &search->occs[span->occ];
+        Py_ssize_t next = at->child;
+        if (span->child == XUPA_BEGIN) {
+            if (at->counter >= 0) {
+                search->now[at->counter] = span->round;
+            }
+            if (at->first != NULL) {
+                const Py_ssize_t config = xsd_upa_config(state, span->occ);
+                /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+                if (config < 0 || xsd_upa_search_grow(state, (void **)&search->picks, &search->pick_cap,
+                                                      search->pick_count + 1, sizeof(xupa_pick)) < 0) {
+                    return -1; /* GCOVR_EXCL_LINE */
+                }
+                /* GCOVR_EXCL_BR_STOP */
+                search->picks[search->pick_count++] = (xupa_pick){xsd_upa_index(schema, at->particle), config};
+            }
+        } else {
+            const xupa_occ *child = &search->occs[span->child];
+            next = at->sequence && !child->nullable ? -1 : child->next;
+        }
+        if (next >= 0) {
+            span->child = next;
+            /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+            if (xsd_upa_search_grow(state, (void **)&search->spans, &search->span_cap, depth + 1, sizeof(xupa_span)) <
+                0) {
+                return -1; /* GCOVR_EXCL_LINE */
+            }
+            /* GCOVR_EXCL_BR_STOP */
+            const xupa_occ *entered = &search->occs[next];
+            search->spans[depth++] = (xupa_span){next, XUPA_BEGIN, 1, entered->empty ? entered->rounds : 1};
+        } else if (span->round < span->last) {
+            span->round++;
+            span->child = XUPA_BEGIN;
+        } else {
+            depth--;
+        }
+    }
+    return 0;
+}
+
+/* Lists into the picks what may follow configuration `config`: going out from its particle, the next rounds of each
+   particle whose round it may end, and the particles after it in each sequence up to the first that takes some child,
+   until a particle whose count holds it in. -1 when the allowance or memory runs out. */
+static int xsd_upa_follow(th_schema *schema, xupa_state *state, Py_ssize_t config) {
+    xupa_search *search = &state->search;
+    Py_ssize_t at = search->configs[config].occ;
+    const int64_t *values = search->values + search->configs[config].values;
+    memcpy(search->now, values, (size_t)search->occs[at].depth * sizeof(int64_t));
+    for (;;) {
+        const xupa_occ *node = &search->occs[at];
+        const int64_t round = node->counter >= 0 ? search->now[node->counter] : 1;
+        int64_t first = round + 1, last = round + 1;
+        if (node->maximum < 0) {
+            first = Py_MIN(first, node->rounds);
+            last = node->empty ? node->rounds : first;
+        } else if (node->empty) {
+            last = node->maximum;
+        }
+        if ((node->maximum < 0 || round < node->maximum) && xsd_upa_starts(schema, state, at, first, last) < 0) {
+            return -1;
+        }
+        if ((round < node->minimum && !node->empty) || node->parent < 0) {
+            return 0;
+        }
+        if (search->occs[node->parent].sequence) {
+            for (Py_ssize_t sibling = node->next; sibling >= 0; sibling = search->occs[sibling].next) {
+                const xupa_occ *entered = &search->occs[sibling];
+                if (xsd_upa_starts(schema, state, sibling, 1, entered->empty ? entered->rounds : 1) < 0) {
+                    return -1;
+                }
+                if (!entered->nullable) {
+                    return 0;
+                }
+            }
+        }
+        at = node->parent;
+    }
+}
+
+static int xsd_upa_pick_order(const void *left, const void *right) {
+    const xupa_pick *first = left, *second = right;
+    if (first->particle != second->particle) {
+        return first->particle < second->particle ? -1 : 1;
+    }
+    return (first->config > second->config) - (first->config < second->config);
+}
+
+/* Queues state `next` of the search; -1 out of memory. */
+static int xsd_upa_queue(xupa_state *state, Py_ssize_t next) {
+    xupa_search *search = &state->search;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&search->todo, &search->todo_cap, search->todo_count + 1,
+                            sizeof(Py_ssize_t)) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    search->todo[search->todo_count++] = next;
+    return 0;
+}
+
+/* Queues the state the configurations members[start ..] reach, unless the search met it already; -1 out of memory. */
+static int xsd_upa_queue_set(xupa_state *state, Py_ssize_t start) {
+    xupa_search *search = &state->search;
+    const Py_ssize_t count = search->member_count - start;
+    if (count == 1) {
+        xupa_config *config = &search->configs[search->members[start]];
+        search->member_count = start;
+        if (config->visited) {
+            return 0;
+        }
+        config->visited = 1;
+        return xsd_upa_queue(state, 2 * (config - search->configs));
+    }
+    uint64_t hash = (uint64_t)count;
+    for (Py_ssize_t index = start; index < search->member_count; index++) {
+        hash = (hash ^ (uint64_t)search->members[index]) * 0x100000001B3u;
+    }
+    xsd_upa_spend(state, count);
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_reserve(state, &search->set_index, search->sets, sizeof(xupa_set), search->set_count) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    const size_t mask = (size_t)search->set_index.cap - 1;
+    size_t slot = hash & mask;
+    for (;; slot = (slot + 1) & mask) {
+        const Py_ssize_t id = search->set_index.slots[slot];
+        if (id < 0) {
+            break;
+        }
+        const xupa_set *set = &search->sets[id];
+        if (set->count == count &&
+            memcmp(search->members + set->start, search->members + start, (size_t)count * sizeof(Py_ssize_t)) == 0) {
+            search->member_count = start;
+            return 0;
+        }
+    }
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&search->sets, &search->set_cap, search->set_count + 1, sizeof(xupa_set)) <
+        0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    search->sets[search->set_count] = (xupa_set){hash, start, count};
+    search->set_index.slots[slot] = search->set_count;
+    return xsd_upa_queue(state, 2 * search->set_count++ + 1);
+}
+
+/* Takes the picks as what may follow a state: when several configurations reached the state, checks that no two
+   particles among them take one name, as the walk checks a state, then queues the state each particle that takes some
+   name leads to. 1 on a clash, which the state keeps, -1 when memory runs out. */
+static int xsd_upa_reach(th_schema *schema, xupa_state *state, int several) {
+    xupa_search *search = &state->search;
+    const xupa_pick *picks = search->picks;
+    const Py_ssize_t count = search->pick_count;
+    /* the picks stay unallocated until the first one, and qsort takes no null array even when empty */
+    if (count > 1) {
+        qsort(search->picks, (size_t)count, sizeof(xupa_pick), xsd_upa_pick_order);
+    }
+    xsd_upa_spend(state, count);
+    if (several) {
+        /* the picks paid for the check, which stays within the state they hold */
+        const int64_t steps = state->steps;
+        state->steps = XUPA_UNCOUNTED;
+        xsd_upa_undo(state, 0);
+        state->floor = 0;
+        int clash = 0;
+        for (Py_ssize_t index = 0; index < count; index++) {
+            const xupa_first *first = search->occs[search->configs[picks[index].config].occ].first;
+            if ((index == 0 || picks[index].particle != picks[index - 1].particle) &&
+                xsd_upa_push_all(state, schema, first->items, first->count) < 0) {
+                clash = 1;
+                break;
+            }
+        }
+        xsd_upa_undo(state, 0);
+        state->steps = steps;
+        if (clash) {
+            return state->conflict == 0 ? -1 : 1; /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        }
+    }
+    for (Py_ssize_t index = 0; index < count;) {
+        const xupa_first *first = search->occs[search->configs[picks[index].config].occ].first;
+        const Py_ssize_t start = search->member_count;
+        const size_t particle = picks[index].particle;
+        for (; index < count && picks[index].particle == particle; index++) {
+            if (search->member_count == start || picks[index].config != picks[index - 1].config) {
+                /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+                if (xsd_upa_search_grow(state, (void **)&search->members, &search->member_cap, search->member_count + 1,
+                                        sizeof(Py_ssize_t)) < 0) {
+                    return -1; /* GCOVR_EXCL_LINE */
+                }
+                /* GCOVR_EXCL_BR_STOP */
+                search->members[search->member_count++] = picks[index].config;
+            }
+        }
+        if (first->count == 0) {
+            /* a particle that takes nothing leads nowhere */
+            search->member_count = start;
+        } else if (xsd_upa_queue_set(state, start) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;                                    /* GCOVR_EXCL_LINE */
+        }
+    }
+    return 0;
+}
+
+/* Adds a particle of the model under `parent`, -1 for the root, and gives its index; -1 out of memory. */
+static Py_ssize_t xsd_upa_occ(xupa_state *state, Py_ssize_t parent, th_node *particle, const xnode *own, int sequence) {
+    xupa_search *search = &state->search;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&search->occs, &search->occ_cap, search->occ_count + 1, sizeof(xupa_occ)) <
+        0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    xsd_upa_spend(state, 1);
+    /* the sequence an extension makes of its base's content and its own, and a particle that occurs at most zero times,
+       which takes the empty sequence only as §3.9.2 makes it no component, are sequences that occur once */
+    const int64_t minimum = own != NULL && own->maximum != 0 ? own->minimum : own != NULL ? 0 : 1;
+    const int64_t maximum = own != NULL && own->maximum != 0 ? own->maximum : 1;
+    const int64_t rounds = maximum < 0 ? Py_MAX(minimum, 1) : maximum;
+    const Py_ssize_t id = search->occ_count++;
+    const int depth = parent >= 0 ? search->occs[parent].depth : 0;
+    search->occs[id] = (xupa_occ){NULL,
+                                  particle,
+                                  parent,
+                                  -1,
+                                  -1,
+                                  -1,
+                                  minimum,
+                                  maximum,
+                                  rounds,
+                                  -1,
+                                  rounds > 1 ? depth : -1,
+                                  depth + (rounds > 1),
+                                  0,
+                                  (unsigned char)sequence,
+                                  0,
+                                  0};
+    if (parent >= 0) {
+        xupa_occ *above = &search->occs[parent];
+        if (above->last >= 0) {
+            search->occs[above->last].next = id;
+        } else {
+            above->child = id;
+        }
+        above->last = id;
+    }
+    return id;
+}
+
+/* Puts `node` on the stack the model is built from, to go under particle `under`; -1 out of memory. */
+static int xsd_upa_stack(xupa_state *state, Py_ssize_t *depth, th_node *node, Py_ssize_t under) {
+    xupa_search *search = &state->search;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&search->stack, &search->stack_cap, *depth + 1, sizeof(th_node *)) < 0 ||
+        xsd_upa_search_grow(state, (void **)&search->below, &search->below_cap, *depth + 1, sizeof(Py_ssize_t)) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    search->stack[*depth] = node;
+    search->below[(*depth)++] = under;
+    return 0;
+}
+
+/* Builds complexType `type`'s model into search->occs, its root first and each particle before those under it: an
+   extension's content is a sequence of its base's content and its own, and a group reference a sequence of the group's
+   model group with the reference's count. The model holds no xs:all: one is a whole content model that no extension
+   adds to, and the walk reads no count or reference among its members. 1 when built, 0 when the allowance runs out, -1
+   out of memory. */
+static int xsd_upa_expand(th_schema *schema, xupa_state *state, th_node *type) {
+    xupa_search *search = &state->search;
+    Py_ssize_t depth = 0;
+    if (xsd_upa_stack(state, &depth, type, -1) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;                                    /* GCOVR_EXCL_LINE */
+    }
+    while (depth > 0) {
+        if (state->steps < 0) {
+            return 0;
+        }
+        th_node *node = search->stack[--depth];
+        const Py_ssize_t under = search->below[depth];
+        const xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
+        th_node *base = NULL;
+        th_node *inner = NULL;
+        Py_ssize_t id = under;
+        if (own->kind == XSD_COMPLEX_TYPE) {
+            inner = xsd_upa_model(schema, node, &base);
+            if (base != NULL) {
+                id = xsd_upa_occ(state, under, NULL, NULL, 1);
+                if (id < 0) {  /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                    return -1; /* GCOVR_EXCL_LINE */
+                }
+            }
+        } else {
+            const int leaf = own->maximum != 0 && (own->kind == XSD_ELEMENT || own->kind == XSD_ANY);
+            id = xsd_upa_occ(state, under, leaf ? node : NULL, own, own->kind != XSD_CHOICE && !leaf);
+            if (id < 0) {  /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return -1; /* GCOVR_EXCL_LINE */
+            }
+            if (leaf) {
+                search->occs[id].first = xsd_upa_first(schema, state, node);
+                if (search->occs[id].first == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                    return -1;                        /* GCOVR_EXCL_LINE */
+                }
+                const size_t at = xsd_upa_index(schema, node);
+                search->repeated |= state->visits[at] == state->walk;
+                state->visits[at] = state->walk;
+            }
+            if (own->maximum == 0 || leaf) {
+                continue;
+            }
+            if (own->kind == XSD_GROUP) {
+                inner = xsd_upa_model(schema, xsd_group_target(schema, node), &base);
+            } else {
+                const xchild_entry *members = xsd_child_entry(schema, node);
+                for (size_t index = members->particle_count; index-- > 0;) {
+                    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+                    if (xsd_upa_stack(state, &depth, members->particles[index].node, id) < 0) {
+                        return -1; /* GCOVR_EXCL_LINE */
+                    }
+                    /* GCOVR_EXCL_BR_STOP */
+                }
+            }
+        }
+        if (inner != NULL) {
+            if (xsd_upa_stack(state, &depth, inner, id) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return -1;                                     /* GCOVR_EXCL_LINE */
+            }
+        }
+        /* the base goes on last so it comes first */
+        if (base != NULL) {
+            if (xsd_upa_stack(state, &depth, base, id) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return -1;                                    /* GCOVR_EXCL_LINE */
+            }
+        }
+    }
+    return 1;
+}
+
+/* Settles what each particle of the model may take, from the leaves up, then whether two configurations of one
+   particle can follow one state: a counted particle whose term may be empty lists its first particles in several
+   rounds; a repeat inside another that can start and end the other's round, with a particle that tells its rounds
+   apart between them, lists its first particles both in its own next round and in the other's; and so does a sequence
+   of children that may all be empty inside such a repeat, for the children after the one that ends. */
+static int xsd_upa_diverges(xupa_search *search) {
+    for (Py_ssize_t index = search->occ_count - 1; index >= 0; index--) {
+        xupa_occ *occ = &search->occs[index];
+        if (occ->sequence) {
+            occ->empty = occ->hard == 0;
+        }
+        occ->nullable = occ->minimum == 0 || occ->empty;
+        if (occ->parent >= 0) {
+            xupa_occ *parent = &search->occs[occ->parent];
+            if (parent->sequence) {
+                parent->hard += !occ->nullable;
+            } else {
+                parent->empty |= occ->nullable;
+            }
+        }
+    }
+    int diverges = search->repeated;
+    for (Py_ssize_t index = 0; index < search->occ_count; index++) {
+        xupa_occ *occ = &search->occs[index];
+        if (occ->parent >= 0) {
+            const xupa_occ *parent = &search->occs[occ->parent];
+            const int passes = !parent->sequence || parent->hard == 0 || (parent->hard == 1 && !occ->nullable);
+            const int repeats = parent->maximum < 0 || parent->maximum > 1;
+            const int64_t above = repeats ? parent->rounds : parent->chain;
+            occ->chain = passes && above >= 0 ? Py_MAX(occ->rounds, above) : -1;
+        }
+        const int repeats = occ->maximum < 0 || occ->maximum > 1;
+        const int parts = occ->sequence && occ->empty && occ->child >= 0 && search->occs[occ->child].next >= 0;
+        diverges |= (occ->rounds > 1 && occ->empty) || (occ->chain > 1 && (repeats || parts));
+    }
+    return diverges;
+}
+
+/* Runs the subset construction over the configurations of the model search->occs holds, from the configurations it
+   starts with. 1 on a clash, 0 when there is none, -1 when the allowance or memory runs out. */
+static int xsd_upa_explore(th_schema *schema, xupa_state *state) {
+    xupa_search *search = &state->search;
+    Py_ssize_t depth = 1;
+    for (Py_ssize_t index = 0; index < search->occ_count; index++) {
+        depth = Py_MAX(depth, search->occs[index].depth);
+    }
+    /* a model without a count reads zero rounds at offset 0 of both arrays, which must not be NULL */
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&search->now, &search->now_cap, depth, sizeof(int64_t)) < 0 ||
+        xsd_upa_search_grow(state, (void **)&search->values, &search->value_cap, 1, sizeof(int64_t)) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    if (xsd_upa_starts(schema, state, 0, 1, search->occs[0].empty ? search->occs[0].rounds : 1) < 0) {
+        return -1;
+    }
+    int reached = xsd_upa_reach(schema, state, 0);
+    while (reached == 0 && search->todo_count > 0) {
+        const Py_ssize_t next = search->todo[--search->todo_count];
+        const xupa_set *set = next % 2 != 0 ? &search->sets[next / 2] : NULL;
+        search->pick_count = 0;
+        for (Py_ssize_t index = 0; index < (set != NULL ? set->count : 1); index++) {
+            if (xsd_upa_follow(schema, state, set != NULL ? search->members[set->start + index] : next / 2) < 0) {
+                return -1;
+            }
+        }
+        reached = xsd_upa_reach(schema, state, set != NULL);
+    }
+    return reached;
+}
+
+/* Searches complexType `type`'s model for a state several configurations of one particle reach that two particles
+   take one name in, within the search's allowance, and keeps a clash it finds in the type's summary. -1 out of
+   memory. */
+static int xsd_upa_search(th_schema *schema, xupa_state *state, th_node *type) {
+    const int64_t steps = state->steps, bytes = state->bytes, total_steps = state->total_steps;
+    const int64_t total_bytes = state->total_bytes;
+    const int64_t left = state->search_steps;
+    state->bytes = state->total_steps = state->total_bytes = XUPA_UNCOUNTED;
+    state->conflict = 0;
+    state->walk++;
+    /* the model is built within what a model the size of the schema may spend, then searched within its own size's */
+    state->steps = Py_MIN(left, TH_XSD_UPA_MODEL_STEPS(schema->sqname_count));
+    const int64_t start = state->steps;
+    const int built = xsd_upa_expand(schema, state, type);
+    int64_t used = start - state->steps;
+    int clash = 0;
+    if (built > 0 && xsd_upa_diverges(&state->search)) {
+        const int64_t allowed = Py_MIN(state->steps, TH_XSD_UPA_MODEL_STEPS(state->search.occ_count) - used);
+        state->steps = allowed;
+        clash = xsd_upa_explore(schema, state);
+        used += allowed - state->steps;
+    }
+    const int no_memory = state->mem.no_memory;
+    if (clash > 0) {
+        xupa_summary *summary = &state->summaries[xsd_upa_index(schema, type)];
+        summary->conflict = state->conflict;
+        summary->clash = state->clash;
+    }
+    arena_free(&state->search.mem);
+    state->search = (xupa_search){0};
+    state->search_steps = left - used;
+    state->steps = steps;
+    state->bytes = bytes;
+    state->total_steps = total_steps;
+    state->total_bytes = total_bytes;
+    return no_memory ? -1 : 0; /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+}
+
+/* Queues the group definitions a definition's own particles refer to, charging the searches' allowance. */
+static int xsd_upa_refer(xupa_state *state, size_t at) {
+    th_node *const *groups = state->lists[at];
+    Py_ssize_t count = 0;
+    while (groups != NULL && groups[count] != NULL) {
+        count++;
+    }
+    state->search_steps -= 1 + count;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_grow(state, (void **)&state->referred, &state->referred_cap, state->referred_count + count,
+                     sizeof(th_node *), XUPA_PREPAID) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    if (count > 0) {
+        memcpy(state->referred + state->referred_count, groups, (size_t)count * sizeof(th_node *));
+        state->referred_count += count;
+    }
+    return 0;
+}
+
+/* Whether complexType `type`'s model reaches one group definition twice, through its own references, those of its
+   base's chain and those of the groups they reach, which puts the group's particles in it twice; what it walks is
+   charged to the searches' allowance, and 0 when that runs out. */
+static int xsd_upa_reuses(th_schema *schema, xupa_state *state, th_node *type) {
+    state->walk++;
+    state->referred_count = 0;
+    for (th_node *definition = type; definition != NULL;) {
+        /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+        if (xsd_upa_refer(state, xsd_upa_index(schema, definition)) < 0) {
+            return 0; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        th_node *base = NULL;
+        xsd_upa_model(schema, definition, &base);
+        definition = base;
+    }
+    int reuses = 0;
+    while (!reuses && state->referred_count > 0 && state->search_steps > 0) {
+        const size_t at = xsd_upa_index(schema, state->referred[--state->referred_count]);
+        reuses = state->visits[at] == state->walk;
+        state->visits[at] = state->walk;
+        if (xsd_upa_refer(state, at) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return 0;                       /* GCOVR_EXCL_LINE */
+        }
+    }
+    state->referred_count = 0;
+    return reuses;
+}
+
 /* How an error names a complexType: by its name, or by the element whose anonymous type it is. */
 /* A wildcard's namespace attribute as written, ##any when it has none. */
 static const char *xsd_upa_wild_spec(th_schema *schema, th_node *wild, char *buffer, size_t size) {
@@ -7565,6 +8389,23 @@ static int xsd_upa_type(th_schema *schema, xupa_state *state, th_node *type) {
     const xupa_summary *summary = xsd_upa_summary(schema, state, type, 0);
     if (summary == NULL) {
         return -1;
+    }
+    /* two configurations of one particle can only follow one state when rounds are told apart or a group is reached
+       twice */
+    if (summary->conflict == 0 && !summary->unchecked && (summary->counted || summary->refs > 1) &&
+        state->search_steps > 0) {
+        if (state->visits == NULL) {
+            state->visits = xsd_upa_take(state, (size_t)schema->sqname_count * sizeof(int), XUPA_PREPAID);
+            if (state->visits == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return -1;               /* GCOVR_EXCL_LINE */
+            }
+            memset(state->visits, 0, (size_t)schema->sqname_count * sizeof(int));
+        }
+        if (summary->counted || xsd_upa_reuses(schema, state, type)) {
+            if (xsd_upa_search(schema, state, type) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return -1;                                 /* GCOVR_EXCL_LINE */
+            }
+        }
     }
     if (summary->conflict == 0) {
         return 0;
@@ -7602,7 +8443,7 @@ static int xsd_upa_check(th_schema *schema, xupa_state *state) {
     state->steps = state->bytes = XUPA_UNCOUNTED;
     state->ceiling = PY_SSIZE_T_MAX;
     state->unmet = -1;
-    state->total_steps = TH_XSD_UPA_STEPS(nodes);
+    state->total_steps = state->search_steps = TH_XSD_UPA_STEPS(nodes);
     state->total_bytes = INT64_MAX; /* the arrays of one entry per node stay outside the allowance */
     state->slot_cap = 64;
     while (state->slot_cap < nodes) {
@@ -7760,6 +8601,10 @@ static int xsd_compile(th_schema *schema) {
         } else if (is_schema_el(schema, child, XSD_NS, "attributeGroup")) {
             bucket = &schema->attr_groups;
             kind = "attributeGroup";
+        } else if (name_len > 0 && is_schema_el(schema, child, XSD_NS, "notation")) {
+            /* a notation without a name declares no name a NOTATION value can hold */
+            bucket = &schema->notations;
+            kind = "notation";
         }
         if (bucket == NULL) {
             continue;
@@ -7779,8 +8624,8 @@ static int xsd_compile(th_schema *schema) {
         }
         named_push(schema, bucket, name, name_len, child);
     }
-    named_vec *tables[] = {&schema->elements,   &schema->complex_types, &schema->simple_types,
-                           &schema->attributes, &schema->groups,        &schema->attr_groups};
+    named_vec *tables[] = {&schema->elements, &schema->complex_types, &schema->simple_types, &schema->attributes,
+                           &schema->groups,   &schema->attr_groups,   &schema->notations};
     for (size_t index = 0; index < sizeof(tables) / sizeof(tables[0]); index++) {
         if (named_index(schema, tables[index]) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             PyErr_NoMemory();                         /* GCOVR_EXCL_LINE */
@@ -7948,9 +8793,9 @@ static void xsd_chain_reach(xchain_frame *frame, const chain_len *below) {
     }
 }
 
-/* The complex type a type derives from: A-extends-B-extends-A is a cycle; a built-in or simple-type base, or none, ends
-   the chain with -1. The type is a top-level definition, so xsd_require_derivation has given its content an
-   xs:extension or xs:restriction. */
+/* The complex type a type derives from: A-extends-B-extends-A is a cycle; a built-in or simple-type base ends the chain
+   with -1. The type is a top-level definition, so xsd_require_derivation has given its content an xs:extension or
+   xs:restriction, and xsd_require_base that a base attribute. */
 static Py_ssize_t xsd_type_base_index(th_schema *schema, th_node *ctype) {
     th_node *content = xsd_type_content(schema, ctype);
     if (content == NULL) {
@@ -7961,7 +8806,7 @@ static Py_ssize_t xsd_type_base_index(th_schema *schema, th_node *ctype) {
         deriv = first_schema_child(schema, content, XSD_NS, "restriction");
     }
     const qname *base = &schema_node_entry(schema, deriv)->base;
-    return base->local != NULL ? named_find_index(&schema->complex_types, base->local, base->local_len) : -1;
+    return named_find_index(&schema->complex_types, base->local, base->local_len);
 }
 
 /* The definition the next ref under `frame` names, or -1 once none is left. A type derives from a single base. Group
@@ -8606,23 +9451,6 @@ static void xsd_value_check_close(xsd_value_check *check) {
     }
 }
 
-/* The primitive a simple type reaches: its own for a built-in, else the one its atomic chain folds to; -1 for a list
-   or union. */
-static int xsd_value_primitive(const th_schema *schema, int builtin, th_node *simple) {
-    int id = builtin;
-    if (simple != NULL) {
-        const xfacet_entry *entry = xsd_facet_entry(schema, simple);
-        if (entry->root != NULL) {
-            return -1;
-        }
-        id = entry->facets.base_id;
-    }
-    while (id != DT_ANY_SIMPLE_TYPE && XSD_BUILTIN_BASES[id] != DT_ANY_SIMPLE_TYPE) {
-        id = XSD_BUILTIN_BASES[id];
-    }
-    return id;
-}
-
 static th_schema *xsd_value_session(xsd_value_check *check, th_schema *schema) {
     if (!check->open) {
         schema_session(&check->session, schema);
@@ -8633,9 +9461,9 @@ static th_schema *xsd_value_session(xsd_value_check *check, th_schema *schema) {
 }
 
 /* Whether `value`, written on the schema element `at`, is a value of a simple type: the simpleType or simpleContent
-   `simple` of the schema, or else the built-in `builtin`. A QName or NOTATION value's prefix must be bound where the
-   value is written (Datatypes 3.2.18). `passed`, when given, holds the tails of the type's levels the value is known to
-   pass, which are not checked again. A check that runs out of pattern steps cannot tell, and counts as valid; -1 when
+   `simple` of the schema, or else the built-in `builtin`. A QName or NOTATION value's prefix resolves where the value
+   is written. `passed`, when given, holds the tails of the type's levels the value is known to pass, which are not
+   checked again. A check that runs out of pattern steps cannot tell, and counts as valid; -1 when
    memory runs out. */
 static int xsd_value_valid(xsd_value_check *check, th_schema *schema, th_node *at, int builtin, th_node *simple,
                            const Py_UCS4 *value, Py_ssize_t len, strspan *key, const facet_levels *passed) {
@@ -8664,26 +9492,7 @@ static int xsd_value_valid(xsd_value_check *check, th_schema *schema, th_node *a
         }
         return 1;
     }
-    if (check->ctx.error_count > 0) {
-        return 0;
-    }
-    const int primitive = xsd_value_primitive(schema, builtin, simple);
-    if (primitive != DT_QNAME && primitive != DT_NOTATION) {
-        return 1;
-    }
-    dt_trim_bound(&value, &len);
-    const Py_UCS4 *local, *prefix;
-    Py_ssize_t local_len = 0, prefix_len = 0;
-    split_prefix(value, len, &local, &local_len, &prefix, &prefix_len);
-    if (prefix_len == 0) {
-        return 1;
-    }
-    const Py_ssize_t mark = session->ns.undo_count;
-    ns_scope_enter_ancestors(session, schema->tree, at);
-    ns_scope_enter(session, schema->tree, at);
-    const qname name = node_qname_scoped(session, value, len, 0);
-    ns_scope_leave(session, mark);
-    return name.uri != NULL;
+    return check->ctx.error_count == 0;
 }
 
 static int xsd_key_order(const void *left, const void *right) {
@@ -8800,9 +9609,10 @@ static int xsd_bound_outside_type(const xfacet_entry *entry) {
 
 /* Whether a derivation restricts xs:anySimpleType itself, which no atomic type may name as its base (Structures 3.14.1,
    cos-st-restricts.1.1): a simpleType restriction of it, or a simpleContent restriction of a type whose content an
-   extension of it gives. A restriction of a schema type that restricts xs:anySimpleType is refused at that type. */
+   extension of it gives. A restriction of a schema type that restricts xs:anySimpleType is refused at that type. A
+   list or union folds to xs:string, so a chain that ends in one never reads as xs:anySimpleType. */
 static int xsd_restricts_any_simple_type(th_schema *schema, const xfacet_entry *entry) {
-    if (entry->facets.base_id != DT_ANY_SIMPLE_TYPE || entry->root != NULL || entry->inner != NULL) {
+    if (entry->facets.base_id != DT_ANY_SIMPLE_TYPE || entry->inner != NULL) {
         return 0;
     }
     if (!is_schema_el(schema, entry->node, XSD_NS, "simpleType") &&
@@ -8859,7 +9669,10 @@ static int xsd_check_restrictions(th_schema *schema) {
         if (base == NULL) {
             continue;
         }
-        const unsigned kept = base->fixed & stated;
+        unsigned kept = base->fixed & stated;
+        if (kept != 0 && xsd_in_annotation(schema, entry->node)) {
+            kept = 0;
+        }
         for (int facet = 0; kept != 0 && facet < (int)(sizeof(FACET_FIX_NAMES) / sizeof(FACET_FIX_NAMES[0])); facet++) {
             if ((kept >> facet & 1) && !xsd_facet_same(entry->facets.base_id, &entry->facets, base, facet)) {
                 char subject[256];

@@ -70,7 +70,7 @@ _XS: Final[str] = 'xmlns:xs="http://www.w3.org/2001/XMLSchema"'
         pytest.param("xs:dateTime", "2020-01-31T12:00:00+13:59", id="dateTime-tz-13-59"),
         pytest.param("xs:duration", "-P1Y2M3DT4H5M6S", id="duration"),
         pytest.param("xs:anyURI", "http://x/ y", id="anyURI"),
-        pytest.param("xs:QName", "xs:foo", id="qname"),
+        pytest.param("xs:QName", "xml:foo", id="qname"),
         pytest.param("xs:NCName", "foo_bar", id="ncname"),
         pytest.param("xs:Name", ":foo.bar-1", id="name"),
         pytest.param("xs:NMTOKEN", "123:abc", id="nmtoken"),
@@ -83,7 +83,6 @@ _XS: Final[str] = 'xmlns:xs="http://www.w3.org/2001/XMLSchema"'
         pytest.param("xs:anySimpleType", "éè", id="anySimpleType-unicode"),
         pytest.param("xs:ID", "abc", id="ID"),
         pytest.param("xs:ENTITY", "a.b", id="ENTITY"),
-        pytest.param("xs:NOTATION", "xs:foo", id="NOTATION"),
         pytest.param("xs:gYear", "-0044Z", id="gYear-bce-tz"),
         pytest.param("xs:gYear", "2000-01:00", id="gYear-offset"),
         pytest.param("xs:gYear", "12000", id="gYear-five-digits"),
@@ -184,6 +183,10 @@ def test_schema_stack_guard_rejects_non_integer(
         pytest.param("xs:gYear", "", id="gYear-empty"),
         pytest.param("xs:gYear", "20", id="gYear-short"),
         pytest.param("xs:gYear", "2000-01", id="gYear-month"),
+        pytest.param("xs:gYear", "0000", id="gYear-zero"),
+        pytest.param("xs:gYear", "-0000Z", id="gYear-negative-zero"),
+        pytest.param("xs:gYearMonth", "0000-01", id="gYearMonth-year-zero"),
+        pytest.param("xs:dateTime", "0000-01-01T00:00:00", id="dateTime-year-zero"),
         pytest.param("xs:gYear", "02000", id="gYear-five-digits-leading-zero"),
         pytest.param("xs:gYear", "-02000", id="gYear-bce-five-digits-leading-zero"),
         pytest.param("xs:gYearMonth", "02000-01", id="gYearMonth-five-digits-leading-zero"),
@@ -235,7 +238,7 @@ def test_builtin_datatype_invalid(type_name: str, value: str) -> None:
         pytest.param("xs:date", "2023-02-29", False, id="date-common-year-february-29"),
         pytest.param("xs:date", "1900-02-29", False, id="date-century-not-leap"),
         pytest.param("xs:date", "2000-02-29", True, id="date-400-year-leap"),
-        pytest.param("xs:date", "0000-02-29", True, id="date-year-zero-leap"),
+        pytest.param("xs:date", "0000-02-29", False, id="date-year-zero"),
         pytest.param("xs:date", "-0004-02-29", True, id="date-bce-leap"),
         pytest.param("xs:date", "-0001-02-29", False, id="date-bce-common"),
         pytest.param("xs:date", f"1{'0' * 66}2024-02-29", True, id="date-long-leap-by-last-digits"),
@@ -544,8 +547,30 @@ def test_validation_does_not_rescan_padded_bounds(work_steps: WorkSteps, kind: s
         pytest.param("xs:gYear", "minInclusive", "1990", "1990", True, id="gYear-equal"),
         pytest.param("xs:gYear", "maxExclusive", "2000", "2000", False, id="gYear-equal-exclusive"),
         pytest.param("xs:gYear", "minInclusive", "-0044", "-0045", False, id="gYear-bce-below"),
-        pytest.param("xs:gYear", "minInclusive", "-0044", "0000", True, id="gYear-bce-zero-above"),
-        pytest.param("xs:gYear", "maxInclusive", "-0044", "0000", False, id="gYear-zero-above-bce-bound"),
+        pytest.param("xs:gYear", "minInclusive", "-0044", "0001", True, id="gYear-ce-above-bce"),
+        pytest.param("xs:gYear", "maxInclusive", "-0044", "0001", False, id="gYear-ce-above-bce-bound"),
+        # Datatypes 3.2.7: "There is no year 0", so 1 BCE, written -0001, ends where 0001 begins
+        pytest.param(
+            "xs:dateTime",
+            "minInclusive",
+            "0001-01-01T00:00:00Z",
+            "-0001-12-31T20:00:00-05:00",
+            True,
+            id="dateTime-bce-zoned-into-ce",
+        ),
+        pytest.param(
+            "xs:dateTime",
+            "maxExclusive",
+            "0001-01-01T00:00:00Z",
+            "-0001-12-31T19:00:00-05:00",
+            False,
+            id="dateTime-bce-zoned-onto-ce",
+        ),
+        pytest.param(
+            "xs:date", "minInclusive", "0001-01-01+10:00", "-0001-12-31-14:00", True, id="date-bce-zoned-onto-ce"
+        ),
+        pytest.param("xs:gYearMonth", "maxInclusive", "-0001-12", "0001-01", False, id="gYearMonth-ce-after-bce"),
+        pytest.param("xs:gYear", "minInclusive", "0001Z", "-0001-14:00", False, id="gYear-bce-a-year-before"),
         pytest.param("xs:gYear", "maxInclusive", "2000-05:00", "2000-14:00", False, id="gYear-zoned-above-utc"),
         pytest.param("xs:gYear", "minInclusive", "2000-05:00", "2000-14:00", True, id="gYear-zoned-later-utc"),
         pytest.param("xs:gYear", "minInclusive", "1990", "1990+14:00", False, id="gYear-unzoned-indeterminate"),
@@ -6163,6 +6188,67 @@ def test_simple_content_extension_narrowing_its_content_is_refused(content: str,
         XMLSchema(schema)
 
 
+@pytest.mark.parametrize(
+    ("content", "base", "children", "child"),
+    [
+        pytest.param(
+            "simple", "xs:int", '<xs:sequence><xs:element name="a"/></xs:sequence>', "sequence", id="sequence"
+        ),
+        pytest.param("simple", "xs:int", '<xs:group ref="g"/>', "group", id="group"),
+        pytest.param("simple", "xs:int", '<xs:element name="a"/>', "element", id="element"),
+        pytest.param("simple", "xs:int", "<xs:unknown/>", "unknown", id="unknown-name"),
+        pytest.param("complex", "xs:anyType", '<xs:maxLength value="1"/>', "maxLength", id="facet"),
+        pytest.param("complex", "xs:anyType", '<xs:element name="a"/>', "element", id="complex-element"),
+        pytest.param(
+            "complex",
+            "xs:anyType",
+            '<xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType>',
+            "simpleType",
+            id="inline-type",
+        ),
+        pytest.param(
+            "complex",
+            "xs:anyType",
+            '<xs:complexContent><xs:extension base="xs:anyType"/></xs:complexContent>',
+            "complexContent",
+            id="nested-content",
+        ),
+    ],
+)
+def test_extension_holding_a_child_its_content_does_not_take_is_refused(
+    content: str, base: str, children: str, child: str
+) -> None:
+    # Structures 3.4.2 gives a simpleContent extension the content (annotation?, ((attribute | attributeGroup)*,
+    # anyAttribute?)) and a complexContent extension (annotation?, ((group | all | choice | sequence)?, ((attribute |
+    # attributeGroup)*, anyAttribute?)))
+    schema = (
+        f'<xs:schema {_XS}><xs:group name="g"><xs:sequence/></xs:group><xs:element name="r"><xs:complexType>'
+        f'<xs:{content}Content><xs:extension base="{base}">{children}</xs:extension></xs:{content}Content>'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    with pytest.raises(ValueError, match=f"^an xs:extension of {content} content cannot hold xs:{child}$"):
+        XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    "children",
+    [
+        pytest.param("<xs:annotation/><xs:sequence/>", id="sequence"),
+        pytest.param('<xs:choice minOccurs="0"/>', id="choice"),
+        pytest.param("<xs:all/>", id="all"),
+        pytest.param('<xs:group ref="g"/>', id="group"),
+        pytest.param('<xs:attribute name="u"/><xs:attributeGroup ref="a"/><xs:anyAttribute/>', id="attributes"),
+    ],
+)
+def test_complex_content_extension_holding_its_content_compiles(children: str) -> None:
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:group name="g"><xs:sequence/></xs:group><xs:attributeGroup name="a"/>'
+        '<xs:element name="r"><xs:complexType><xs:complexContent><xs:extension base="xs:anyType">'
+        f"{children}</xs:extension></xs:complexContent></xs:complexType></xs:element></xs:schema>"
+    )
+    assert schema.is_valid(parse_xml("<r/>"))
+
+
 def test_simple_content_extension_holding_an_annotation_compiles() -> None:
     extension = (
         '<xs:extension base="xs:int"><xs:annotation><xs:documentation>units</xs:documentation></xs:annotation>'
@@ -6226,6 +6312,14 @@ _FROM_U: Final[str] = (
 _THREE_LETTERS: Final[str] = '<xs:pattern value="[A-Z]{3}"/>'
 
 
+def _content_of(name: str, base: str) -> str:
+    # a complex type whose simple content is `base`, which a simpleContent restriction then names (src-ct.2.1.1)
+    return (
+        f'<xs:complexType name="{name}"><xs:simpleContent><xs:extension base="{base}"/></xs:simpleContent>'
+        "</xs:complexType>"
+    )
+
+
 @pytest.mark.parametrize(
     ("types", "derivation", "value", "valid"),
     [
@@ -6233,21 +6327,33 @@ _THREE_LETTERS: Final[str] = '<xs:pattern value="[A-Z]{3}"/>'
         pytest.param(_PERCENT, '<xs:extension base="percent"/>', "-5000", False, id="extends-simple-type-below"),
         pytest.param(_PERCENT, '<xs:extension base="percent"/>', "abc", False, id="extends-simple-type-lexical"),
         pytest.param(
-            _PERCENT, f'<xs:restriction base="percent">{_TENTH}</xs:restriction>', "10", True, id="own-facet-met"
+            _PERCENT + _PERCENT_WITH_UNIT,
+            f'<xs:restriction base="measure">{_TENTH}</xs:restriction>',
+            "10",
+            True,
+            id="own-facet-met",
         ),
         pytest.param(
-            _PERCENT, f'<xs:restriction base="percent">{_TENTH}</xs:restriction>', "50", False, id="own-facet-broken"
+            _content_of("whole", "xs:int"),
+            f'<xs:restriction base="whole">{_TENTH}</xs:restriction>',
+            "50",
+            False,
+            id="builtin-base",
         ),
-        pytest.param(
-            _PERCENT, f'<xs:restriction base="percent">{_TENTH}</xs:restriction>', "-1", False, id="base-facet-broken"
-        ),
-        pytest.param("", f'<xs:restriction base="xs:int">{_TENTH}</xs:restriction>', "50", False, id="builtin-base"),
         pytest.param("", '<xs:extension base="xs:int"/>', " 50 ", True, id="builtin-base-whitespace"),
         pytest.param(
-            "", f'<xs:restriction base="xs:string">{_LOWER}</xs:restriction>', "bob", True, id="own-pattern-met"
+            _content_of("text", "xs:string"),
+            f'<xs:restriction base="text">{_LOWER}</xs:restriction>',
+            "bob",
+            True,
+            id="own-pattern-met",
         ),
         pytest.param(
-            "", f'<xs:restriction base="xs:string">{_LOWER}</xs:restriction>', "BOB!", False, id="own-pattern-broken"
+            _content_of("text", "xs:string"),
+            f'<xs:restriction base="text">{_LOWER}</xs:restriction>',
+            "BOB!",
+            False,
+            id="own-pattern-broken",
         ),
         pytest.param(_CURRENCY, '<xs:extension base="currency"/>', "USD", True, id="extends-enumeration-member"),
         pytest.param(_CURRENCY, '<xs:extension base="currency"/>', "XXX", False, id="extends-enumeration-other"),
@@ -6333,6 +6439,25 @@ def test_simple_content_keeps_the_facets_of_its_base(types: str, derivation: str
         f"<xs:simpleContent>{derivation}</xs:simpleContent></xs:complexType></xs:element></xs:schema>"
     )
     assert check(schema, f"<r>{value}</r>").valid is valid
+
+
+def test_simple_content_restriction_takes_the_content_of_its_inline_type() -> None:
+    # Structures 3.4.2 {content type} clause 1.1: starting from "the simple type definition corresponding to the
+    # <simpleType> among the [children] of <restriction>", "a simple type definition which restricts" it with the
+    # restriction's facets; 3.14.6 Type Derivation OK (Simple) 2.2.4 derives the inline type from the union base
+    # content through its member xs:int, so the union's enumeration is no facet of it
+    union_content = (
+        '<xs:simpleType name="u"><xs:union memberTypes="xs:int xs:string"/></xs:simpleType>'
+        '<xs:simpleType name="e"><xs:restriction base="u"><xs:enumeration value="1"/><xs:enumeration value="a"/>'
+        '</xs:restriction></xs:simpleType><xs:complexType name="b"><xs:simpleContent><xs:extension base="e"/>'
+        "</xs:simpleContent></xs:complexType>"
+    )
+    inline = '<xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType><xs:maxInclusive value="5"/>'
+    schema = XMLSchema(
+        f'<xs:schema {_XS}>{union_content}<xs:complexType name="d"><xs:simpleContent><xs:restriction base="b">'
+        f'{inline}</xs:restriction></xs:simpleContent></xs:complexType><xs:element name="r" type="d"/></xs:schema>'
+    )
+    assert [schema.is_valid(parse_xml(f"<r>{text}</r>")) for text in ("1", "2", "7", "a")] == [True, True, False, False]
 
 
 def test_simple_content_base_type_named_by_an_element() -> None:
@@ -6619,8 +6744,8 @@ def test_inline_simpletype_attribute() -> None:
 
 def test_simple_content_restriction() -> None:
     schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:simpleContent>'
-        '<xs:restriction base="xs:int"/></xs:simpleContent></xs:complexType></xs:element></xs:schema>'
+        f'<xs:schema {_XS}>{_content_of("whole", "xs:int")}<xs:element name="r"><xs:complexType><xs:simpleContent>'
+        '<xs:restriction base="whole"/></xs:simpleContent></xs:complexType></xs:element></xs:schema>'
     )
     assert xsd_ok(schema, "<r>42</r>")
     assert not xsd_ok(schema, "<r>x</r>")
@@ -7081,6 +7206,10 @@ def test_xsd_content_requires_a_derivation(kind: str, content: str) -> None:
             "</xs:{kind}></xs:complexType></xs:element></xs:appinfo>",
             id="appinfo-anonymous-type",
         ),
+        pytest.param(
+            '<xs:appinfo><xs:complexType name="t"><xs:{kind}><xs:extension/></xs:{kind}></xs:complexType></xs:appinfo>',
+            id="appinfo-extension-without-base",
+        ),
     ],
 )
 @pytest.mark.parametrize(
@@ -7354,13 +7483,73 @@ def test_attribute_form_default_qualified() -> None:
     assert xsd_ok(schema, '<r id="1"/>')
 
 
-def test_global_notation_is_ignored() -> None:
-    schema = (
-        f"<xs:schema {_XS}>"
-        '<xs:notation name="jpeg" public="image/jpeg"/>'
-        '<xs:element name="r" type="xs:string"/></xs:schema>'
-    )
+@pytest.mark.parametrize("notation", ['<xs:notation name="jpeg" public="image/jpeg"/>', '<xs:notation public="x"/>'])
+def test_global_notation_is_ignored(notation: str) -> None:
+    schema = f'<xs:schema {_XS}>{notation}<xs:element name="r" type="xs:string"/></xs:schema>'
     assert xsd_ok(schema, "<r>x</r>")
+
+
+def _notations(declared: str, enumerated: str, target: str = "") -> str:
+    return (
+        f"<xs:schema {_XS} {target}>{declared}<xs:simpleType name='d'><xs:restriction base='xs:NOTATION'>"
+        f"<xs:enumeration value='{enumerated}'/></xs:restriction></xs:simpleType><xs:element name='r'>"
+        "<xs:complexType><xs:attribute name='a' type='xs:NOTATION'/></xs:complexType></xs:element>"
+        "<xs:element name='v' type='xs:NOTATION'/></xs:schema>"
+    )
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(_notations("", "jpeg"), id="none-declared"),
+        pytest.param(_notations("<xs:notation name='png' public='png'/>", "jpeg"), id="another-declared"),
+        pytest.param(
+            _notations("<xs:notation name='jpeg' public='jpeg'/>", "jpeg", "targetNamespace='urn:t'"),
+            id="declared-in-the-target-namespace",
+        ),
+        pytest.param(
+            _notations("<xs:notation name='jpeg' public='jpeg'/>", "q:jpeg", "xmlns:q='urn:q'"), id="other-namespace"
+        ),
+    ],
+)
+def test_notation_enumeration_naming_no_declared_notation_is_refused(schema: str) -> None:
+    # Datatypes 3.2.19: "The value space of NOTATION is the set of QNames of notations declared in the current schema"
+    message = r"^simple type 'd' gives enumeration the value '(q:)?jpeg', which its base type does not allow$"
+    with pytest.raises(ValueError, match=message):
+        XMLSchema(schema)
+
+
+def test_fixed_value_naming_no_declared_notation_is_refused() -> None:
+    schema = f"<xs:schema {_XS}><xs:element name='v' type='xs:NOTATION' fixed='png'/></xs:schema>"
+    with pytest.raises(ValueError, match=r"^element 'v' has a fixed value its type does not allow$"):
+        XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    ("document", "valid"),
+    [
+        pytest.param("<r a='jpeg'/>", True, id="attribute-declared"),
+        pytest.param("<r a='png'/>", False, id="attribute-undeclared"),
+        pytest.param("<r xmlns:t='urn:t' a='t:jpeg'/>", False, id="attribute-other-namespace"),
+        pytest.param("<r a='t:jpeg'/>", False, id="attribute-unbound-prefix"),
+        pytest.param("<v>jpeg</v>", True, id="element-declared"),
+        pytest.param("<v>png</v>", False, id="element-undeclared"),
+    ],
+)
+def test_notation_value_names_a_declared_notation(document: str, *, valid: bool) -> None:
+    # Datatypes 3.2.19: "The value space of NOTATION is the set of QNames of notations declared in the current schema"
+    schema = XMLSchema(_notations("<xs:notation name='jpeg' public='jpeg'/>", "jpeg"))
+    assert schema.is_valid(parse_xml(document)) is valid
+
+
+def test_notation_value_in_the_target_namespace_names_its_notation() -> None:
+    schema = XMLSchema(
+        f"<xs:schema {_XS} targetNamespace='urn:t' xmlns:t='urn:t'><xs:notation name='jpeg' public='jpeg'/>"
+        "<xs:simpleType name='d'><xs:restriction base='xs:NOTATION'><xs:enumeration value='t:jpeg'/>"
+        "</xs:restriction></xs:simpleType><xs:element name='r' type='t:d'/></xs:schema>"
+    )
+    documents = ("<r xmlns='urn:t' xmlns:p='urn:t'>p:jpeg</r>", "<r xmlns='urn:t'>jpeg</r>")
+    assert [schema.is_valid(parse_xml(document)) for document in documents] == [True, True]
 
 
 def test_empty_attribute_value() -> None:
@@ -7620,13 +7809,94 @@ def test_restriction_base_in_annotation_content_is_not_checked(restriction: str)
     assert xsd_ok(schema, "<v>a</v>")
 
 
-def test_simple_content_extension_without_base() -> None:
+_COMPLEX_BASE: Final[str] = (
+    "an xs:restriction of simple content needs a complex type as its base; only an xs:extension of simple content"
+    " takes a simple type"
+)
+
+
+@pytest.mark.parametrize(
+    ("base", "inline", "message"),
+    [
+        pytest.param("xs:int", "", _COMPLEX_BASE, id="built-in"),
+        pytest.param("xs:int", _INLINE_STRING, _COMPLEX_BASE, id="built-in-with-an-inline-type"),
+        pytest.param("s", "", _COMPLEX_BASE, id="simple-type"),
+        pytest.param("xs:anySimpleType", "", _COMPLEX_BASE, id="any-simple-type"),
+        pytest.param(
+            "xs:anyType",
+            "",
+            "an xs:restriction of simple content with base xs:anyType needs an inline xs:simpleType",
+            id="any-type-without-an-inline-type",
+        ),
+    ],
+)
+def test_simple_content_restriction_of_no_complex_type_is_refused(base: str, inline: str, message: str) -> None:
+    # Structures 3.4.3 src-ct.2.1: the base is "a complex type definition whose {content type} is a simple type
+    # definition", with <restriction> one "whose {content type} is mixed and a particle which is emptiable", and "a
+    # simple type definition" "only if the <extension> alternative is also chosen"; 2.2: with a mixed base "there must
+    # be a <simpleType> among the [children] of <restriction>"
+    content = f'<xs:simpleContent><xs:restriction base="{base}">{inline}</xs:restriction></xs:simpleContent>'
     schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:simpleContent>'
-        '<xs:extension><xs:attribute name="u" type="xs:string"/></xs:extension>'
-        "</xs:simpleContent></xs:complexType></xs:element></xs:schema>"
+        f'<xs:schema {_XS}>{_restricts("s", "xs:int", "")}<xs:element name="v"><xs:complexType>{content}'
+        "</xs:complexType></xs:element></xs:schema>"
     )
-    assert xsd_ok(schema, '<r u="x">anything</r>')
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    "extension",
+    [
+        pytest.param('<xs:extension base="xs:anyType"/>', id="bare"),
+        pytest.param('<xs:extension base="xs:anyType"><xs:attribute name="u"/></xs:extension>', id="with-attribute"),
+    ],
+)
+def test_simple_content_extension_of_any_type_is_refused(extension: str) -> None:
+    # Structures 3.4.3 src-ct.2.1: the base is "a complex type definition whose {content type} is a simple type
+    # definition" or, "only if the <extension> alternative is also chosen, a simple type definition", and the ur-type
+    # has mixed content
+    content = f"<xs:simpleContent>{extension}</xs:simpleContent>"
+    message = r"^an xs:extension of simple content cannot extend xs:anyType, whose content is not simple$"
+    with pytest.raises(ValueError, match=message):
+        XMLSchema(
+            f'<xs:schema {_XS}><xs:element name="v"><xs:complexType>{content}</xs:complexType></xs:element></xs:schema>'
+        )
+
+
+def test_simple_content_restriction_of_any_type_takes_its_inline_type() -> None:
+    inline = '<xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType>'
+    content = f'<xs:simpleContent><xs:restriction base="xs:anyType">{inline}</xs:restriction></xs:simpleContent>'
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:element name="v"><xs:complexType>{content}</xs:complexType></xs:element></xs:schema>'
+    )
+    assert [schema.is_valid(parse_xml(f"<v>{text}</v>")) for text in ("5", "x")] == [True, False]
+
+
+@pytest.mark.parametrize(
+    "definitions",
+    [
+        pytest.param(
+            '<xs:element name="r"><xs:complexType><xs:simpleContent><xs:extension>'
+            '<xs:attribute name="u" type="xs:string"/></xs:extension></xs:simpleContent></xs:complexType></xs:element>',
+            id="simple-content",
+        ),
+        pytest.param(
+            '<xs:element name="r"><xs:complexType><xs:complexContent><xs:extension><xs:sequence>'
+            '<xs:element name="a" type="xs:string"/></xs:sequence></xs:extension></xs:complexContent></xs:complexType>'
+            "</xs:element>",
+            id="complex-content",
+        ),
+        pytest.param(
+            '<xs:complexType name="t"><xs:complexContent><xs:extension/></xs:complexContent></xs:complexType>',
+            id="named-type",
+        ),
+    ],
+)
+def test_extension_without_base_is_refused(definitions: str) -> None:
+    # the schema for schemas gives xs:extensionType <xs:attribute name="base" type="xs:QName" use="required"/>, and
+    # Structures 3.4.2 writes <extension base = QName>: an extension names the type it extends
+    with pytest.raises(ValueError, match=r"^an xs:extension needs a base attribute naming the type it extends$"):
+        XMLSchema(f"<xs:schema {_XS}>{definitions}</xs:schema>")
 
 
 def test_xsd_attribute_no_type() -> None:
@@ -7635,15 +7905,6 @@ def test_xsd_attribute_no_type() -> None:
         '<xs:attribute name="a"/></xs:complexType></xs:element></xs:schema>'
     )
     assert xsd_ok(schema, '<r a="anything"/>')
-
-
-def test_extension_without_base_attr() -> None:
-    schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:complexContent>'
-        '<xs:extension><xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence></xs:extension>'
-        "</xs:complexContent></xs:complexType></xs:element></xs:schema>"
-    )
-    assert xsd_ok(schema, "<r><a>x</a></r>")
 
 
 @pytest.mark.parametrize(
@@ -7754,8 +8015,8 @@ def test_xsd_group_without_ref_inside_a_redefined_group_raises() -> None:
             id="extension",
         ),
         pytest.param(
-            '<xs:complexType name="t"><xs:simpleContent><xs:restriction base="xs:anyType"><xs:attributeGroup/>'
-            "</xs:restriction></xs:simpleContent></xs:complexType>",
+            '<xs:complexType name="t"><xs:simpleContent><xs:restriction base="xs:anyType">'
+            f"{_INLINE_STRING}<xs:attributeGroup/></xs:restriction></xs:simpleContent></xs:complexType>",
             id="simple-content-restriction",
         ),
     ],
@@ -8227,8 +8488,8 @@ def test_list_and_union_types_by_name(facet_schema: Callable[[str], XMLSchema], 
 def test_inline_variety_cannot_replace_atomic_content(definition: str, base: str, inline: str) -> None:
     with pytest.raises(ValueError, match="inline list or union cannot restrict atomic simple content"):
         XMLSchema(
-            f'<xs:schema {_XS}>{definition}<xs:element name="t"><xs:complexType><xs:simpleContent>'
-            f'<xs:restriction base="{base}"><xs:simpleType>{inline}</xs:simpleType>'
+            f'<xs:schema {_XS}>{definition}{_content_of("held", base)}<xs:element name="t"><xs:complexType>'
+            f'<xs:simpleContent><xs:restriction base="held"><xs:simpleType>{inline}</xs:simpleType>'
             "</xs:restriction></xs:simpleContent></xs:complexType></xs:element></xs:schema>"
         )
 
@@ -8236,7 +8497,8 @@ def test_inline_variety_cannot_replace_atomic_content(definition: str, base: str
 def test_inline_restriction_of_list_content() -> None:
     schema = XMLSchema(
         f'<xs:schema {_XS}><xs:simpleType name="values"><xs:list itemType="xs:int"/></xs:simpleType>'
-        '<xs:element name="t"><xs:complexType><xs:simpleContent><xs:restriction base="values">'
+        f'{_content_of("held", "values")}<xs:element name="t"><xs:complexType><xs:simpleContent>'
+        '<xs:restriction base="held">'
         '<xs:simpleType><xs:restriction base="values"><xs:length value="2"/></xs:restriction></xs:simpleType>'
         "</xs:restriction></xs:simpleContent></xs:complexType></xs:element></xs:schema>"
     )
@@ -8499,6 +8761,13 @@ _NESTED_TOO_DEEP: Final[str] = "simple type nests xs:list and xs:union definitio
             f'<xs:simpleType name="t"><xs:list itemType="xs:int">{_AUTO}</xs:list></xs:simpleType>',
             "xs:list requires one item type",
             id="list-with-named-and-inline-item-type",
+        ),
+        # Structures 3.14.6 cos-st-restricts.2.1: "The {item type definition} must have a {variety} of atomic or
+        # union", and 3.14.7 gives anySimpleType the {variety} absent
+        pytest.param(
+            '<xs:simpleType name="t"><xs:list itemType="xs:anySimpleType"/></xs:simpleType>',
+            "xs:list cannot take xs:anySimpleType as its item type, which has no variety; name an atomic or union type",
+            id="list-of-any-simple-type",
         ),
         pytest.param(
             '<xs:simpleType name="t"><xs:union memberTypes=" "><xs:annotation/></xs:union></xs:simpleType>',
@@ -10159,6 +10428,25 @@ _UPA_WILDCARD: Final[str] = "a wildcard and an element particle can both take el
 _UPA_WILDCARDS: Final[str] = "wildcards of namespace '{}' and '{}' can both take an element of the same namespace"
 _UPA_UNREACHED: Final[str] = '<xs:element name="a" minOccurs="0"/>{}<xs:element name="a"/>'
 _UPA_GROUP_A: Final[str] = '<xs:group name="g"><xs:sequence><xs:element name="a"/></xs:sequence></xs:group>'
+# after <d/><d/> the rounds may be one or two in, so a c after them may start a round or follow the rounds
+_UPA_ROUNDS_THAT_END_APART: Final[str] = (
+    '<xs:sequence minOccurs="2" maxOccurs="2"><xs:element name="c" minOccurs="0"/><xs:element name="d" maxOccurs="2"/>'
+    "</xs:sequence>"
+)
+
+
+def _upa_doubled_groups(depth: int) -> str:
+    # each group holds the one below twice, so the model reaches 2 ** depth copies of its one particle
+    return "".join([
+        '<xs:group name="g0"><xs:sequence><xs:element name="a"/></xs:sequence></xs:group>',
+        *(
+            f'<xs:group name="g{level}"><xs:sequence><xs:group ref="g{level - 1}" minOccurs="0"/>'
+            f'<xs:group ref="g{level - 1}"/></xs:sequence></xs:group>'
+            for level in range(1, depth + 1)
+        ),
+    ])
+
+
 _UPA_AMBIGUOUS_GROUP: Final[str] = (
     '<xs:group name="g"><xs:sequence><xs:element name="a" minOccurs="0"/><xs:element name="a"/></xs:sequence>'
     "</xs:group>"
@@ -10577,6 +10865,76 @@ _UPA_SMALL_HEADS: Final[str] = (
             _UPA_WILDCARDS.format("urn:x", "urn:y urn:x"),
             id="extension-wildcard-after-a-wildcard-in-counted-rounds",
         ),
+        pytest.param(
+            "",
+            f'<xs:sequence>{_UPA_ROUNDS_THAT_END_APART}<xs:element name="c"/></xs:sequence>',
+            _UPA_ELEMENT.format("c"),
+            id="counted-rounds-that-end-after-different-children",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:sequence minOccurs="2" maxOccurs="2"><xs:element name="c" minOccurs="0"/>'
+            '<xs:element name="x" minOccurs="0" maxOccurs="0"/><xs:element name="d" maxOccurs="2"/></xs:sequence>'
+            '<xs:element name="c"/></xs:sequence>',
+            _UPA_ELEMENT.format("c"),
+            id="counted-rounds-that-end-apart-around-a-particle-that-never-occurs",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="c" minOccurs="0"/><xs:element name="d" maxOccurs="2"/>'
+            "</xs:sequence></xs:group>",
+            '<xs:sequence><xs:group ref="g" minOccurs="2" maxOccurs="2"/><xs:element name="c"/></xs:sequence>',
+            _UPA_ELEMENT.format("c"),
+            id="counted-group-whose-rounds-end-after-different-children",
+        ),
+        pytest.param(
+            f'<xs:complexType name="b">{_UPA_ROUNDS_THAT_END_APART}</xs:complexType>',
+            '<xs:complexContent><xs:extension base="b"><xs:sequence><xs:element name="c"/></xs:sequence>'
+            "</xs:extension></xs:complexContent>",
+            _UPA_ELEMENT.format("c"),
+            id="extension-after-counted-rounds-that-end-after-different-children",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:sequence minOccurs="2" maxOccurs="2"><xs:any namespace="urn:x" processContents="skip"'
+            ' minOccurs="0"/><xs:element name="d" maxOccurs="2"/></xs:sequence><xs:any namespace="urn:x"'
+            ' processContents="skip"/></xs:sequence>',
+            _UPA_WILDCARDS.format("urn:x", "urn:x"),
+            id="wildcard-after-counted-rounds-that-end-after-different-children",
+        ),
+        pytest.param(
+            _UPA_GROUP_A,
+            '<xs:choice><xs:sequence><xs:group ref="g"/><xs:element name="c"/></xs:sequence><xs:sequence>'
+            '<xs:group ref="g"/><xs:element name="c"/></xs:sequence></xs:choice>',
+            _UPA_ELEMENT.format("c"),
+            id="group-twice-after-the-same-children",
+        ),
+        pytest.param(
+            _UPA_GROUP_A,
+            '<xs:sequence><xs:group ref="g" minOccurs="0"/><xs:group ref="g"/><xs:element name="a" minOccurs="0"/>'
+            "</xs:sequence>",
+            _UPA_ELEMENT.format("a"),
+            id="optional-group-then-the-same-group",
+        ),
+        pytest.param(
+            f'{_UPA_GROUP_A}<xs:group name="h"><xs:sequence><xs:group ref="g" minOccurs="0"/></xs:sequence></xs:group>',
+            '<xs:sequence><xs:group ref="h"/><xs:group ref="g"/><xs:element name="a" minOccurs="0"/></xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="group-twice-through-another-group",
+        ),
+        pytest.param(
+            f'{_UPA_GROUP_A}<xs:complexType name="b"><xs:sequence><xs:group ref="g" minOccurs="0"/></xs:sequence>'
+            "</xs:complexType>",
+            '<xs:complexContent><xs:extension base="b"><xs:sequence><xs:group ref="g"/>'
+            '<xs:element name="a" minOccurs="0"/></xs:sequence></xs:extension></xs:complexContent>',
+            _UPA_ELEMENT.format("a"),
+            id="group-twice-through-the-base",
+        ),
+        pytest.param(
+            _upa_doubled_groups(3),
+            f'<xs:sequence><xs:group ref="g3"/>{_UPA_ROUNDS_THAT_END_APART}<xs:element name="c"/></xs:sequence>',
+            _UPA_ELEMENT.format("c"),
+            id="counted-rounds-that-end-after-different-children-after-doubled-groups",
+        ),
     ],
 )
 def test_unique_particle_attribution_refuses(definitions: str, content: str, clash: str) -> None:
@@ -10921,6 +11279,56 @@ def test_unique_particle_attribution_names_the_element_of_an_anonymous_type(body
             "</xs:complexType>",
             "<d/>",
             id="counted-element-before-a-wildcard-that-takes-nothing",
+        ),
+        pytest.param(
+            f'<xs:complexType name="c"><xs:sequence>{_UPA_ROUNDS_THAT_END_APART}<xs:element name="e"/></xs:sequence>'
+            "</xs:complexType>",
+            "<d/><d/><c/><d/><e/>",
+            id="counted-rounds-that-end-after-different-children-before-another-name",
+        ),
+        pytest.param(
+            f'<xs:complexType name="c">{_UPA_ROUNDS_THAT_END_APART}</xs:complexType>',
+            "<d/><d/><c/><d/>",
+            id="counted-rounds-that-end-after-different-children",
+        ),
+        pytest.param(
+            f'<xs:complexType name="c"><xs:sequence>{_UPA_ROUNDS_THAT_END_APART}<xs:any namespace=""'
+            ' processContents="skip" minOccurs="0"/><xs:element name="e"/></xs:sequence></xs:complexType>',
+            "<d/><d/><c/><d/><e/>",
+            id="counted-rounds-that-end-after-different-children-before-a-wildcard-that-takes-nothing",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence minOccurs="2" maxOccurs="2"><xs:sequence>'
+            '<xs:element name="c" minOccurs="0"/><xs:element name="d" minOccurs="0"/></xs:sequence></xs:sequence>'
+            "</xs:complexType>",
+            "<c/><d/><c/>",
+            id="counted-rounds-of-a-sequence-that-may-take-nothing",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence><xs:sequence maxOccurs="2"/><xs:element name="a"/></xs:sequence>'
+            "</xs:complexType>",
+            "<a/>",
+            id="counted-rounds-of-an-empty-sequence-before-a-name",
+        ),
+        pytest.param(
+            f'{_UPA_GROUP_A}<xs:complexType name="c"><xs:choice><xs:sequence><xs:group ref="g"/><xs:element name="c"/>'
+            '</xs:sequence><xs:sequence><xs:group ref="g"/><xs:element name="e"/></xs:sequence></xs:choice>'
+            "</xs:complexType>",
+            "<a/><e/>",
+            id="group-twice-before-different-names",
+        ),
+        pytest.param(
+            f'{_UPA_GROUP_A}<xs:complexType name="c"><xs:sequence><xs:group ref="g" minOccurs="0"/>'
+            '<xs:group ref="g"/></xs:sequence></xs:complexType>',
+            "<a/><a/>",
+            id="optional-group-then-the-same-group",
+        ),
+        pytest.param(
+            f'{_UPA_GROUP_A}<xs:group name="h"><xs:sequence><xs:element name="c"/></xs:sequence></xs:group>'
+            '<xs:complexType name="c"><xs:sequence><xs:group ref="g" minOccurs="0"/><xs:group ref="h"/>'
+            '<xs:element name="a" minOccurs="0"/></xs:sequence></xs:complexType>',
+            "<a/><c/><a/>",
+            id="two-groups-then-a-name-of-the-first",
         ),
     ],
 )
@@ -11445,6 +11853,71 @@ def test_unique_particle_attribution_stops_past_the_schema_allowance(definitions
     assert not schema.validate(parse_xml("<r><a/><a/><a/></r>")).valid
 
 
+_UPA_ROUNDS_CLASH: Final[str] = (
+    f'<xs:complexType name="rounds"><xs:sequence>{_UPA_ROUNDS_THAT_END_APART}<xs:element name="c"/></xs:sequence>'
+    "</xs:complexType>"
+)
+
+
+def test_unique_particle_attribution_gives_up_the_search_of_a_model_past_its_allowance() -> None:
+    # the search for a clash between two places of one particle has an allowance per model: the ambiguous model past
+    # it compiles, and the search still refuses the model after it
+    message = "the content model of complex type 'rounds' is ambiguous: two particles can take element 'c'"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}"):
+        XMLSchema(_xsd(f"{_upa_wide_rounds('wide', 2000, 'c')}{_UPA_ROUNDS_CLASH}"))
+
+
+def _upa_wide_rounds(name: str, count: int, last: str) -> str:
+    # a repeated choice of `count` names gives the search `count` states of `count` names each before the rounds
+    names = "".join(f'<xs:element name="e{index}"/>' for index in range(count))
+    return (
+        f'<xs:complexType name="{name}"><xs:sequence><xs:choice maxOccurs="unbounded">{names}</xs:choice>'
+        f'{_UPA_ROUNDS_THAT_END_APART}<xs:element name="{last}"/></xs:sequence></xs:complexType>'
+    )
+
+
+def test_unique_particle_attribution_gives_up_the_search_of_a_model_whose_groups_expand_past_its_allowance() -> None:
+    # the search builds the model with its groups in place within the allowance of a model the schema's size: 2,048
+    # copies of a group's particle are past it, where three levels of doubled groups are refused
+    schema = XMLSchema(
+        _xsd(
+            f'{_upa_doubled_groups(11)}<xs:complexType name="c"><xs:sequence><xs:group ref="g11"/>'
+            f'{_UPA_ROUNDS_THAT_END_APART}<xs:element name="c"/></xs:sequence></xs:complexType>'
+            '<xs:element name="r" type="c"/>'
+        )
+    )
+    assert schema.validate(parse_xml("<r><a/><d/><c/><d/><c/></r>")).valid
+
+
+@pytest.mark.parametrize(
+    "spending",
+    [
+        pytest.param(
+            "".join(_upa_wide_rounds(f"wide{index}", 300, "x") for index in range(40)), id="searches-of-wide-models"
+        ),
+        pytest.param(
+            "".join([
+                *(
+                    f'<xs:group name="g{index}"><xs:sequence><xs:element name="e{index}"/></xs:sequence></xs:group>'
+                    for index in range(1000)
+                ),
+                '<xs:group name="h"><xs:sequence>',
+                *(f'<xs:group ref="g{index}"/>' for index in range(1000)),
+                "</xs:sequence></xs:group>",
+                *(f'<xs:complexType name="t{index}"><xs:group ref="h"/></xs:complexType>' for index in range(1000)),
+            ]),
+            id="types-that-each-reach-a-thousand-groups",
+        ),
+    ],
+)
+def test_unique_particle_attribution_stops_searching_past_the_schema_allowance(spending: str) -> None:
+    # the searches, and the checks of which groups a model reaches twice, share one allowance over the schema: past it
+    # an ambiguous model that needs two places of one particle compiles, while the check of one place at a time still
+    # refuses the model after it
+    with pytest.raises(ValueError, match=r"^the content model of complex type 'clash' is ambiguous"):
+        XMLSchema(_xsd(f"{spending}{_UPA_ROUNDS_CLASH}{_UPA_CLASH}"))
+
+
 def test_unique_particle_attribution_gives_up_on_a_model_in_linear_time(work_steps: WorkSteps) -> None:
     work_steps.assert_linear(
         lambda depth: partial(XMLSchema, _xsd(f'<xs:complexType name="deep">{_upa_nested(depth)}</xs:complexType>')),
@@ -11814,15 +12287,6 @@ _ANNOTATED_GROUP: Final[str] = (
         pytest.param(_EMPTY_COMPLEX_CONTENT, "<r/>", True, id="named-type-empty-complex-content"),
         pytest.param(_EMPTY_COMPLEX_CONTENT, "<r><x/></r>", False, id="named-type-empty-complex-content-child"),
         pytest.param(
-            f'<xs:schema {_XS}><xs:complexType name="t"><xs:complexContent><xs:extension>'
-            '<xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence>'
-            "</xs:extension></xs:complexContent></xs:complexType>"
-            '<xs:element name="r" type="t"/></xs:schema>',
-            "<r><a>x</a></r>",
-            True,
-            id="named-type-extension-without-base",
-        ),
-        pytest.param(
             f'<xs:schema {_XS}><xs:group name="g"><!-- model --><xs:sequence>'
             '<xs:element name="x" type="xs:string"/></xs:sequence></xs:group>'
             '<xs:element name="r"><xs:complexType><xs:group ref="g"/></xs:complexType></xs:element></xs:schema>',
@@ -11831,7 +12295,7 @@ _ANNOTATED_GROUP: Final[str] = (
             id="group-definition-with-a-comment-child",
         ),
         pytest.param(
-            f'<xs:schema {_XS}><xs:attributeGroup name="g"><xs:complexContent><xs:extension>'
+            f'<xs:schema {_XS}><xs:attributeGroup name="g"><xs:complexContent><xs:extension base="xs:anyType">'
             '<xs:attributeGroup ref="g"/></xs:extension></xs:complexContent></xs:attributeGroup>'
             '<xs:element name="r"><xs:complexType><xs:attributeGroup ref="g"/></xs:complexType></xs:element>'
             "</xs:schema>",
@@ -11857,9 +12321,9 @@ _ANNOTATED_GROUP: Final[str] = (
             id="type-second-content-child-not-followed",
         ),
         pytest.param(
-            f'<xs:schema {_XS}><xs:complexType name="T"><xs:complexContent><xs:extension base="xs:anyType">'
+            f'<xs:schema {_XS}><xs:complexType name="T"><xs:complexContent><xs:restriction base="xs:anyType">'
             '<xs:complexContent><xs:extension base="T"/></xs:complexContent>'
-            "</xs:extension></xs:complexContent></xs:complexType>"
+            "</xs:restriction></xs:complexContent></xs:complexType>"
             '<xs:element name="r" type="T"/></xs:schema>',
             "<r/>",
             True,
@@ -12026,7 +12490,6 @@ def test_xsd_compile_rejects_unresolved_type_and_nameless_global(declarations: s
     ("type_name", "value"),
     [
         pytest.param("anyType", "plain", id="anyType"),
-        pytest.param("NOTATION", "xs:known", id="notation-name"),
         pytest.param("ID", "known", id="id"),
         pytest.param("ENTITY", "known", id="entity"),
         pytest.param("ENTITIES", "known other", id="entities"),
@@ -12282,6 +12745,55 @@ def test_fixed_value_equivalent_spellings(kind: str, fixed: str, value: str) -> 
 def test_fixed_attribute_rejects_invalid_or_different_values(kind: str, fixed: str, value: str) -> None:
     schema = XMLSchema(_repeated_schema(f'<xs:attribute name="a" type="xs:{kind}" fixed="{fixed}"/>'))
     assert not schema.is_valid(parse_xml(f'<r a="{value}"/>'))
+
+
+@pytest.mark.parametrize(
+    ("kind", "fixed", "values"),
+    [
+        pytest.param("ints", "1 2", ("01 +2", " 1  2 ", "1 3", "1"), id="list"),
+        pytest.param("short", "1 2", ("+1 02", "1  2", "2 1", "1 2 3"), id="restricted-list"),
+        pytest.param("either", "1", ("01", "+1", "2", "2020-01-01"), id="union"),
+        pytest.param("either", "2020-01-01Z", ("2020-01-01+00:00", " 2020-01-01Z", "2020-01-01", "1"), id="union-date"),
+        pytest.param("names", "p:a b", ("q:a b", "q:a  b", "a b", "q:b"), id="list-of-qnames"),
+        pytest.param("ids", "a b", ("a  b", " a b", "b a", "a"), id="list-of-idrefs"),
+    ],
+)
+def test_fixed_list_and_union_compare_values(kind: str, fixed: str, values: tuple[str, ...]) -> None:
+    # Structures 3.3.4 clause 5.2.2.2.2: "the actual value of the item must match the canonical lexical representation
+    # of the {value constraint} value", and 3.2.4 Attribute Locally Valid clause 4: "The item's actual value must match
+    # the value of the {value constraint}"; an actual value is a value of the type's value space (3.1.4)
+    declaration = f'type="{kind}" fixed="{fixed}"'
+    varieties = (
+        '<xs:simpleType name="ints"><xs:list itemType="xs:int"/></xs:simpleType><xs:simpleType name="short">'
+        '<xs:restriction base="ints"><xs:maxLength value="3"/></xs:restriction></xs:simpleType>'
+        '<xs:simpleType name="either"><xs:union memberTypes="xs:int xs:date"/></xs:simpleType>'
+        '<xs:simpleType name="names"><xs:list itemType="xs:QName"/></xs:simpleType>'
+        '<xs:simpleType name="ids"><xs:list itemType="xs:IDREF"/></xs:simpleType>'
+    )
+    schema = XMLSchema(
+        f'<xs:schema {_XS} xmlns:p="urn:p">{varieties}<xs:element name="r"><xs:complexType><xs:sequence>'
+        f'<xs:element name="v" minOccurs="0" {declaration}/><xs:element name="i" type="xs:ID" minOccurs="0" '
+        f'maxOccurs="2"/></xs:sequence><xs:attribute name="a" {declaration}/></xs:complexType></xs:element></xs:schema>'
+    )
+    # the IDs the list of IDREFs names, which every other type ignores
+    ids = "<i>a</i><i>b</i>"
+    documents = [
+        document
+        for value in values
+        for document in (f"<r xmlns:q='urn:p' a='{value}'>{ids}</r>", f"<r xmlns:q='urn:p'><v>{value}</v>{ids}</r>")
+    ]
+    assert [schema.is_valid(parse_xml(document)) for document in documents] == [True] * 4 + [False] * 4
+
+
+def test_fixed_list_against_an_xsi_type_its_fixed_value_breaks() -> None:
+    # the xsi:type takes one item, so the fixed value of two is no value of it and the single item cannot equal it
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:simpleType name="ints"><xs:list itemType="xs:int"/></xs:simpleType>'
+        '<xs:simpleType name="one"><xs:restriction base="ints"><xs:length value="1"/></xs:restriction></xs:simpleType>'
+        '<xs:element name="r" type="ints" fixed="1 2"/></xs:schema>'
+    )
+    documents = (f'<r {_XSI} xsi:type="one">1</r>', f'<r {_XSI} xsi:type="one">01 2</r>', "<r>01 2</r>")
+    assert [schema.is_valid(parse_xml(document)) for document in documents] == [False, False, True]
 
 
 def test_duplicate_ids_take_linear_steps(work_steps: WorkSteps) -> None:
@@ -12650,10 +13162,13 @@ def _restricted_content(name: str, base: str, content: str) -> str:
             "the simple content of complex type 'd'",
             id="simple-content-extending-it-restated",
         ),
+        # the check meets d before a; the type its inline type restricts is refused, not the simple content it gives
         pytest.param(
-            _restricted_content("d", "xs:anySimpleType", ""),
-            "the simple content of complex type 'd'",
-            id="simple-content-naming-it",
+            _ANY_SIMPLE_CONTENT
+            + _restricted_content("d", "c", '<xs:simpleType><xs:restriction base="a"/></xs:simpleType>')
+            + _restricts("a", "xs:anySimpleType", ""),
+            "simple type 'a'",
+            id="simple-content-inline-type",
         ),
     ],
 )
@@ -12661,6 +13176,26 @@ def test_restriction_of_any_simple_type_is_refused(types: str, subject: str) -> 
     # Structures 3.14.1: the simple ur-type definition must not be named as the base type definition of any atomic
     # type; cos-st-restricts.1.1 asks an atomic type's base to be atomic or primitive
     with pytest.raises(ValueError, match=f"^{subject} restricts xs:anySimpleType; restrict a primitive type"):
+        XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
+@pytest.mark.parametrize(
+    "types",
+    [
+        pytest.param(_restricts("d", "xs:anyType", ""), id="named"),
+        pytest.param(_restricts("d", "xs:string", "") + _restricts("e", "xs:anyType", ""), id="after-a-valid-type"),
+        pytest.param(
+            '<xs:simpleType name="d"><xs:list><xs:simpleType><xs:restriction base="xs:anyType"/></xs:simpleType>'
+            "</xs:list></xs:simpleType>",
+            id="inline-item-type",
+        ),
+    ],
+)
+def test_simple_type_restriction_of_any_type_is_refused(types: str) -> None:
+    # Structures 3.14.6 st-props-correct.2: "it must be possible to reach a built-in primitive datatype or the simple
+    # ur-type definition by repeatedly following the {base type definition}"; xs:anyType is the complex ur-type
+    message = r"^a simple type cannot restrict xs:anyType, which is a complex type; restrict a primitive type such as"
+    with pytest.raises(ValueError, match=message):
         XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
 
 
@@ -13044,6 +13579,44 @@ def test_attribute_use_against_a_fixed_value_its_type_refuses_reports_the_declar
         XMLSchema(schema)
 
 
+def _referenced(use: str, declaration: str = "") -> str:
+    return (
+        f'<xs:schema {_XS} xmlns:p="urn:p"><xs:attribute name="a" {declaration}/><xs:element name="r">'
+        f'<xs:complexType><xs:attribute ref="a" {use}/></xs:complexType></xs:element></xs:schema>'
+    )
+
+
+@pytest.mark.parametrize(
+    ("schema", "documents"),
+    [
+        pytest.param(
+            _referenced('fixed="x"'), ('<r a="x"/>', '<r a="y"/>', "<r/>"), id="reference-fixes-a-free-declaration"
+        ),
+        pytest.param(
+            _referenced('fixed="x"', 'fixed="x"'), ('<r a="x"/>', '<r a="y"/>', "<r/>"), id="both-fix-one-value"
+        ),
+        pytest.param(_referenced("", 'fixed="x"'), ('<r a="x"/>', '<r a="y"/>', "<r/>"), id="declaration-fixes-it"),
+        pytest.param(
+            _referenced('fixed=" +01 "', 'type="xs:int"'),
+            ('<r a="1"/>', '<r a="2"/>', "<r/>"),
+            id="reference-fixes-a-value-of-its-type",
+        ),
+        # the reference's value is a QName of the schema, whose prefix resolves where the reference writes it
+        pytest.param(
+            _referenced('fixed="p:x"', 'type="xs:QName"'),
+            ('<r xmlns:q="urn:p" a="q:x"/>', '<r xmlns:p="urn:q" a="p:x"/>', "<r/>"),
+            id="reference-fixes-a-qname",
+        ),
+    ],
+)
+def test_attribute_reference_keeps_its_own_fixed_value(schema: str, documents: tuple[str, ...]) -> None:
+    # Structures 3.5.4 Attribute Locally Valid (Use): the value "must match the canonical lexical representation of the
+    # attribute use's {value constraint} value, if it is present and fixed"; 3.2.2 gives an attribute use made from a
+    # reference the {value constraint} its fixed [attribute] states
+    compiled = XMLSchema(schema)
+    assert [compiled.is_valid(parse_xml(document)) for document in documents] == [True, False, True]
+
+
 def test_value_constraint_check_out_of_pattern_steps_counts_as_valid() -> None:
     # the check cannot tell, so the value stands, and the next value is still checked
     pattern = _restricts("p", "xs:string", '<xs:pattern value="(b?){300000}"/>')
@@ -13104,6 +13677,36 @@ def test_fixed_value_of_an_untyped_element_read_by_xsi_type(
         pytest.param('<xs:element ref="r" default="a"/>', id="element-ref-default"),
         pytest.param('<xs:group name="g"/>', id="group-without-model"),
         pytest.param(_restricts("a", "xs:anySimpleType", ""), id="restriction-of-any-simple-type"),
+        pytest.param(
+            '<xs:complexType name="z"><xs:simpleContent><xs:restriction base="xs:int"/></xs:simpleContent>'
+            "</xs:complexType>",
+            id="simple-content-restriction-of-a-simple-type",
+        ),
+        pytest.param(
+            '<xs:simpleType name="z"><xs:list itemType="xs:anySimpleType"/></xs:simpleType>',
+            id="list-of-any-simple-type",
+        ),
+        pytest.param(_restricts("z", "xs:anyType", ""), id="simple-type-restriction-of-any-type"),
+        pytest.param(
+            '<xs:complexType name="z"><xs:simpleContent><xs:extension base="xs:anyType"/></xs:simpleContent>'
+            "</xs:complexType>",
+            id="simple-content-extension-of-any-type",
+        ),
+        pytest.param(
+            '<xs:complexType name="z"><xs:complexContent><xs:extension/></xs:complexContent></xs:complexType>',
+            id="extension-without-base",
+        ),
+        pytest.param(
+            '<xs:complexType name="z"><xs:complexContent><xs:extension base="xs:anyType"><xs:length value="1"/>'
+            "</xs:extension></xs:complexContent></xs:complexType>",
+            id="complex-content-extension-holding-a-facet",
+        ),
+        pytest.param(
+            '<xs:element name="z"><xs:simpleType><xs:restriction><xs:simpleType><xs:restriction base="xs:int">'
+            '<xs:maxInclusive value="5" fixed="true"/></xs:restriction></xs:simpleType><xs:maxInclusive value="4"/>'
+            "</xs:restriction></xs:simpleType></xs:element>",
+            id="bound-its-inline-base-fixes",
+        ),
     ],
 )
 def test_schema_checks_skip_annotation_content(content: str, holder: str) -> None:
@@ -13451,6 +14054,52 @@ _NOTATION_LISTED: Final[str] = _restricts("m", "xs:NOTATION", '<xs:enumeration v
 def test_qname_fixed_value_matches_by_expanded_name(declaration: str, document: str, *, valid: bool) -> None:
     # Structures 3.3.4 clause 5.2.2.2.2 and 3.2.4 au-props-correct: a fixed value is matched in the value space
     assert check(f'<xs:schema {_XS} xmlns:p="urn:x">{declaration}</xs:schema>', document).valid is valid
+
+
+@pytest.mark.parametrize(
+    ("document", "valid"),
+    [
+        pytest.param("<r><v>p:a</v></r>", False, id="element-unbound"),
+        pytest.param("<r xmlns:p='urn:p'><v>p:a</v></r>", True, id="element-bound"),
+        pytest.param("<r><v>a</v></r>", True, id="element-unprefixed"),
+        pytest.param("<r><v>xml:a</v></r>", True, id="element-xml-prefix"),
+        pytest.param("<r a='p:a'/>", False, id="attribute-unbound"),
+        pytest.param("<r xmlns:p='urn:p' a='p:a'/>", True, id="attribute-bound"),
+        pytest.param("<r><l>b p:a</l></r>", False, id="list-item-unbound"),
+        pytest.param("<r xmlns:p='urn:p'><l>b p:a</l></r>", True, id="list-item-bound"),
+        pytest.param("<r><u>p:a</u></r>", True, id="union-string-member-takes-it"),
+        pytest.param("<r><q>p:a</q></r>", False, id="union-of-qnames-only"),
+    ],
+)
+def test_qname_value_needs_its_prefix_bound(document: str, *, valid: bool) -> None:
+    # Datatypes 3.2.18: "The value space of QName is the set of tuples {namespace name, local part}", and the mapping to
+    # it "requires a namespace declaration to be in scope for the context in which QName is used"
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:simpleType name="l"><xs:list itemType="xs:QName"/></xs:simpleType>'
+        '<xs:simpleType name="u"><xs:union memberTypes="xs:QName xs:string"/></xs:simpleType>'
+        '<xs:simpleType name="q"><xs:union memberTypes="xs:QName"/></xs:simpleType><xs:element name="r">'
+        '<xs:complexType><xs:sequence><xs:element name="v" type="xs:QName" minOccurs="0"/>'
+        '<xs:element name="l" type="l" minOccurs="0"/><xs:element name="u" type="u" minOccurs="0"/>'
+        '<xs:element name="q" type="q" minOccurs="0"/></xs:sequence><xs:attribute name="a" type="xs:QName"/>'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert schema.is_valid(parse_xml(document)) is valid
+
+
+def test_qname_value_with_an_unbound_prefix_reports_it() -> None:
+    schema = XMLSchema(f'<xs:schema {_XS}><xs:element name="r" type="xs:QName"/></xs:schema>')
+    assert [error.message for error in schema.validate(parse_xml("<r>p:a</r>")).errors] == [
+        "value 'p:a' has a prefix bound to no namespace"
+    ]
+
+
+def test_list_default_with_an_unbound_prefix_is_refused() -> None:
+    schema = (
+        f'<xs:schema {_XS}><xs:simpleType name="l"><xs:list itemType="xs:QName"/></xs:simpleType>'
+        '<xs:element name="r" type="l" default="a p:b"/></xs:schema>'
+    )
+    with pytest.raises(ValueError, match=r"^element 'r' has a default value its type does not allow$"):
+        XMLSchema(schema)
 
 
 def test_qname_enumeration_restated_under_another_prefix_compiles() -> None:
