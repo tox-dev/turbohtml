@@ -3451,10 +3451,11 @@ static int md_in_result_fence(md_ctx *ctx) {
 }
 
 /* Write an element's text as a code span. block marks a code block written inline,
-   whose final newline ends its last line and draws nothing, as md_render_pre drops it. */
+   whose final newline ends its last line and draws nothing, as md_render_pre drops it;
+   a break there ends the line as that newline does. */
 static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
     sbuf content = {0};
-    md_collect_code_text(ctx->tree, node, &content, ' ');
+    md_collect_code_text(ctx->tree, node, &content, block ? '\n' : ' ');
     if (content.failed) {         /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         ctx->out.failed = 1;      /* GCOVR_EXCL_LINE: allocation-failure path */
         PyMem_Free(content.data); /* GCOVR_EXCL_LINE: allocation-failure path */

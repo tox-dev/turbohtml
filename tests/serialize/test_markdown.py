@@ -342,6 +342,9 @@ def test_image_url_whitespace_without_optional_attributes() -> None:
         pytest.param("<h2>a<p>b</p>c</h2>", "## a b c", id="heading-block-edges-read-as-spaces"),
         pytest.param("<h2><div>a</div><div>b</div></h2>", "## a b", id="heading-sibling-blocks-join"),
         pytest.param("<h1><pre>x\n</pre></h1>", "# `x`", id="heading-code-block-reads-as-code-span"),
+        pytest.param("<h1><pre>x<br></pre></h1>", "# `x`", id="heading-code-block-last-break-draws-nothing"),
+        pytest.param("<h1><pre>x<br><br></pre></h1>", "# `x `", id="heading-code-block-keeps-an-empty-last-line"),
+        pytest.param("<h1><pre><br></pre>x</h1>", "# x", id="heading-code-block-of-one-break"),
         pytest.param("<h1><table><tr><th>a</th><td>b</td></tr></table></h1>", "# a b", id="heading-table-cells-split"),
         pytest.param("<h1><pre></pre>x</h1>", "# x", id="heading-empty-code-block"),
     ],
@@ -812,6 +815,7 @@ def test_code_elements_preserve_text(tag: str, content: str, expected: str) -> N
         pytest.param('<p><img src="i" title="&lt;b&gt;"></p>', '![](i "\\<b>")', id="image-title-escapes-angle"),
         pytest.param('<p><a href="t" title="a &lt; b">x</a></p>', '[x](t "a < b")', id="link-title-keeps-spaced-angle"),
         pytest.param('<a href="/t"><pre>x\ny</pre></a>', "[`x y`](/t)", id="code-block-in-link-text"),
+        pytest.param('<a href="/t"><pre>x<br>y<br></pre></a>', "[`x y`](/t)", id="code-block-breaks-in-link-text"),
         pytest.param(
             '<a href="/t"><h1><math><mtext>a<br>b</mtext></math></h1></a>',
             "[a b](/t)",
@@ -6222,6 +6226,11 @@ def test_quote_around_a_block_opens_a_line_only_for_a_mark_it_writes(html: str, 
         ),
         pytest.param(
             "<table><tr><td><pre>x</pre></td></tr></table>", "| `x` |\n| --- |", id="table-code-block-in-cell"
+        ),
+        pytest.param(
+            "<table><tr><td><pre>x<br></pre></td></tr></table>",
+            "| `x` |\n| --- |",
+            id="table-code-block-last-break-in-cell",
         ),
         pytest.param(
             "<table><tr><td><h1>a<br>b</h1></td></tr></table>", "| a b |\n| --- |", id="table-heading-break-in-cell"
