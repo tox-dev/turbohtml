@@ -262,6 +262,9 @@ def test_data_with_xsd_library() -> None:
         pytest.param("gYearMonth", "2000-13", False, id="gYearMonth-month"),
         pytest.param("gDay", "---31", True, id="gDay"),
         pytest.param("gDay", "---32", False, id="gDay-day"),
+        pytest.param("nonNegativeInteger", "-0", True, id="nonNegativeInteger-minus-zero"),
+        pytest.param("nonNegativeInteger", "-1", False, id="nonNegativeInteger-minus-one"),
+        pytest.param("unsignedShort", "-0", False, id="unsignedShort-minus-zero"),
     ],
 )
 def test_data_xsd_scalar_builtins(
