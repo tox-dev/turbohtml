@@ -847,6 +847,8 @@ def test_markdown_oracle_flattens_spread_emphasis_as_one_run(source: str, markdo
         pytest.param("y <a href=~><br>", id="space-before-a-link-of-a-break"),
         pytest.param("<br><a href=~><a href=~><hr>", id="break-before-spaced-empty-links"),
         pytest.param("<b><p>x <a href=~></a></p></b>", id="space-in-a-spread-run-before-an-empty-link"),
+        pytest.param("<h1><a href=~></a><a href=~><br></a></h1>", id="space-written-between-empty-links"),
+        pytest.param("<img><a href=~></p><br>", id="space-written-between-an-image-and-an-empty-link"),
     ],
 )
 def test_markdown_oracle_ends_the_line_before_what_draws_nothing(source: str) -> None:

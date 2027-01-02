@@ -292,11 +292,14 @@ def _paragraph(records: list[_Meaning]) -> tuple[_Meaning, ...]:
 def _block_end(records: tuple[_Meaning, ...]) -> tuple[_Meaning, ...]:
     # a hard break that ends a block draws no line in a browser and does nothing in CommonMark (6.7), and a link with
     # no content draws nothing, so a break before one ends the block too; the spaces before what draws nothing end the
-    # line, where they collapse away (CSS Text 3, 4.1.2), whatever run or link they sit in
+    # line, where they collapse away (CSS Text 3, 4.1.2), whatever run or link they sit in, as do the spaces among
+    # what draws nothing there
     tail = len(records)
     while tail and (records[tail - 1][0] == "br" or _draws_nothing(records[tail - 1]) or _blank(records[tail - 1])):
         tail -= 1
-    kept: Final[tuple[_Meaning, ...]] = tuple(record for record in records[tail:] if record[0] != "br")
+    kept: Final[tuple[_Meaning, ...]] = tuple(
+        record for record in records[tail:] if record[0] != "br" and not _blank(record)
+    )
     if not tail:
         return kept
     last: _Meaning = records[tail - 1]
