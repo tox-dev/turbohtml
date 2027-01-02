@@ -6351,6 +6351,25 @@ def test_simple_content_keeps_the_facets_of_its_base(types: str, derivation: str
     assert check(schema, f"<r>{value}</r>").valid is valid
 
 
+def test_simple_content_restriction_takes_the_content_of_its_inline_type() -> None:
+    # Structures 3.4.2 {content type} clause 1.1: starting from "the simple type definition corresponding to the
+    # <simpleType> among the [children] of <restriction>", "a simple type definition which restricts" it with the
+    # restriction's facets; 3.14.6 Type Derivation OK (Simple) 2.2.4 derives the inline type from the union base
+    # content through its member xs:int, so the union's enumeration is no facet of it
+    union_content = (
+        '<xs:simpleType name="u"><xs:union memberTypes="xs:int xs:string"/></xs:simpleType>'
+        '<xs:simpleType name="e"><xs:restriction base="u"><xs:enumeration value="1"/><xs:enumeration value="a"/>'
+        '</xs:restriction></xs:simpleType><xs:complexType name="b"><xs:simpleContent><xs:extension base="e"/>'
+        "</xs:simpleContent></xs:complexType>"
+    )
+    inline = '<xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType><xs:maxInclusive value="5"/>'
+    schema = XMLSchema(
+        f'<xs:schema {_XS}>{union_content}<xs:complexType name="d"><xs:simpleContent><xs:restriction base="b">'
+        f'{inline}</xs:restriction></xs:simpleContent></xs:complexType><xs:element name="r" type="d"/></xs:schema>'
+    )
+    assert [schema.is_valid(parse_xml(f"<r>{text}</r>")) for text in ("1", "2", "7", "a")] == [True, True, False, False]
+
+
 def test_simple_content_base_type_named_by_an_element() -> None:
     schema = f'<xs:schema {_XS}>{_PERCENT}{_PERCENT_WITH_UNIT}<xs:element name="r" type="measure"/></xs:schema>'
     assert check(schema, '<r unit="%">50</r>').valid

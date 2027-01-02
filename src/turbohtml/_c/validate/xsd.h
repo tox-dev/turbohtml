@@ -1337,8 +1337,6 @@ typedef struct xfacet_entry {
     int keeps_ws;        /* an extension keeps the whiteSpace rule of its named base */
     facetset facets;     /* the built-in type, whiteSpace rule and scalar facets the chain folds to */
     facet_levels levels; /* the derivations of the chain that state enumerations and patterns */
-    int self_contained;  /* folding the chain reads nothing of the facets it starts from; see xsd_self_contained */
-    unsigned stated;     /* the facets some derivation of the chain states, as facet_stated gives them */
 } xfacet_entry;
 
 static int xsd_member_push(th_schema *schema, xfacet_entry *entry, th_node *type, int builtin) {
@@ -2475,32 +2473,17 @@ static int xsd_take_folded(arena *mem, facetset *facets, const facetset *folded)
     return 0;
 }
 
-/* Lay the fold of `inner` over `facets`, as folding its chain there would: the chain starts over at a built-in type,
-   so its type and whiteSpace rule replace those below, and each facet some derivation of it states replaces the one
-   below, fixed attribute included. */
-static int xsd_lay_over(arena *mem, facetset *facets, const xfacet_entry *inner) {
-    const unsigned fixed = (facets->fixed & ~inner->stated) | inner->facets.fixed;
-    facets->base_id = inner->facets.base_id;
-    if (facet_inherit(mem, facets, &inner->facets) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        return -1;                                        /* GCOVR_EXCL_LINE */
-    }
-    facets->ws = inner->facets.ws;
-    facets->fixed = fixed;
-    return 0;
-}
-
-/* Fold `root` into `facets`: each derivation's named base first, then its inline type, then its own facets. A later
-   scalar facet replaces an earlier one, and every enumeration and pattern on the way applies, so only a pointer to each
-   derivation that states some is kept. Inline types nest as deep as the schema, so the derivations under way sit on an
-   explicit stack. With `shared`, the derivations are folded after the ones they derive from, and the first one the
-   walk meets before it has folded anything is taken whole as it was folded and set in *shared, whose enumerations and
-   patterns the caller adds: a chain is folded once, not once for each type below it. A simpleContent restriction that
-   took its base so narrows an inline type beside it, whose fold is laid over the base's and set in *referenced, for
-   the caller to refer to its enumerations and patterns rather than copy them. Without `shared`, a chain may loop, and
-   a hop counts toward XSD_MAX_BASE_DEPTH from the type being linked. Returns the built-in type reached, or -1 when out
-   of memory. */
+/* Fold `root` into `facets`: each derivation's named base or inline type first, then its own facets. A simpleContent
+   restriction that holds an inline type restricts that type, not its base's content type (Structures 3.4.2, {content
+   type} clause 1.1), so its base is not folded. A later scalar facet replaces an earlier one, and every enumeration and
+   pattern on the way applies, so only a pointer to each derivation that states some is kept. Inline types nest as deep
+   as the schema, so the derivations under way sit on an explicit stack. With `shared`, the derivations are folded
+   after the ones they derive from, and the one the type being linked derives from is taken whole as it was folded and
+   set in *shared, whose enumerations and patterns the caller adds: a chain is folded once, not once for each type below
+   it. Without `shared`, a chain may loop, and a hop counts toward XSD_MAX_BASE_DEPTH from the type being linked.
+   Returns the built-in type reached, or -1 when out of memory. */
 static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facets, xfacet_fold *fold,
-                           const xfacet_entry **shared, const xfacet_entry **referenced) {
+                           const xfacet_entry **shared) {
     xfacet_frame local[16];
     xfacet_frame *stack = local;
     Py_ssize_t depth = 1, cap = 16;
@@ -2524,7 +2507,8 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
             }
             top->base_id = facets->base_id;
             if (entry->base_id >= 0) {
-                if (entry->base != NULL && (shared != NULL || top->depth < XSD_MAX_BASE_DEPTH)) {
+                if (entry->base != NULL && entry->inner == NULL &&
+                    (shared != NULL || top->depth < XSD_MAX_BASE_DEPTH)) {
                     next = entry->base;
                 } else {
                     top->base_id = entry->base_id;
@@ -2555,17 +2539,6 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
                 pristine = 0;
                 continue;
             }
-            /* past the base taken whole, the type being linked meets only its inline type; that is a simple type, which
-               states no base beside it, so its levels refer to no other list */
-            if (shared != NULL && depth == 1 && next->self_contained) {
-                if (xsd_lay_over(mem, facets, next) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-                    result = -1;                           /* GCOVR_EXCL_LINE */
-                    break;                                 /* GCOVR_EXCL_LINE */
-                }
-                top->base_id = result = next->facets.base_id;
-                *referenced = next;
-                continue;
-            }
             xfacet_frame *grown = walk_reserve(stack, local, depth, &cap, sizeof(xfacet_frame));
             if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
                 result = -1;     /* GCOVR_EXCL_LINE */
@@ -2581,43 +2554,23 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
     return result;
 }
 
-/* The levels a walk folded, ahead of a reference to `sub`, the levels of the inline type whose fold it laid over, when
-   there are any, ahead of `tail`, the levels of the derivation it took whole. */
-static int xsd_keep_levels(arena *mem, const xfacet_levels *levels, const facet_level *sub, Py_ssize_t sub_count,
-                           const facet_level *tail, Py_ssize_t tail_count, const facet_level **kept,
-                           Py_ssize_t *count) {
+/* The levels a walk folded, ahead of `tail`, the levels of the derivation it took whole. */
+static int xsd_keep_levels(arena *mem, const xfacet_levels *levels, const facet_level *tail, Py_ssize_t tail_count,
+                           const facet_level **kept, Py_ssize_t *count) {
     *kept = tail;
-    *count = tail_count + sub_count + (Py_ssize_t)levels->count;
-    const size_t referred = sub != NULL;
-    if (levels->count + referred == 0) {
+    *count = tail_count + (Py_ssize_t)levels->count;
+    if (levels->count == 0) {
         return 0;
     }
-    facet_level *nodes = arena_alloc(mem, (levels->count + referred) * sizeof(*nodes));
+    facet_level *nodes = arena_alloc(mem, levels->count * sizeof(*nodes));
     if (nodes == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;       /* GCOVR_EXCL_LINE */
     }
-    if (referred) {
-        nodes[levels->count] = (facet_level){NULL, sub, tail};
-        *kept = &nodes[levels->count];
-    }
     for (size_t index = 0; index < levels->count; index++) {
-        nodes[index] = (facet_level){levels->items[index], NULL, *kept};
+        nodes[index] = (facet_level){levels->items[index], *kept};
         *kept = &nodes[index];
     }
     return 0;
-}
-
-/* Whether folding `entry` reads nothing of the facets the fold starts from, given the derivations below it: it states
-   facets of its own, and its chain ends in a built-in type through one base or inline type at each step. Only an
-   inline type and the simple types below it are asked, and a simple type keeps no whiteSpace rule from below its
-   built-in, so the chain starts from that built-in's. */
-static int xsd_self_contained(const xfacet_entry *entry) {
-    const xfacet_entry *base = entry->base_id >= 0 ? entry->base : NULL;
-    if (entry->own == NULL || (base != NULL && entry->inner != NULL)) {
-        return 0;
-    }
-    const xfacet_entry *below = base != NULL ? base : entry->inner;
-    return below != NULL ? below->self_contained : entry->base_id >= 0;
 }
 
 /* The list or union that the chain of restrictions from each entry ends in, so a value of a restriction of a list is
@@ -2740,29 +2693,24 @@ static int xsd_link_facets(th_schema *schema) {
         facetset *facets = &entry->facets;
         facetset_init(facets, DT_STRING);
         fold.enums.count = fold.patterns.count = 0;
-        const xfacet_entry *shared = NULL, *referenced = NULL;
-        const int folded = xsd_fold_facets(&schema->mem, entry, facets, &fold, cyclic ? NULL : &shared, &referenced);
+        const xfacet_entry *shared = NULL;
+        const int folded = xsd_fold_facets(&schema->mem, entry, facets, &fold, cyclic ? NULL : &shared);
         if (folded < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;    /* GCOVR_EXCL_LINE */
         }
         facet_parse_ranges(facets);
         static const xfacet_entry none = {0};
         const xfacet_entry *taken = shared != NULL ? shared : &none;
-        const xfacet_entry *laid = referenced != NULL ? referenced : &none;
         /* each level keys its enumerations once xsd_check_values has checked them, so the levels are kept by pointer */
-        const int kept_enums =
-            xsd_keep_levels(&schema->mem, &fold.enums, laid->levels.enums, laid->levels.enum_count, taken->levels.enums,
-                            taken->levels.enum_count, &entry->levels.enums, &entry->levels.enum_count);
-        const int kept_patterns = xsd_keep_levels(
-            &schema->mem, &fold.patterns, laid->levels.patterns, laid->levels.pattern_count, taken->levels.patterns,
-            taken->levels.pattern_count, &entry->levels.patterns, &entry->levels.pattern_count);
+        const int kept_enums = xsd_keep_levels(&schema->mem, &fold.enums, taken->levels.enums, taken->levels.enum_count,
+                                               &entry->levels.enums, &entry->levels.enum_count);
+        const int kept_patterns =
+            xsd_keep_levels(&schema->mem, &fold.patterns, taken->levels.patterns, taken->levels.pattern_count,
+                            &entry->levels.patterns, &entry->levels.pattern_count);
         if (kept_enums < 0 || kept_patterns < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;                             /* GCOVR_EXCL_LINE */
         }
-        entry->self_contained = !cyclic && xsd_self_contained(entry);
-        const xfacet_entry *below = entry->base_id >= 0 && entry->base != NULL ? entry->base : entry->inner;
-        entry->stated = (entry->own != NULL ? facet_stated(entry->own) : 0) | (below != NULL ? below->stated : 0);
-        entry->checks = taken->checks + laid->checks;
+        entry->checks = taken->checks;
         for (size_t level = 0; level < fold.enums.count; level++) {
             entry->checks += (fold.enums.items[level]->enum_count + 19) / 20;
         }
@@ -2863,9 +2811,7 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
    a union's as written. Such a value needs no key. */
 static int xsd_texts_listed(const facet_levels *levels, const Py_UCS4 *value, Py_ssize_t len) {
     const strspan text = {value, len, NULL};
-    const facet_level *resume = NULL;
-    for (const facet_level *level = facet_level_enter(levels->enums, &resume); level != NULL;
-         level = facet_level_step(level, &resume)) {
+    for (const facet_level *level = levels->enums; level != NULL; level = level->next) {
         const facet_checked *checked = level->set->checked;
         if (checked == NULL || !dt_key_listed(checked->texts, level->set->enum_count, &text)) {
             return 0;
