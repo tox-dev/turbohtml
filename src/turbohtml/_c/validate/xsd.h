@@ -6147,6 +6147,37 @@ typedef struct {
     Py_ssize_t stack_cap, below_cap;
     int repeated; /* two group references put one particle in the model twice */
 } xupa_search;
+
+/* What the allowances charge for an item: its size on a 64-bit build. A 32-bit build, whose pointers, Py_ssize_t and
+   size_t are half as wide, is charged the same and so checks, refuses and gives up on the same schemas; its items are
+   no larger, so the charge still bounds the memory the check takes. */
+#define XUPA_WORD_BYTES 8
+#define XUPA_ENTRY_BYTES 24
+#define XUPA_URI_BYTES 32
+#define XUPA_TABLE_BYTES 144
+#define XUPA_ITEM_BYTES 40
+#define XUPA_LOG_BYTES 80
+#define XUPA_PAIR_BYTES 32
+#define XUPA_FRAME_BYTES 48
+#define XUPA_ROUNDS_BYTES 16
+#define XUPA_HOLDER_BYTES 24
+#define XUPA_OCC_BYTES 96
+#define XUPA_CONFIG_BYTES 32
+#define XUPA_SET_BYTES 24
+#define XUPA_SPAN_BYTES 32
+#define XUPA_PICK_BYTES 16
+#define XUPA_CHARGES(type, bytes) (sizeof(type) <= (bytes) && (sizeof(void *) != 8 || sizeof(type) == (bytes)))
+_Static_assert(XUPA_CHARGES(Py_ssize_t, XUPA_WORD_BYTES) && XUPA_CHARGES(th_node *, XUPA_WORD_BYTES) &&
+                   XUPA_CHARGES(int64_t, XUPA_WORD_BYTES) && XUPA_CHARGES(xupa_entry, XUPA_ENTRY_BYTES) &&
+                   XUPA_CHARGES(xupa_uri, XUPA_URI_BYTES) && XUPA_CHARGES(xupa_table, XUPA_TABLE_BYTES) &&
+                   XUPA_CHARGES(xupa_item, XUPA_ITEM_BYTES) && XUPA_CHARGES(xupa_log, XUPA_LOG_BYTES) &&
+                   XUPA_CHARGES(xupa_pair, XUPA_PAIR_BYTES) && XUPA_CHARGES(xupa_frame, XUPA_FRAME_BYTES) &&
+                   XUPA_CHARGES(xupa_rounds, XUPA_ROUNDS_BYTES) && XUPA_CHARGES(xupa_holder, XUPA_HOLDER_BYTES) &&
+                   XUPA_CHARGES(xupa_occ, XUPA_OCC_BYTES) && XUPA_CHARGES(xupa_config, XUPA_CONFIG_BYTES) &&
+                   XUPA_CHARGES(xupa_set, XUPA_SET_BYTES) && XUPA_CHARGES(xupa_span, XUPA_SPAN_BYTES) &&
+                   XUPA_CHARGES(xupa_pick, XUPA_PICK_BYTES),
+               "an allowance charge is an item's 64-bit size and no less than its size here");
+
 typedef struct {
     arena mem;                 /* everything the check builds, freed when it ends */
     th_node *subject;          /* the complexType under check, which an error names */
@@ -6220,18 +6251,18 @@ static void xsd_upa_charge(xupa_state *state, int64_t size, int payer) {
     }
 }
 
-/* Takes `size` bytes from the arena for `payer`; NULL when the model or the whole check has too little of its
-   allowance left, which marks it spent. */
-static void *xsd_upa_take(xupa_state *state, size_t size, int payer) {
-    if (payer == XUPA_MODEL && (int64_t)size > state->bytes) {
+/* Takes `size` bytes from the arena for `payer`, charging it `charge`, their size on a 64-bit build; NULL when the
+   model or the whole check has too little of its allowance left, which marks it spent. */
+static void *xsd_upa_take(xupa_state *state, size_t size, int64_t charge, int payer) {
+    if (payer == XUPA_MODEL && charge > state->bytes) {
         state->model_overspent = 1;
         return NULL;
     }
-    if (payer != XUPA_PREPAID && (int64_t)size > state->total_bytes) {
+    if (payer != XUPA_PREPAID && charge > state->total_bytes) {
         state->overspent = 1;
         return NULL;
     }
-    xsd_upa_charge(state, (int64_t)size, payer);
+    xsd_upa_charge(state, charge, payer);
     void *out = arena_alloc(&state->mem, size);
     if (out == NULL) {    /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
@@ -6239,17 +6270,20 @@ static void *xsd_upa_take(xupa_state *state, size_t size, int payer) {
     return out;
 }
 
-static void *xsd_upa_alloc(xupa_state *state, size_t size) {
-    return xsd_upa_take(state, size, XUPA_MODEL);
+/* Takes `count` items of `size` bytes for the model being checked, each charged `charge`. */
+static void *xsd_upa_alloc(xupa_state *state, Py_ssize_t count, size_t size, int64_t charge) {
+    return xsd_upa_take(state, (size_t)count * size, count * charge, XUPA_MODEL);
 }
 
-/* Grows an array of the state's arena to hold `need` items, at least doubling. */
-static int xsd_upa_grow(xupa_state *state, void **items, Py_ssize_t *cap, Py_ssize_t need, size_t size, int payer) {
+/* Grows an array of the state's arena to hold `need` items of `size` bytes, each charged `charge`, at least
+   doubling. */
+static int xsd_upa_grow(xupa_state *state, void **items, Py_ssize_t *cap, Py_ssize_t need, size_t size, int64_t charge,
+                        int payer) {
     if (need <= *cap) {
         return 0;
     }
     const Py_ssize_t next = Py_MAX(Py_MAX(*cap * 2, need), 64);
-    void *grown = xsd_upa_take(state, (size_t)next * size, payer);
+    void *grown = xsd_upa_take(state, (size_t)next * size, next * charge, payer);
     if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;       /* GCOVR_EXCL_LINE */
     }
@@ -6602,7 +6636,7 @@ static xupa_pair *xsd_upa_slot(xupa_state *state, const xupa_table *left, const 
     if ((state->pair_count + 1) * 2 > state->pair_cap) {
         const xupa_pair *old = state->pairs;
         const size_t old_cap = state->pair_cap;
-        xupa_pair *grown = xsd_upa_take(state, old_cap * 2 * sizeof(xupa_pair), XUPA_PREPAID);
+        xupa_pair *grown = xsd_upa_take(state, old_cap * 2 * sizeof(xupa_pair), 0, XUPA_PREPAID);
         if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return NULL;     /* GCOVR_EXCL_LINE */
         }
@@ -6619,7 +6653,7 @@ static xupa_pair *xsd_upa_slot(xupa_state *state, const xupa_table *left, const 
     const size_t slot = xsd_upa_pair_at(state, low, high);
     if (state->pairs[slot].low == NULL) {
         /* the memo grows to fewer than four slots per pair, and the arena keeps each array it grew from */
-        xsd_upa_charge(state, 8 * (int64_t)sizeof(xupa_pair), XUPA_MODEL);
+        xsd_upa_charge(state, 8 * XUPA_PAIR_BYTES, XUPA_MODEL);
         state->pair_count++;
         state->pairs[slot] = (xupa_pair){low, high, NULL, 0, 0};
     }
@@ -6751,7 +6785,8 @@ static void xsd_upa_record(xupa_state *state, const xupa_item *items, Py_ssize_t
     }
     const Py_ssize_t need = state->tail_count + count;
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_grow(state, (void **)&state->tail, &state->tail_cap, need, sizeof(xupa_item), XUPA_MODEL) < 0) {
+    if (xsd_upa_grow(state, (void **)&state->tail, &state->tail_cap, need, sizeof(xupa_item), XUPA_ITEM_BYTES,
+                     XUPA_MODEL) < 0) {
         return; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -6780,7 +6815,8 @@ static int xsd_upa_show(xupa_state *state, Py_ssize_t id) {
         return 0;
     }
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_grow(state, (void **)&state->shown, &state->shown_cap, id + 1, sizeof(Py_ssize_t), XUPA_PREPAID) < 0) {
+    if (xsd_upa_grow(state, (void **)&state->shown, &state->shown_cap, id + 1, sizeof(Py_ssize_t), 0, XUPA_PREPAID) <
+        0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -6802,8 +6838,8 @@ static int xsd_upa_place(xupa_state *state, const th_schema *schema, const xupa_
     const named_vec *uris = item->kind == XUPA_WILD ? xsd_upa_uris(schema, item->particle) : NULL;
     const Py_ssize_t links = item->kind == XUPA_WILD ? XUPA_LINKS + (uris != NULL ? uris->len : 0) : XUPA_LINKS;
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_grow(state, (void **)&state->log, &state->cap, state->top + 1 + links, sizeof(xupa_log), XUPA_MODEL) <
-            0 ||
+    if (xsd_upa_grow(state, (void **)&state->log, &state->cap, state->top + 1 + links, sizeof(xupa_log), XUPA_LOG_BYTES,
+                     XUPA_MODEL) < 0 ||
         (item->kind == XUPA_TABLE && xsd_upa_show(state, item->table->id) < 0)) {
         return -1; /* GCOVR_EXCL_LINE */
     }
@@ -6914,7 +6950,8 @@ static int xsd_upa_push(xupa_state *state, const th_schema *schema, const xupa_i
             return -1;
         }
         /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-        if (xsd_upa_grow(state, (void **)&state->log, &state->cap, state->top + 1, sizeof(xupa_log), XUPA_MODEL) < 0) {
+        if (xsd_upa_grow(state, (void **)&state->log, &state->cap, state->top + 1, sizeof(xupa_log), XUPA_LOG_BYTES,
+                         XUPA_MODEL) < 0) {
             return -1; /* GCOVR_EXCL_LINE */
         }
         /* GCOVR_EXCL_BR_STOP */
@@ -6965,7 +7002,7 @@ static int xsd_upa_entry_order(const void *left, const void *right) {
    large tables it reaches shared. NULL with an exception when out of memory. */
 /* Chains each name of a table to the table, for the element names a state takes beside it; -1 when out of memory. */
 static int xsd_upa_hold(xupa_state *state, const xupa_table *table) {
-    xupa_holder *holders = xsd_upa_alloc(state, (size_t)(table->count + 1) * sizeof(xupa_holder));
+    xupa_holder *holders = xsd_upa_alloc(state, table->count + 1, sizeof(xupa_holder), XUPA_HOLDER_BYTES);
     if (holders == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;         /* GCOVR_EXCL_LINE */
     }
@@ -6999,7 +7036,7 @@ static int xsd_upa_index_table(xupa_state *state, const th_schema *schema, xupa_
         const named_vec *uris = xsd_upa_uris(schema, table->wilds[index]);
         count += uris != NULL ? uris->len : 0;
     }
-    xupa_uri *entries = xsd_upa_alloc(state, (size_t)(count + 1) * sizeof(xupa_uri));
+    xupa_uri *entries = xsd_upa_alloc(state, count + 1, sizeof(xupa_uri), XUPA_URI_BYTES);
     if (entries == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;         /* GCOVR_EXCL_LINE */
     }
@@ -7061,16 +7098,16 @@ static xupa_item *xsd_upa_freeze(xupa_state *state, const th_schema *schema, con
         }
     }
     xsd_upa_spend(state, count + names + wilds);
-    xupa_item *out = xsd_upa_alloc(state, (size_t)(kept + 1) * sizeof(xupa_item));
-    xupa_entry *entries = xsd_upa_alloc(state, (size_t)(names + 1) * sizeof(xupa_entry));
-    th_node **wild_items = xsd_upa_alloc(state, (size_t)(wilds + 1) * sizeof(th_node *));
-    xupa_table *table = xsd_upa_alloc(state, sizeof(xupa_table));
+    xupa_item *out = xsd_upa_alloc(state, kept + 1, sizeof(xupa_item), XUPA_ITEM_BYTES);
+    xupa_entry *entries = xsd_upa_alloc(state, names + 1, sizeof(xupa_entry), XUPA_ENTRY_BYTES);
+    th_node **wild_items = xsd_upa_alloc(state, wilds + 1, sizeof(th_node *), XUPA_WORD_BYTES);
+    xupa_table *table = xsd_upa_alloc(state, 1, sizeof(xupa_table), XUPA_TABLE_BYTES);
     if (out == NULL || entries == NULL || wild_items == NULL || table == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM */
         return NULL;                                                             /* GCOVR_EXCL_LINE */
     }
     *table = (xupa_table){.items = entries, .wilds = wild_items, .id = state->tables++};
     /* the tables a state shows grow to fewer than two slots per table, and the arena keeps each array it grew from */
-    xsd_upa_charge(state, 4 * (int64_t)sizeof(Py_ssize_t), XUPA_MODEL);
+    xsd_upa_charge(state, 4 * XUPA_WORD_BYTES, XUPA_MODEL);
     Py_ssize_t at = 0;
     for (Py_ssize_t index = 0; index < count; index++) {
         const xupa_item *item = &items[index];
@@ -7156,8 +7193,9 @@ static const xupa_table *xsd_upa_group_table(th_schema *schema, xupa_state *stat
     /* the first model to meet the head builds its table for all, so only the whole check pays for it */
     TH_WORK_STEPS_ADD(head->leave - head->enter);
     state->total_steps -= head->leave - head->enter;
-    xupa_entry *entries = xsd_upa_take(state, (size_t)(count + 1) * sizeof(xupa_entry), XUPA_SHARED);
-    xupa_table *table = xsd_upa_take(state, sizeof(xupa_table), XUPA_SHARED);
+    xupa_entry *entries = xsd_upa_take(state, (size_t)(count + 1) * sizeof(xupa_entry),
+                                       (int64_t)(count + 1) * XUPA_ENTRY_BYTES, XUPA_SHARED);
+    xupa_table *table = xsd_upa_take(state, sizeof(xupa_table), XUPA_TABLE_BYTES, XUPA_SHARED);
     if (entries == NULL || table == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return NULL;                        /* GCOVR_EXCL_LINE */
     }
@@ -7173,7 +7211,7 @@ static const xupa_table *xsd_upa_group_table(th_schema *schema, xupa_state *stat
     }
     qsort(entries, (size_t)count, sizeof(xupa_entry), xsd_upa_entry_order);
     *table = (xupa_table){.items = entries, .count = count, .id = state->tables++, .head = head};
-    xsd_upa_charge(state, 4 * (int64_t)sizeof(Py_ssize_t), XUPA_SHARED);
+    xsd_upa_charge(state, 4 * XUPA_WORD_BYTES, XUPA_SHARED);
     /* the members of a head are global, so all share its namespace */
     table->spaced[xsd_upa_space(&head->want)] = count > 0 ? &head->want : NULL;
     if (xsd_upa_hold(state, table) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
@@ -7206,7 +7244,8 @@ static const xupa_first *xsd_upa_first(th_schema *schema, xupa_state *state, th_
     }
     Py_ssize_t depth = 0;
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_grow(state, (void **)&state->trail, &state->trail_cap, 1, sizeof(xupa_frame), XUPA_MODEL) < 0) {
+    if (xsd_upa_grow(state, (void **)&state->trail, &state->trail_cap, 1, sizeof(xupa_frame), XUPA_FRAME_BYTES,
+                     XUPA_MODEL) < 0) {
         return NULL; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -7222,7 +7261,7 @@ static const xupa_first *xsd_upa_first(th_schema *schema, xupa_state *state, th_
             th_node *child = members->particles[frame->index++].node;
             /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
             if (xsd_upa_grow(state, (void **)&state->trail, &state->trail_cap, depth + 1, sizeof(xupa_frame),
-                             XUPA_MODEL) < 0) {
+                             XUPA_FRAME_BYTES, XUPA_MODEL) < 0) {
                 return NULL; /* GCOVR_EXCL_LINE */
             }
             /* GCOVR_EXCL_BR_STOP */
@@ -7244,7 +7283,7 @@ static const xupa_first *xsd_upa_first(th_schema *schema, xupa_state *state, th_
             /* a small group joins the state name by name, so a choice of many heads costs a probe per name rather
                than a comparison per pair of heads */
             const Py_ssize_t count = table == NULL ? 1 : table->count <= XUPA_SHARED_TABLE ? table->count : 1;
-            xupa_item *items = xsd_upa_alloc(state, (size_t)(count + 1) * sizeof(xupa_item));
+            xupa_item *items = xsd_upa_alloc(state, count + 1, sizeof(xupa_item), XUPA_ITEM_BYTES);
             if (items == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
                 return NULL;     /* GCOVR_EXCL_LINE */
             }
@@ -7268,7 +7307,7 @@ static const xupa_first *xsd_upa_first(th_schema *schema, xupa_state *state, th_
             /* namespace="" lists no namespace: the wildcard takes no child */
             const int some = own->wild == NULL || own->wild->other || own->wild->local || own->wild->target ||
                              own->wild->names.len > 0;
-            xupa_item *item = xsd_upa_alloc(state, sizeof(xupa_item));
+            xupa_item *item = xsd_upa_alloc(state, 1, sizeof(xupa_item), XUPA_ITEM_BYTES);
             if (item == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
                 return NULL;    /* GCOVR_EXCL_LINE */
             }
@@ -7308,7 +7347,7 @@ static const xupa_first *xsd_upa_first(th_schema *schema, xupa_state *state, th_
                 open &= own->kind == XSD_ALL || child->nullable;
             }
         }
-        xupa_item *items = xsd_upa_alloc(state, (size_t)(count + 1) * sizeof(xupa_item));
+        xupa_item *items = xsd_upa_alloc(state, count + 1, sizeof(xupa_item), XUPA_ITEM_BYTES);
         if (items == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return NULL;     /* GCOVR_EXCL_LINE */
         }
@@ -7345,7 +7384,7 @@ static int xsd_upa_reference(th_schema *schema, xupa_state *state, th_node *part
     if (state->referred_count == state->referred_cap) {
         /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
         if (xsd_upa_grow(state, (void **)&state->referred, &state->referred_cap, state->referred_count + 1,
-                         sizeof(th_node *), XUPA_PREPAID) < 0) {
+                         sizeof(th_node *), 0, XUPA_PREPAID) < 0) {
             return -1; /* GCOVR_EXCL_LINE */
         }
         /* GCOVR_EXCL_BR_STOP */
@@ -7396,7 +7435,7 @@ static int xsd_upa_enter(th_schema *schema, xupa_state *state, th_node *particle
         if (counted && frame->mark > frame->floor) {
             /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
             if (xsd_upa_grow(state, (void **)&state->rounds, &state->round_cap, state->round_count + 1,
-                             sizeof(xupa_rounds), XUPA_MODEL) < 0) {
+                             sizeof(xupa_rounds), XUPA_ROUNDS_BYTES, XUPA_MODEL) < 0) {
                 return -1; /* GCOVR_EXCL_LINE */
             }
             /* GCOVR_EXCL_BR_STOP */
@@ -7428,7 +7467,8 @@ static int xsd_upa_enter(th_schema *schema, xupa_state *state, th_node *particle
 static int xsd_upa_walk(th_schema *schema, xupa_state *state, th_node *root) {
     Py_ssize_t depth = 0;
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_grow(state, (void **)&state->frames, &state->frame_cap, 1, sizeof(xupa_frame), XUPA_MODEL) < 0) {
+    if (xsd_upa_grow(state, (void **)&state->frames, &state->frame_cap, 1, sizeof(xupa_frame), XUPA_FRAME_BYTES,
+                     XUPA_MODEL) < 0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -7478,8 +7518,8 @@ static int xsd_upa_walk(th_schema *schema, xupa_state *state, th_node *root) {
             state->floor = state->top;
         }
         /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-        if (xsd_upa_grow(state, (void **)&state->frames, &state->frame_cap, depth + 1, sizeof(xupa_frame), XUPA_MODEL) <
-            0) {
+        if (xsd_upa_grow(state, (void **)&state->frames, &state->frame_cap, depth + 1, sizeof(xupa_frame),
+                         XUPA_FRAME_BYTES, XUPA_MODEL) < 0) {
             return -1; /* GCOVR_EXCL_LINE */
         }
         /* GCOVR_EXCL_BR_STOP */
@@ -7620,13 +7660,13 @@ static const xupa_summary *xsd_upa_build(th_schema *schema, xupa_state *state, t
     if (state->referred_count > 0) {
         const size_t nodes = (size_t)schema->sqname_count, count = (size_t)state->referred_count;
         if (state->lists == NULL) {
-            state->lists = xsd_upa_take(state, nodes * sizeof(th_node **), XUPA_PREPAID);
+            state->lists = xsd_upa_take(state, nodes * sizeof(th_node **), 0, XUPA_PREPAID);
             if (state->lists == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
                 return NULL;            /* GCOVR_EXCL_LINE */
             }
             memset(state->lists, 0, nodes * sizeof(th_node **));
         }
-        th_node **groups = xsd_upa_take(state, (count + 1) * sizeof(th_node *), XUPA_PREPAID);
+        th_node **groups = xsd_upa_take(state, (count + 1) * sizeof(th_node *), 0, XUPA_PREPAID);
         if (groups == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return NULL;      /* GCOVR_EXCL_LINE */
         }
@@ -7665,8 +7705,8 @@ static const xupa_summary *xsd_upa_build(th_schema *schema, xupa_state *state, t
     if (!frozen) {
         return summary;
     }
-    xupa_item *start = xsd_upa_alloc(state, (size_t)(first_count + base_first + 1) * sizeof(xupa_item));
-    xupa_item *end = xsd_upa_alloc(state, (size_t)(tail_count + base_tail + 1) * sizeof(xupa_item));
+    xupa_item *start = xsd_upa_alloc(state, first_count + base_first + 1, sizeof(xupa_item), XUPA_ITEM_BYTES);
+    xupa_item *end = xsd_upa_alloc(state, tail_count + base_tail + 1, sizeof(xupa_item), XUPA_ITEM_BYTES);
     if (start == NULL || end == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return NULL;                    /* GCOVR_EXCL_LINE */
     }
@@ -7744,13 +7784,15 @@ static const xupa_summary *xsd_upa_summary(th_schema *schema, xupa_state *state,
 /* A span that has not entered its particle's round yet. */
 #define XUPA_BEGIN (-2)
 
-/* Grows an array of the search's arena to hold `need` items; -1 out of memory. */
-static int xsd_upa_search_grow(xupa_state *state, void **items, Py_ssize_t *cap, Py_ssize_t need, size_t size) {
+/* Grows an array of the search's arena to hold `need` items of `size` bytes, each charged `charge`; -1 out of memory.
+ */
+static int xsd_upa_search_grow(xupa_state *state, void **items, Py_ssize_t *cap, Py_ssize_t need, size_t size,
+                               int64_t charge) {
     if (need <= *cap) {
         return 0;
     }
     const Py_ssize_t next = Py_MAX(Py_MAX(*cap * 2, need), 16);
-    xsd_upa_spend(state, (int64_t)((size_t)next * size / XUPA_SEARCH_BYTES));
+    xsd_upa_spend(state, next * charge / XUPA_SEARCH_BYTES);
     void *grown = arena_alloc(&state->search.mem, (size_t)next * size);
     if (grown == NULL) {          /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         state->mem.no_memory = 1; /* GCOVR_EXCL_LINE */
@@ -7773,7 +7815,8 @@ static int xsd_upa_reserve(xupa_state *state, xupa_index *index, const void *ite
     }
     Py_ssize_t *slots = NULL, cap = 0;
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_search_grow(state, (void **)&slots, &cap, Py_MAX(index->cap * 2, 64), sizeof(Py_ssize_t)) < 0) {
+    if (xsd_upa_search_grow(state, (void **)&slots, &cap, Py_MAX(index->cap * 2, 64), sizeof(Py_ssize_t),
+                            XUPA_WORD_BYTES) < 0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -7824,9 +7867,9 @@ static Py_ssize_t xsd_upa_config(xupa_state *state, Py_ssize_t occ) {
     }
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
     if (xsd_upa_search_grow(state, (void **)&search->configs, &search->config_cap, search->config_count + 1,
-                            sizeof(xupa_config)) < 0 ||
+                            sizeof(xupa_config), XUPA_CONFIG_BYTES) < 0 ||
         xsd_upa_search_grow(state, (void **)&search->values, &search->value_cap, search->value_count + depth,
-                            sizeof(int64_t)) < 0) {
+                            sizeof(int64_t), XUPA_WORD_BYTES) < 0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -7846,7 +7889,8 @@ static Py_ssize_t xsd_upa_config(xupa_state *state, Py_ssize_t occ) {
 static int xsd_upa_starts(th_schema *schema, xupa_state *state, Py_ssize_t occ, int64_t round, int64_t last) {
     xupa_search *search = &state->search;
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_search_grow(state, (void **)&search->spans, &search->span_cap, 1, sizeof(xupa_span)) < 0) {
+    if (xsd_upa_search_grow(state, (void **)&search->spans, &search->span_cap, 1, sizeof(xupa_span), XUPA_SPAN_BYTES) <
+        0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -7868,7 +7912,7 @@ static int xsd_upa_starts(th_schema *schema, xupa_state *state, Py_ssize_t occ, 
                 const Py_ssize_t config = xsd_upa_config(state, span->occ);
                 /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
                 if (config < 0 || xsd_upa_search_grow(state, (void **)&search->picks, &search->pick_cap,
-                                                      search->pick_count + 1, sizeof(xupa_pick)) < 0) {
+                                                      search->pick_count + 1, sizeof(xupa_pick), XUPA_PICK_BYTES) < 0) {
                     return -1; /* GCOVR_EXCL_LINE */
                 }
                 /* GCOVR_EXCL_BR_STOP */
@@ -7881,8 +7925,8 @@ static int xsd_upa_starts(th_schema *schema, xupa_state *state, Py_ssize_t occ, 
         if (next >= 0) {
             span->child = next;
             /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-            if (xsd_upa_search_grow(state, (void **)&search->spans, &search->span_cap, depth + 1, sizeof(xupa_span)) <
-                0) {
+            if (xsd_upa_search_grow(state, (void **)&search->spans, &search->span_cap, depth + 1, sizeof(xupa_span),
+                                    XUPA_SPAN_BYTES) < 0) {
                 return -1; /* GCOVR_EXCL_LINE */
             }
             /* GCOVR_EXCL_BR_STOP */
@@ -7950,7 +7994,7 @@ static int xsd_upa_queue(xupa_state *state, Py_ssize_t next) {
     xupa_search *search = &state->search;
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
     if (xsd_upa_search_grow(state, (void **)&search->todo, &search->todo_cap, search->todo_count + 1,
-                            sizeof(Py_ssize_t)) < 0) {
+                            sizeof(Py_ssize_t), XUPA_WORD_BYTES) < 0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -7996,8 +8040,8 @@ static int xsd_upa_queue_set(xupa_state *state, Py_ssize_t start) {
         }
     }
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_search_grow(state, (void **)&search->sets, &search->set_cap, search->set_count + 1, sizeof(xupa_set)) <
-        0) {
+    if (xsd_upa_search_grow(state, (void **)&search->sets, &search->set_cap, search->set_count + 1, sizeof(xupa_set),
+                            XUPA_SET_BYTES) < 0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -8047,7 +8091,7 @@ static int xsd_upa_reach(th_schema *schema, xupa_state *state, int several) {
             if (search->member_count == start || picks[index].config != picks[index - 1].config) {
                 /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
                 if (xsd_upa_search_grow(state, (void **)&search->members, &search->member_cap, search->member_count + 1,
-                                        sizeof(Py_ssize_t)) < 0) {
+                                        sizeof(Py_ssize_t), XUPA_WORD_BYTES) < 0) {
                     return -1; /* GCOVR_EXCL_LINE */
                 }
                 /* GCOVR_EXCL_BR_STOP */
@@ -8068,8 +8112,8 @@ static int xsd_upa_reach(th_schema *schema, xupa_state *state, int several) {
 static Py_ssize_t xsd_upa_occ(xupa_state *state, Py_ssize_t parent, th_node *particle, const xnode *own, int sequence) {
     xupa_search *search = &state->search;
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_search_grow(state, (void **)&search->occs, &search->occ_cap, search->occ_count + 1, sizeof(xupa_occ)) <
-        0) {
+    if (xsd_upa_search_grow(state, (void **)&search->occs, &search->occ_cap, search->occ_count + 1, sizeof(xupa_occ),
+                            XUPA_OCC_BYTES) < 0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -8113,8 +8157,10 @@ static Py_ssize_t xsd_upa_occ(xupa_state *state, Py_ssize_t parent, th_node *par
 static int xsd_upa_stack(xupa_state *state, Py_ssize_t *depth, th_node *node, Py_ssize_t under) {
     xupa_search *search = &state->search;
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_search_grow(state, (void **)&search->stack, &search->stack_cap, *depth + 1, sizeof(th_node *)) < 0 ||
-        xsd_upa_search_grow(state, (void **)&search->below, &search->below_cap, *depth + 1, sizeof(Py_ssize_t)) < 0) {
+    if (xsd_upa_search_grow(state, (void **)&search->stack, &search->stack_cap, *depth + 1, sizeof(th_node *),
+                            XUPA_WORD_BYTES) < 0 ||
+        xsd_upa_search_grow(state, (void **)&search->below, &search->below_cap, *depth + 1, sizeof(Py_ssize_t),
+                            XUPA_WORD_BYTES) < 0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -8246,8 +8292,10 @@ static int xsd_upa_explore(th_schema *schema, xupa_state *state) {
     }
     /* a model without a count reads zero rounds at offset 0 of both arrays, which must not be NULL */
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_search_grow(state, (void **)&search->now, &search->now_cap, depth, sizeof(int64_t)) < 0 ||
-        xsd_upa_search_grow(state, (void **)&search->values, &search->value_cap, 1, sizeof(int64_t)) < 0) {
+    if (xsd_upa_search_grow(state, (void **)&search->now, &search->now_cap, depth, sizeof(int64_t), XUPA_WORD_BYTES) <
+            0 ||
+        xsd_upa_search_grow(state, (void **)&search->values, &search->value_cap, 1, sizeof(int64_t), XUPA_WORD_BYTES) <
+            0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -8317,7 +8365,7 @@ static int xsd_upa_refer(xupa_state *state, size_t at) {
     state->search_steps -= 1 + count;
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
     if (xsd_upa_grow(state, (void **)&state->referred, &state->referred_cap, state->referred_count + count,
-                     sizeof(th_node *), XUPA_PREPAID) < 0) {
+                     sizeof(th_node *), 0, XUPA_PREPAID) < 0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
@@ -8395,7 +8443,7 @@ static int xsd_upa_type(th_schema *schema, xupa_state *state, th_node *type) {
     if (summary->conflict == 0 && !summary->unchecked && (summary->counted || summary->refs > 1) &&
         state->search_steps > 0) {
         if (state->visits == NULL) {
-            state->visits = xsd_upa_take(state, (size_t)schema->sqname_count * sizeof(int), XUPA_PREPAID);
+            state->visits = xsd_upa_take(state, (size_t)schema->sqname_count * sizeof(int), 0, XUPA_PREPAID);
             if (state->visits == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
                 return -1;               /* GCOVR_EXCL_LINE */
             }
@@ -8444,7 +8492,6 @@ static int xsd_upa_check(th_schema *schema, xupa_state *state) {
     state->ceiling = PY_SSIZE_T_MAX;
     state->unmet = -1;
     state->total_steps = state->search_steps = TH_XSD_UPA_STEPS(nodes);
-    state->total_bytes = INT64_MAX; /* the arrays of one entry per node stay outside the allowance */
     state->slot_cap = 64;
     while (state->slot_cap < nodes) {
         state->slot_cap *= 2;
@@ -8455,15 +8502,16 @@ static int xsd_upa_check(th_schema *schema, xupa_state *state) {
         const xnode *global = xsd_xnode(schema, schema_node_qname(schema, schema->elements.items[index].node));
         clocks = Py_MAX(clocks, global->leave + 1);
     }
-    state->firsts = xsd_upa_alloc(state, nodes * sizeof(xupa_first));
-    state->summaries = xsd_upa_alloc(state, nodes * sizeof(xupa_summary));
-    state->groups = xsd_upa_alloc(state, nodes * sizeof(const xupa_table *));
-    state->pending = xsd_upa_alloc(state, nodes * sizeof(th_node *));
-    state->slots = xsd_upa_alloc(state, state->slot_cap * sizeof(Py_ssize_t));
-    state->holders = xsd_upa_alloc(state, state->slot_cap * sizeof(xupa_holder *));
-    state->marks = xsd_upa_alloc(state, nodes);
-    state->pairs = xsd_upa_alloc(state, state->pair_cap * sizeof(xupa_pair));
-    state->forest = xsd_upa_alloc(state, (size_t)clocks * sizeof(xnode *));
+    /* the arrays of one entry per node stay outside the allowance */
+    state->firsts = xsd_upa_take(state, nodes * sizeof(xupa_first), 0, XUPA_PREPAID);
+    state->summaries = xsd_upa_take(state, nodes * sizeof(xupa_summary), 0, XUPA_PREPAID);
+    state->groups = xsd_upa_take(state, nodes * sizeof(const xupa_table *), 0, XUPA_PREPAID);
+    state->pending = xsd_upa_take(state, nodes * sizeof(th_node *), 0, XUPA_PREPAID);
+    state->slots = xsd_upa_take(state, state->slot_cap * sizeof(Py_ssize_t), 0, XUPA_PREPAID);
+    state->holders = xsd_upa_take(state, state->slot_cap * sizeof(xupa_holder *), 0, XUPA_PREPAID);
+    state->marks = xsd_upa_take(state, nodes, 0, XUPA_PREPAID);
+    state->pairs = xsd_upa_take(state, state->pair_cap * sizeof(xupa_pair), 0, XUPA_PREPAID);
+    state->forest = xsd_upa_take(state, (size_t)clocks * sizeof(xnode *), 0, XUPA_PREPAID);
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
     if (!state->firsts || !state->summaries || !state->groups || !state->pending || !state->slots || !state->holders ||
         !state->marks || !state->pairs || !state->forest) {
