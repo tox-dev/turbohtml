@@ -367,10 +367,11 @@ def _text(text: str, *, preserve: bool) -> tuple[_Meaning, ...]:
 def _inner_line(element: _TreeNode, line: _Line) -> _Line:
     # link text and a table cell put their blocks on one line (CommonMark 6.3, GFM 4.10), where a block's last break
     # still ends a line that more of the line follows, so a block there leaves its breaks to the line's end; a cell
-    # writes a list or table as HTML, which keeps the blocks in it, cells and links included, as they are
+    # writes a list or table as HTML, which keeps the blocks in it, cells and links included, as they are; a table in
+    # link text flattens into it, cells and all
     if line == "html" or (line == "cell" and element.tag in {"ul", "ol", "table"}):
         return "html"
-    if element.tag in {"td", "th"}:
+    if element.tag in {"td", "th"} and line != "link":
         return "cell"
     return "link" if element.tag == "a" and "href" in element.attrib else line
 
@@ -436,8 +437,9 @@ def _record(tag: str, element: _TreeNode, children: tuple[_Meaning, ...], *, lin
     ):
         # a heading is one line of inline content (CommonMark 4.2), so its blocks and breaks flatten onto it as spaces;
         # a table cell holds inline content too (GFM 4.10), but a raw <br> keeps its break there, unless only blocks
-        # that draw nothing follow it, which leaves it ending the cell
-        children = _block_end(_line(children, inline=False, breaks=tag == "td", join=tag != "td"))
+        # that draw nothing follow it, which leaves it ending the cell; a cell writes a list or table as HTML, which
+        # keeps the breaks no heading inside it holds
+        children = _block_end(_line(children, inline=False, breaks=tag == "td", join=tag != "td", html=line == "cell"))
     return (_Meaning(tag, _attributes(tag, element.attrib), children),)
 
 
@@ -499,7 +501,9 @@ def _attributes(tag: str, attributes: dict[str, str]) -> tuple[tuple[str, str], 
     return tuple(sorted((({"src": "", "alt": ""} if tag == "img" else {}) | semantic).items()))
 
 
-def _line(records: tuple[_Meaning, ...], *, inline: bool, breaks: bool, join: bool) -> tuple[_Meaning, ...]:
+def _line(
+    records: tuple[_Meaning, ...], *, inline: bool, breaks: bool, join: bool, html: bool = False
+) -> tuple[_Meaning, ...]:
     # blocks flatten onto one line as spaces, and so do hard breaks where the line cannot hold one; emphasis and links
     # keep their place on the line with their own content flattened
     space: Final[_Meaning] = _Meaning("#text", (("value", " "),), ())
@@ -508,23 +512,28 @@ def _line(records: tuple[_Meaning, ...], *, inline: bool, breaks: bool, join: bo
         if record == _BOUNDARY or (record[0] == "br" and not breaks):
             flat.append(space)
         elif record[0] in _EMPHASIS:
-            flat.extend(_emphasis(record[0], _line(record[2], inline=True, breaks=breaks, join=join), record[1]))
+            flat.extend(
+                _emphasis(record[0], _line(record[2], inline=True, breaks=breaks, join=join, html=html), record[1])
+            )
         elif record[0] == "a":
-            flat.extend(_link(record[1], _line(record[2], inline=True, breaks=breaks, join=join)))
+            flat.extend(_link(record[1], _line(record[2], inline=True, breaks=breaks, join=join, html=html)))
         elif record[0] in _FLOW_INLINE:
             flat.append(record)
         elif record[0] == "pre":
-            # the inline form of a code block is a code span (CommonMark 6.1), which reads its line endings as spaces
-            text = _LINE_PATTERN.sub(" ", record[2][0][1][0][1]) if record[2] else ""
-            code: tuple[_Meaning, ...] = (
-                (_Meaning("code", (), (_Meaning("#text", (("value", text),), ()),)),) if text else ()
-            )
-            for tag, run in record[1]:
-                code = _emphasis(tag, code, (("run", run),))
-            flat.extend((space, *code, space))
+            flat.extend((space, *_code_block_span(record), space))
         else:
-            flat.extend((space, *_line(record[2], inline=False, breaks=breaks, join=join), space))
+            kept = breaks or (html and record[0] in {"ul", "ol", "table"})
+            flat.extend((space, *_line(record[2], inline=False, breaks=kept, join=join, html=html), space))
     return _spacing(_merge(_rejoin(flat) if join else flat), preserve=False, inline=inline)
+
+
+def _code_block_span(record: _Meaning) -> tuple[_Meaning, ...]:
+    # the inline form of a code block is a code span (CommonMark 6.1), which reads its line endings as spaces
+    text: Final[str] = _LINE_PATTERN.sub(" ", record[2][0][1][0][1]) if record[2] else ""
+    code: tuple[_Meaning, ...] = (_Meaning("code", (), (_Meaning("#text", (("value", text),), ()),)),) if text else ()
+    for tag, run in record[1]:
+        code = _emphasis(tag, code, (("run", run),))
+    return code
 
 
 def _rejoin(flat: list[_Meaning]) -> list[_Meaning]:
