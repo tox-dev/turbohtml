@@ -831,10 +831,12 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_
             for (Py_ssize_t index = 0; index < ancestor->attr_count; index++) {
                 Py_ssize_t name_len;
                 const char *name = th_attr_name(tree, ancestor->attrs[index].name_atom, &name_len);
+                if (ser_xml_marked_attr_colon(tree, ancestor, name, name_len)) {
+                    continue;
+                }
                 needs_base_fixup |= name_len == 8 && memcmp(name, "xml:base", 8) == 0;
                 if (name_len <= 4 || memcmp(name, "xml:", 4) != 0 ||
                     !ser_xml_attr_name_wellformed(tree, ancestor->attrs[index].name_atom) ||
-                    ser_xml_marked_attr_colon(tree, ancestor, name, name_len) ||
                     (opts->version == 1 && !c14n_xml_1_1_inherits_xml_attribute(name, name_len))) {
                     continue;
                 }

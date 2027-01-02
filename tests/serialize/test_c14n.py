@@ -3665,6 +3665,27 @@ def test_left_out_html_apex_joins_no_base_the_html_parser_made() -> None:
     assert left_out.canonicalize(Canonical(version="1.1")) == b'<p class="c"></p>' * 300
 
 
+@pytest.mark.parametrize("declared", [pytest.param("", id="unscoped"), pytest.param(' xmlns:z="urn:z"', id="scoped")])
+@pytest.mark.parametrize(
+    ("base", "markup"),
+    [
+        pytest.param("", '<p:a xml:base="b"><i>t</i></p:a>', id="left-out-ancestor"),
+        pytest.param(' xml:base="http://e/a/"', '<div xml:base="s/"><i>t</i></div>', id="ancestor"),
+        pytest.param(' xml:base="http://e/a/"', '<i xml:base="s/">t</i>', id="apex"),
+    ],
+)
+def test_html_parsed_xml_base_joins_no_c14n_1_1_fixup(declared: str, base: str, markup: str) -> None:
+    # an HTML parse keeps xml:base an attribute in no namespace, so only the XML ancestors' bases reach the apex
+    document = parse_xml(f"<r{declared}{base}/>")
+    body = parse(markup).select_one("body")
+    assert document.root is not None
+    assert body is not None
+    document.root.append(body.children[0])
+    apex = document.select_one("i")
+    assert apex is not None
+    assert apex.canonicalize(Canonical(version="1.1")) == f"<i{declared}{base}>t</i>".encode()
+
+
 _CLONED_FORMATTING: Final[str] = "<p><b>x</p>y</b>" * 5
 _SHORT_LANGUAGE: Final[str] = "a" * 1000
 
