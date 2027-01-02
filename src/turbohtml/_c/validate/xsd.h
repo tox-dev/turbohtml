@@ -2971,45 +2971,44 @@ static int xsd_check_union(valctx *ctx, th_node *node, const xfacet_entry *choic
     return passed ? ws : -1;
 }
 
-/* Characters past the last code point, so no text holds them: one parts a QName key's namespace from its local name,
-   the other opens the key of a QName whose prefix is bound nowhere. */
-enum { XSD_QNAME_APART = 0x110000, XSD_QNAME_UNBOUND = 0x110001 };
+/* A character past the last code point, so no text holds it, that parts a QName key's namespace from its local name. */
+enum { XSD_QNAME_APART = 0x110000 };
 
-/* Adds to the key buffer the key of a QName or NOTATION value: its expanded name (Datatypes 3.2.18 and 3.2.19), so
-   q:a and p:a key alike when both prefixes name one namespace. The prefix resolves on the schema element
-   ctx->qname_scope, else in the instance's scope. A value whose prefix is bound nowhere keys as written, behind
-   XSD_QNAME_UNBOUND, and equals no resolved name. Returns -1 when memory runs out. */
+/* The expanded name a QName or NOTATION value holds, its prefix resolved on the schema element ctx->qname_scope, else
+   in the instance's scope. */
 static qname xsd_value_qname(valctx *ctx, const Py_UCS4 *value, Py_ssize_t len) {
     th_schema *schema = ctx->schema;
     return ctx->qname_scope != NULL ? node_qname(schema->tree_ns, ctx->qname_scope, value, len)
                                     : node_qname_scoped(schema, value, len, 0);
 }
 
+/* Adds to the key buffer the key of a valid QName or NOTATION value: its expanded name (Datatypes 3.2.18 and 3.2.19),
+   so q:a and p:a key alike when both prefixes name one namespace. Returns -1 when memory runs out. */
 static int xsd_qname_key(valctx *ctx, int primitive, const Py_UCS4 *value, Py_ssize_t len) {
     th_schema *schema = ctx->schema;
     const qname name = xsd_value_qname(ctx, value, len);
-    const int unbound = name.uri == NULL && name.local != value;
-    Py_UCS4 *at = dt_key_room(schema, 2 + (unbound ? len : name.uri_len + name.local_len));
+    Py_UCS4 *at = dt_key_room(schema, 2 + name.uri_len + name.local_len);
     if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;    /* GCOVR_EXCL_LINE */
     }
     *at++ = primitive == DT_QNAME ? 'Q' : 'N';
-    if (unbound) {
-        *at++ = XSD_QNAME_UNBOUND;
-        dt_key_digits(at, value, len);
-        return 0;
-    }
     at = dt_key_digits(at, name.uri, name.uri_len);
     *at++ = XSD_QNAME_APART;
     dt_key_digits(at, name.local, name.local_len);
     return 0;
 }
 
-/* Whether a NOTATION value names a notation the schema declares, the value space of NOTATION (Datatypes 3.2.19). */
-static int xsd_names_notation(valctx *ctx, const Py_UCS4 *value, Py_ssize_t len) {
+/* Why a QName or NOTATION value names nothing, or NULL: a QName's prefix must be bound (Datatypes 3.2.18), and the
+   value space of NOTATION is the notations the schema declares (3.2.19). */
+static const char *xsd_qname_problem(valctx *ctx, int primitive, const Py_UCS4 *value, Py_ssize_t len) {
     const qname name = xsd_value_qname(ctx, value, len);
-    return (name.uri != NULL || name.local == value) && xsd_in_target(ctx->schema, &name) &&
-           named_find(&ctx->schema->notations, name.local, name.local_len) != NULL;
+    if (name.uri == NULL && name.local != value) {
+        return "has a prefix bound to no namespace";
+    }
+    return primitive == DT_NOTATION && (!xsd_in_target(ctx->schema, &name) ||
+                                        named_find(&ctx->schema->notations, name.local, name.local_len) == NULL)
+               ? "names no notation the schema declares"
+               : NULL;
 }
 
 /* Whether a key holds an expanded name, whose text does not tell it apart from another. */
@@ -3055,10 +3054,11 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
                DT_NAMES[facets->base_id].name);
         return -1;
     }
-    if (facets->base_id == DT_NOTATION && !xsd_names_notation(ctx, norm, norm_len)) {
+    const int expanded = facets->base_id == DT_QNAME || facets->base_id == DT_NOTATION;
+    const char *unnamed = expanded ? xsd_qname_problem(ctx, facets->base_id, norm, norm_len) : NULL;
+    if (unnamed != NULL) {
         char buffer[128];
-        report(ctx, node, "datatype", "value '%s' names no notation the schema declares",
-               name_utf8(norm, norm_len, buffer, sizeof(buffer)));
+        report(ctx, node, "datatype", "value '%s' %s", name_utf8(norm, norm_len, buffer, sizeof(buffer)), unnamed);
         return -1;
     }
     const Py_ssize_t units = dt_length_units(facets, norm, norm_len);
@@ -3066,7 +3066,6 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
     if (ctx->want_key || levels->enum_count > 0) {
         /* the key is made only when asked for, or when an enumeration does not list the value as written; the text of
            a QName or NOTATION does not tell its expanded name, so an enumeration always compares its key */
-        const int expanded = facets->base_id == DT_QNAME || facets->base_id == DT_NOTATION;
         const Py_ssize_t key_start = schema->key_len;
         strspan key = {NULL, 0, NULL};
         if (ctx->want_key || expanded) {
@@ -3138,7 +3137,7 @@ static int xsd_matches_fixed(valctx *ctx, th_node *decl, int builtin, th_node *s
     if (type == DT_QNAME || type == DT_NOTATION) {
         const qname got = node_qname_scoped(schema, value, len, 0);
         const qname want = node_qname(schema->tree_ns, decl, fixed, fixed_len);
-        return (got.uri != NULL || got.local == value) && u_eq_u(got.uri, got.uri_len, want.uri, want.uri_len) &&
+        return u_eq_u(got.uri, got.uri_len, want.uri, want.uri_len) &&
                u_eq_u(got.local, got.local_len, want.local, want.local_len);
     }
     if (dt_is_decimal_family(type)) {
@@ -8674,23 +8673,6 @@ static void xsd_value_check_close(xsd_value_check *check) {
     }
 }
 
-/* The primitive a simple type reaches: its own for a built-in, else the one its atomic chain folds to; -1 for a list
-   or union. */
-static int xsd_value_primitive(const th_schema *schema, int builtin, th_node *simple) {
-    int id = builtin;
-    if (simple != NULL) {
-        const xfacet_entry *entry = xsd_facet_entry(schema, simple);
-        if (entry->root != NULL) {
-            return -1;
-        }
-        id = entry->facets.base_id;
-    }
-    while (id != DT_ANY_SIMPLE_TYPE && XSD_BUILTIN_BASES[id] != DT_ANY_SIMPLE_TYPE) {
-        id = XSD_BUILTIN_BASES[id];
-    }
-    return id;
-}
-
 static th_schema *xsd_value_session(xsd_value_check *check, th_schema *schema) {
     if (!check->open) {
         schema_session(&check->session, schema);
@@ -8701,9 +8683,9 @@ static th_schema *xsd_value_session(xsd_value_check *check, th_schema *schema) {
 }
 
 /* Whether `value`, written on the schema element `at`, is a value of a simple type: the simpleType or simpleContent
-   `simple` of the schema, or else the built-in `builtin`. A QName or NOTATION value's prefix must be bound where the
-   value is written (Datatypes 3.2.18). `passed`, when given, holds the tails of the type's levels the value is known to
-   pass, which are not checked again. A check that runs out of pattern steps cannot tell, and counts as valid; -1 when
+   `simple` of the schema, or else the built-in `builtin`. A QName or NOTATION value's prefix resolves where the value
+   is written. `passed`, when given, holds the tails of the type's levels the value is known to pass, which are not
+   checked again. A check that runs out of pattern steps cannot tell, and counts as valid; -1 when
    memory runs out. */
 static int xsd_value_valid(xsd_value_check *check, th_schema *schema, th_node *at, int builtin, th_node *simple,
                            const Py_UCS4 *value, Py_ssize_t len, strspan *key, const facet_levels *passed) {
@@ -8732,26 +8714,7 @@ static int xsd_value_valid(xsd_value_check *check, th_schema *schema, th_node *a
         }
         return 1;
     }
-    if (check->ctx.error_count > 0) {
-        return 0;
-    }
-    const int primitive = xsd_value_primitive(schema, builtin, simple);
-    if (primitive != DT_QNAME && primitive != DT_NOTATION) {
-        return 1;
-    }
-    dt_trim_bound(&value, &len);
-    const Py_UCS4 *local, *prefix;
-    Py_ssize_t local_len = 0, prefix_len = 0;
-    split_prefix(value, len, &local, &local_len, &prefix, &prefix_len);
-    if (prefix_len == 0) {
-        return 1;
-    }
-    const Py_ssize_t mark = session->ns.undo_count;
-    ns_scope_enter_ancestors(session, schema->tree, at);
-    ns_scope_enter(session, schema->tree, at);
-    const qname name = node_qname_scoped(session, value, len, 0);
-    ns_scope_leave(session, mark);
-    return name.uri != NULL;
+    return check->ctx.error_count == 0;
 }
 
 static int xsd_key_order(const void *left, const void *right) {

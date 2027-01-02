@@ -68,7 +68,7 @@ _XS: Final[str] = 'xmlns:xs="http://www.w3.org/2001/XMLSchema"'
         pytest.param("xs:dateTime", "2020-01-31T12:00:00+13:59", id="dateTime-tz-13-59"),
         pytest.param("xs:duration", "-P1Y2M3DT4H5M6S", id="duration"),
         pytest.param("xs:anyURI", "http://x/ y", id="anyURI"),
-        pytest.param("xs:QName", "xs:foo", id="qname"),
+        pytest.param("xs:QName", "xml:foo", id="qname"),
         pytest.param("xs:NCName", "foo_bar", id="ncname"),
         pytest.param("xs:Name", ":foo.bar-1", id="name"),
         pytest.param("xs:NMTOKEN", "123:abc", id="nmtoken"),
@@ -13797,6 +13797,52 @@ _NOTATION_LISTED: Final[str] = _restricts("m", "xs:NOTATION", '<xs:enumeration v
 def test_qname_fixed_value_matches_by_expanded_name(declaration: str, document: str, *, valid: bool) -> None:
     # Structures 3.3.4 clause 5.2.2.2.2 and 3.2.4 au-props-correct: a fixed value is matched in the value space
     assert check(f'<xs:schema {_XS} xmlns:p="urn:x">{declaration}</xs:schema>', document).valid is valid
+
+
+@pytest.mark.parametrize(
+    ("document", "valid"),
+    [
+        pytest.param("<r><v>p:a</v></r>", False, id="element-unbound"),
+        pytest.param("<r xmlns:p='urn:p'><v>p:a</v></r>", True, id="element-bound"),
+        pytest.param("<r><v>a</v></r>", True, id="element-unprefixed"),
+        pytest.param("<r><v>xml:a</v></r>", True, id="element-xml-prefix"),
+        pytest.param("<r a='p:a'/>", False, id="attribute-unbound"),
+        pytest.param("<r xmlns:p='urn:p' a='p:a'/>", True, id="attribute-bound"),
+        pytest.param("<r><l>b p:a</l></r>", False, id="list-item-unbound"),
+        pytest.param("<r xmlns:p='urn:p'><l>b p:a</l></r>", True, id="list-item-bound"),
+        pytest.param("<r><u>p:a</u></r>", True, id="union-string-member-takes-it"),
+        pytest.param("<r><q>p:a</q></r>", False, id="union-of-qnames-only"),
+    ],
+)
+def test_qname_value_needs_its_prefix_bound(document: str, *, valid: bool) -> None:
+    # Datatypes 3.2.18: "The value space of QName is the set of tuples {namespace name, local part}", and the mapping to
+    # it "requires a namespace declaration to be in scope for the context in which QName is used"
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:simpleType name="l"><xs:list itemType="xs:QName"/></xs:simpleType>'
+        '<xs:simpleType name="u"><xs:union memberTypes="xs:QName xs:string"/></xs:simpleType>'
+        '<xs:simpleType name="q"><xs:union memberTypes="xs:QName"/></xs:simpleType><xs:element name="r">'
+        '<xs:complexType><xs:sequence><xs:element name="v" type="xs:QName" minOccurs="0"/>'
+        '<xs:element name="l" type="l" minOccurs="0"/><xs:element name="u" type="u" minOccurs="0"/>'
+        '<xs:element name="q" type="q" minOccurs="0"/></xs:sequence><xs:attribute name="a" type="xs:QName"/>'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    assert schema.is_valid(parse_xml(document)) is valid
+
+
+def test_qname_value_with_an_unbound_prefix_reports_it() -> None:
+    schema = XMLSchema(f'<xs:schema {_XS}><xs:element name="r" type="xs:QName"/></xs:schema>')
+    assert [error.message for error in schema.validate(parse_xml("<r>p:a</r>")).errors] == [
+        "value 'p:a' has a prefix bound to no namespace"
+    ]
+
+
+def test_list_default_with_an_unbound_prefix_is_refused() -> None:
+    schema = (
+        f'<xs:schema {_XS}><xs:simpleType name="l"><xs:list itemType="xs:QName"/></xs:simpleType>'
+        '<xs:element name="r" type="l" default="a p:b"/></xs:schema>'
+    )
+    with pytest.raises(ValueError, match=r"^element 'r' has a default value its type does not allow$"):
+        XMLSchema(schema)
 
 
 def test_qname_enumeration_restated_under_another_prefix_compiles() -> None:
