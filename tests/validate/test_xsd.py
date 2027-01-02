@@ -12954,11 +12954,12 @@ def _restricted_content(name: str, base: str, content: str) -> str:
             "the simple content of complex type 'd'",
             id="simple-content-extending-it-restated",
         ),
-        # the inline type is refused, not the simple content it gives
+        # the check meets d before a; the type its inline type restricts is refused, not the simple content it gives
         pytest.param(
             _ANY_SIMPLE_CONTENT
-            + _restricted_content("d", "c", '<xs:simpleType><xs:restriction base="xs:anySimpleType"/></xs:simpleType>'),
-            "an anonymous simple type",
+            + _restricted_content("d", "c", '<xs:simpleType><xs:restriction base="a"/></xs:simpleType>')
+            + _restricts("a", "xs:anySimpleType", ""),
+            "simple type 'a'",
             id="simple-content-inline-type",
         ),
     ],
