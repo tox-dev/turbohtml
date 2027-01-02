@@ -159,6 +159,12 @@ struct th_node {
        to follow a th_shadow. */
     uint8_t left_stack : 1;
     uint8_t shadow_copied : 1; /* During shadow compaction prev_sibling points at the copy. */
+    /* In an XML tree, an element an HTML parse made: the parser fixed its namespaces, so an xmlns or xmlns:P attribute
+       on it declares nothing, including one set later. In any other tree, an element Element() or ElementMaker built,
+       whose xmlns attributes declare once it is in an XML tree. The parser leaves it clear and the builders set it;
+       copy_node_shallow inverts it into an XML tree from another kind and clears it out of one, each time on a node no
+       other thread sees yet. Only XML readers act on it. */
+    uint8_t html_attrs : 1;
     /* Character data: log2 of a capacity the buffer at text has, zero when none is known. insert_text, th_node_set_data
        and normalize write within it in place, so a node that shares its buffer with another, or whose text no longer
        starts at its buffer, must keep it zero. */
@@ -367,6 +373,12 @@ int th_tree_has_xml_ns(const th_tree *tree);
    th_tree_note_foreign said so. A tree without one never held such an element. */
 int th_tree_has_foreign(const th_tree *tree);
 void th_tree_note_foreign(th_tree *tree);
+/* Whether tree may hold an element with th_node.html_attrs set. A tree without one holds no such element. */
+int th_tree_has_html_attrs(const th_tree *tree);
+/* Set th_node.html_attrs on node, an element of `tree` no other thread sees yet. */
+void th_node_note_html_attrs(th_tree *tree, th_node *node);
+/* Clear th_node.html_attrs in the subtree of root, for a tree about to turn from another kind into XML. */
+void th_tree_clear_html_attrs(th_tree *tree, th_node *root);
 /* Whether the HTML parser leaves SVG or MathML content at a start tag for element, whose reparsed tag atom is atom: a
    breakout tag name, or a font with color, face or size. */
 int th_foreign_breakout(th_tree *tree, th_node *element, uint16_t atom);
@@ -987,9 +999,9 @@ typedef struct {
     Py_ssize_t close_len;
 } th_cell_wrap;
 
-/* An enclosing inline marker would otherwise vanish at the raw table block boundary. */
-Py_UCS4 *th_node_markdown_table_html(th_tree *tree, th_node *node, const th_cell_wrap *wrap, Py_ssize_t *clone_budget,
-                                     Py_ssize_t *out_len);
+/* An enclosing inline marker would otherwise vanish at the raw block boundary. */
+Py_UCS4 *th_node_markdown_wrapped_html(th_tree *tree, th_node *node, th_markdown_html context, const th_cell_wrap *wrap,
+                                       Py_ssize_t *clone_budget, Py_ssize_t *out_len);
 
 /* Serialize only node's children (its inner HTML), WHATWG-conformant and
    compact. PyMem-allocated; *out_len receives the length. NULL on failure. */

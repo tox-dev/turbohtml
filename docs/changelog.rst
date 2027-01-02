@@ -6,6 +6,92 @@
 
 .. towncrier release notes start
 
+.. _release-1-20-0:
+
+**********************
+ v1.20.0 (2027-01-01)
+**********************
+
+.. _release-1-20-0-changes:
+
+Changes
+=======
+
+- Compiling an XSD schema raises :class:`ValueError` for more content models that break Unique Particle Attribution
+  through a counted particle, such as a sequence occurring twice around a repeated ``c`` then an optional ``c``
+  (:pr:`3332`) by :user:`gaborbernat`.
+- ``RelaxNG`` now raises ``ValueError`` when a ``data`` pattern has a ``param`` its datatype does not take, or a
+  ``param`` value the facet does not allow, such as ``length`` on ``xsd:integer`` (:pr:`3331`) by :user:`gaborbernat`.
+- ``XMLSchema`` now checks the facets of an ``xs:simpleContent`` restriction against the inline ``xs:simpleType`` it
+  holds, refusing one that widens or changes a fixed facet of that type (:pr:`3334`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses a restriction of ``xs:anySimpleType``, which XSD 1.0 lets no atomic type name as its base,
+  including simple content that restricts an extension of it without an inline type (:pr:`3334`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses a simple type's ``xs:restriction`` that has both a ``base`` attribute and an inline
+  ``xs:simpleType``, where it ignored the inline type (:pr:`3334`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses an ``xs:restriction`` without a ``base`` attribute, unless it is a simple type's restriction
+  that holds an inline ``xs:simpleType`` (:pr:`3334`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses an ``xs:simpleContent`` extension that holds a facet or an inline ``xs:simpleType``, where
+  it applied the facet; narrow the content in an ``xs:restriction`` instead (:pr:`3334`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses an attribute reference whose declaration fixes a value when the reference states a
+  ``default``, or a ``fixed`` value other than the declaration's (:pr:`3334`) by :user:`gaborbernat`.
+- ``XMLSchema`` now refuses an inline ``xs:simpleType`` in an ``xs:simpleContent`` restriction that does not derive from
+  the base's content type, such as ``xs:string`` under ``xs:int`` content (:pr:`3334`) by :user:`gaborbernat`.
+
+.. _release-1-20-0-fixed:
+
+Fixed
+=====
+
+- An ``xlink:href`` or other XLink attribute of an SVG element moved from an HTML parse into an XML tree stays in XLink
+  under an ancestor's ``xmlns:xlink``, in XPath, XSLT, serialization and canonicalization (:pr:`3341`) by
+  :user:`gaborbernat`.
+- Markdown output keeps a list item's blocks inside it when the item's first line holds whitespace alone, and keeps a
+  converted element's indented text out of the list before it (:pr:`3335`) by :user:`gaborbernat`.
+- Markdown output keeps bold, italic and strikethrough around a list or quote nested past the indent limit, or a
+  reversed or negatively numbered list, which its raw HTML block dropped (:pr:`3340`) by :user:`gaborbernat`.
+- Markdown output writes a ``<code>`` element as plain code when a converter's own backtick span holds it, which showed
+  its character references literally, as ``&#60;`` (:pr:`3333`) by :user:`gaborbernat`.
+- Sanitizing moves whitespace and comments out of a ``<form>`` kept directly in a table to just after it, where a
+  browser re-parsing the output puts them, so the output re-parses to the tree it describes (:pr:`3342`) by
+  :user:`gaborbernat`.
+- ``XMLSchema`` and ``RelaxNG`` now refuse a date or time whose timezone lies beyond ``+14:00`` or ``-14:00``, such as
+  ``2000-01-01T00:00:00+15:00``, as Datatypes 3.2.7.3 requires (:pr:`3330`) by :user:`gaborbernat`.
+- ``XMLSchema`` and ``RelaxNG`` now refuse a year of more than four digits that starts with a zero, such as ``02000``
+  for ``xs:gYear``, as Datatypes 3.2.7.1 prohibits (:pr:`3330`) by :user:`gaborbernat`.
+- ``XMLSchema`` and ``RelaxNG`` now refuse an ``xs:base64Binary`` value whose last character before the padding sets
+  bits past the last octet, such as ``QR==``, as the Datatypes 3.2.16 grammar requires (:pr:`3330`) by
+  :user:`gaborbernat`.
+- ``XMLSchema`` now matches ``xs:QName`` and ``xs:NOTATION`` values against enumerations and fixed values by expanded
+  name, so ``q:a`` equals ``p:a`` when both prefixes name one namespace (:pr:`3334`) by :user:`gaborbernat`.
+- ``canonicalize()`` of a :func:`~turbohtml.parse_xml` tree keeps an SVG or MathML element moved in from an HTML parse
+  in its own namespace, whatever ``xmlns`` declarations surround it (:pr:`3341`) by :user:`gaborbernat`.
+- ``length``, ``minLength`` and ``maxLength`` on ``xs:hexBinary`` and ``xs:base64Binary`` now count octets, as Datatypes
+  4.3.1 says, not characters, in ``XMLSchema`` and in ``RelaxNG`` data params (:pr:`3330`) by :user:`gaborbernat`.
+
+.. _release-1-20-0-documentation:
+
+Documentation
+=============
+
+- :func:`~turbohtml.parse_fragment` documents that a bare ``"svg"`` or ``"math"`` context is the HTML element of that
+  name; ``"svg svg"`` and ``"math math"`` give the foreign context (:pr:`3341`) by :user:`gaborbernat`.
+
+.. _release-1-20-0-security:
+
+Security
+========
+
+- In a :func:`~turbohtml.parse_xml` tree, ``xmlns`` attributes of elements an HTML parse made no longer declare
+  namespaces, so a moved ``<h:script xmlns:h="http://www.w3.org/1999/xhtml">`` no longer reads back as a script. Built
+  elements still declare (:pr:`3341`) by :user:`gaborbernat`.
+- Markdown output no longer leaves document code live in a converted element after an earlier result opened a code fence
+  or raw HTML: its code spans become character references unless that fence still holds them (:pr:`3333`) by
+  :user:`gaborbernat`.
+- Markdown output writes a converted block element's text with character references in an HTML block its converter opens
+  after an earlier block, where an escaped ``<img>`` went live (:pr:`3336`) by :user:`gaborbernat`.
+- Markdown output writes a converted element's text with character references in an HTML block its converter opens after
+  a tab or its own quote or list markers, where an escaped ``<img>`` went live (:pr:`3335`) by :user:`gaborbernat`.
+
 .. _release-1-19-0:
 
 **********************

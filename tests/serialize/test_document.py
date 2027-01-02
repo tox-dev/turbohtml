@@ -9,7 +9,7 @@ import textwrap
 from dataclasses import dataclass
 from functools import partial
 from html.entities import codepoint2name
-from itertools import combinations_with_replacement, product
+from itertools import combinations_with_replacement, product, starmap
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, NoReturn, Protocol, cast
 from xml.etree import (  # ruff:ignore[suspicious-xml-etree-import]  # parsing turbohtml's own output, not untrusted input
@@ -40,6 +40,7 @@ from turbohtml import (
     parse_fragment,
     parse_xml,
 )
+from turbohtml.build import ElementMaker
 from turbohtml.etree import ElementView, fragment_fromstring, tostring
 
 if TYPE_CHECKING:
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
 _PRETTY: Final[Html] = Html(layout=Indent())
 _XHTML: Final[str] = ' xmlns="http://www.w3.org/1999/xhtml"'
 _XHTML_CLARK: Final[str] = "{http://www.w3.org/1999/xhtml}"
+_XML_E: Final[ElementMaker] = ElementMaker(xml=True)
 
 
 @pytest.mark.parametrize(
@@ -2169,41 +2171,114 @@ def test_inner_xml_namespace_declaration_bindings(markup: str, expected: str) ->
     parse_xml(output)
 
 
+_XML_NS: Final[str] = "http://www.w3.org/XML/1998/namespace"
+_XMLNS_NS: Final[str] = "http://www.w3.org/2000/xmlns/"
+
+
 @pytest.mark.parametrize(
-    ("markup", "expected"),
+    ("children", "expected"),
     [
-        pytest.param('<p xmlns:p="http://www.w3.org/XML/1998/namespace">', "<p/>", id="reserved-xml-uri"),
-        pytest.param('<p xmlns:p="http://www.w3.org/2000/xmlns/">', "<p/>", id="reserved-xmlns-uri"),
-        pytest.param('<p xmlns="http://www.w3.org/XML/1998/namespace">', "<p/>", id="default-xml-uri"),
-        pytest.param('<p xmlns="http://www.w3.org/2000/xmlns/">', "<p/>", id="default-xmlns-uri"),
-        pytest.param('<p xmlns="urn:x\x01">', "<p/>", id="invalid-default-uri-character"),
-        pytest.param('<p xmlns:1="urn:x">', "<p/>", id="invalid-prefix-name"),
-        pytest.param('<p xmlns:p="urn:x\x01">', "<p/>", id="invalid-prefix-uri-character"),
-        pytest.param('<p xmlns:p="">', "<p/>", id="empty-prefix-uri"),
-        pytest.param('<p xmlns:xmlns="urn:x">', "<p/>", id="xmlns-prefix"),
-        pytest.param('<p xmlns:xml="urn:x">', "<p/>", id="xml-prefix-other-uri"),
+        pytest.param([("p", {"xmlns:p": _XML_NS})], "<p/>", id="reserved-xml-uri"),
+        pytest.param([("p", {"xmlns:p": _XMLNS_NS})], "<p/>", id="reserved-xmlns-uri"),
+        pytest.param([("p", {"xmlns": _XML_NS})], "<p/>", id="default-xml-uri"),
+        pytest.param([("p", {"xmlns": _XMLNS_NS})], "<p/>", id="default-xmlns-uri"),
+        pytest.param([("p", {"xmlns": "urn:x\x01"})], "<p/>", id="invalid-default-uri-character"),
+        pytest.param([("p", {"xmlns:1": "urn:x"})], "<p/>", id="invalid-prefix-name"),
+        pytest.param([("p", {"xmlns:a:b": "urn:x", "a:b:c": "1"})], "<p/>", id="colon-in-prefix"),
+        pytest.param([("p", {"xmlns:p": "urn:x\x01"})], "<p/>", id="invalid-prefix-uri-character"),
+        pytest.param([("p", {"xmlns:p": ""})], "<p/>", id="empty-prefix-uri"),
+        pytest.param([("p", {"xmlns:xmlns": "urn:x"})], "<p/>", id="xmlns-prefix"),
+        pytest.param([("p", {"xmlns:xml": "urn:x"})], "<p/>", id="xml-prefix-other-uri"),
+        pytest.param([("p", {"xmlns:xml": _XML_NS})], f'<p xmlns:xml="{_XML_NS}"/>', id="valid-xml-prefix"),
         pytest.param(
-            '<p xmlns:xml="http://www.w3.org/XML/1998/namespace">',
-            '<p xmlns:xml="http://www.w3.org/XML/1998/namespace"/>',
-            id="valid-xml-prefix",
+            [("p", {"xmlns:p": "urn:p", "b:c": "1", "p:d": "2"})], '<p xmlns:p="urn:p" p:d="2"/>', id="valid-prefix-uri"
         ),
-        pytest.param('<p xmlns:p="urn:p" b:c="1" p:d="2">', '<p xmlns:p="urn:p" p:d="2"/>', id="valid-prefix-uri"),
-        pytest.param('<p xmlns="urn:x">', '<p xmlns="urn:x"/>', id="default-uri"),
-        pytest.param('<i xmlns:q="urn:q"></i><p q:a="1">', '<i xmlns:q="urn:q"/><p/>', id="declared-on-closed-sibling"),
+        pytest.param([("p", {"xmlns": "urn:x"})], '<p xmlns="urn:x"/>', id="default-uri"),
+        pytest.param(
+            [("i", {"xmlns:q": "urn:q"}), ("p", {"q:a": "1"})],
+            '<i xmlns:q="urn:q"/><p/>',
+            id="declared-on-closed-sibling",
+        ),
     ],
 )
-def test_moved_inner_xml_namespace_declaration_bindings(markup: str, expected: str) -> None:
-    output = _moved_inner_xml(markup)
+def test_built_inner_xml_namespace_declaration_bindings(
+    children: list[tuple[str, dict[str, str]]], expected: str
+) -> None:
+    # Element() builds an element whose xmlns attributes declare once it is in an XML tree
+    holder = parse_xml("<w/>").root
+    assert holder is not None
+    holder.append(Element("div", children=list(starmap(Element, children))))
+    output = holder.children[0].inner_xml
     assert output == expected
     parse_xml(f"<r>{output}</r>")
 
 
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        pytest.param('<p xmlns:p="urn:p" b:c="1" p:d="2">', "<p/>", id="prefix-uri"),
+        pytest.param('<p xmlns="urn:x">', "<p/>", id="default-uri"),
+        pytest.param('<p xmlns:xml="http://www.w3.org/XML/1998/namespace">', "<p/>", id="xml-prefix"),
+        pytest.param('<i xmlns:q="urn:q"></i><p q:a="1">', "<i/><p/>", id="declared-on-closed-sibling"),
+        pytest.param('<h:script xmlns:h="http://www.w3.org/1999/xhtml">x</h:script>', "x", id="prefixed-element"),
+    ],
+)
+def test_moved_inner_xml_writes_no_html_namespace_attribute(markup: str, expected: str) -> None:
+    assert _moved_inner_xml(markup) == expected
+
+
 def _moved_inner_xml(markup: str) -> str:
-    # an XML tree reads the xmlns:P attributes of elements an HTML parse made as declarations
+    # the HTML parser fixed the namespaces of what it made, so an xmlns or xmlns:P attribute of it declares nothing in
+    # the XML tree it moves into either
     holder = parse_xml("<w/>").root
     assert holder is not None
     holder.append(_fragment(f"<div>{markup}</div>", "div"))
     return holder.children[0].inner_xml
+
+
+_WIDE: Final[str] = "".join(f' xmlns:p{index}="urn:p{index}"' for index in range(9))
+_SCOPES: Final[tuple[pytest.ParameterSet, ...]] = (
+    pytest.param(' xmlns:xlink="urn:o"', id="narrow-scope"),
+    pytest.param(f' xmlns:xlink="urn:o"{_WIDE}', id="wide-scope"),
+    pytest.param(_WIDE, id="wide-scope-without-xlink"),
+)
+
+
+@pytest.mark.parametrize("declarations", _SCOPES)
+def test_moved_svg_subtree_copies_no_outer_xlink_binding_to_its_adjusted_attribute(declarations: str) -> None:
+    # adjust foreign attributes put xlink:href in XLink, so the subtree's start tag needs no outer binding of the
+    # prefix: the attribute's own element declares XLink
+    holder = parse_xml(f"<r{declarations}><d/></r>").select_one("d")
+    assert holder is not None
+    holder.append(_fragment('<svg><a xlink:abcd="1" xlink:href="u"><g></g></a></svg>', "svg"))
+    output = holder.serialize(_XML)
+    assert "urn:o" not in output
+    tree = ET.fromstring(output)  # ruff:ignore[suspicious-xml-element-tree-usage]  # our own serialized output
+    links = [element.attrib for element in tree.iter() if element.tag.endswith("}a")]
+    assert [link["{http://www.w3.org/1999/xlink}href"] for link in links] == ["u"]
+
+
+def test_moved_xlink_named_element_takes_the_outer_xlink_binding() -> None:
+    # HTML keeps xlink:foo as a tag name in no namespace, which only an attribute adjust foreign attributes put in XLink
+    # would rebind, so the prefix resolves to what the XML tree binds it to
+    holder = parse_xml('<w xmlns:xlink="urn:o"/>').root
+    assert holder is not None
+    holder.append(_fragment("<div><xlink:foo>t</xlink:foo></div>", "div"))
+    assert holder.serialize(_XML) == '<w xmlns:xlink="urn:o"><div><xlink:foo>t</xlink:foo></div></w>'
+
+
+@pytest.mark.parametrize("declarations", _SCOPES[:2])
+def test_xml_subtree_copies_the_outer_bindings_an_html_element_between_leaves(declarations: str) -> None:
+    # the moved element's xmlns attributes declare nothing, so the XML element below it reads the bindings from above
+    holder = parse_xml(f'<r xmlns:abcde="urn:e"{declarations}><d/></r>').select_one("d")
+    moved = _fragment('<div xmlns:xlink="urn:w" xmlns:abcde="urn:w"></div>', "div")
+    assert holder is not None
+    holder.append(moved)
+    moved.append(_XML_E("x", {"xlink:t": "1", "abcde:u": "2"}))
+    for output in (holder.serialize(_XML), moved.children[0].serialize(_XML)):
+        assert "urn:w" not in output
+        tree = ET.fromstring(output)  # ruff:ignore[suspicious-xml-element-tree-usage]  # our own serialized output
+        assert [element.attrib for element in tree.iter() if element.tag == "x"] == [{"{urn:o}t": "1", "{urn:e}u": "2"}]
 
 
 def test_inner_xml_rebinds_invalid_xlink_declaration() -> None:

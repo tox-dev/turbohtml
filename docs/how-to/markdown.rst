@@ -111,8 +111,8 @@ own kind, which reads the same.
 
 Markdown indents nested lists and block quotes only so far: past eight levels of lists or seventeen block quotes, the
 outermost list or quote that holds the deeper content is written as one raw HTML block, which a reader takes verbatim,
-so the nesting survives. Each list item adds two levels and each block quote one, so mixed nesting reaches the limit
-sooner.
+so the nesting survives. Bold, italic or strikethrough open around that block is written as tags inside it, inside each
+item of a list. Each list item adds two levels and each block quote one, so mixed nesting reaches the limit sooner.
 
 A pipe table holds one line of inline content per cell, so a table or a list *inside* a cell has no Markdown spelling of
 its own; the GFM spec is explicit that "block-level elements cannot be inserted in a table". Both keep their source HTML

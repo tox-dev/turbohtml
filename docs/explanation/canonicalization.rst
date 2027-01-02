@@ -75,6 +75,10 @@ attribute declares nothing either, so both leave it out, together with the ``p:`
 goes for an ``xml:`` or ``xlink:`` name the parser left in no namespace, such as ``xml:base`` on any element or
 ``xml:lang`` on an HTML one: an apex does not inherit it either.
 
+An element moved from an HTML parse into a :func:`~turbohtml.parse_xml` tree keeps these bindings: an SVG or MathML
+element renders its own namespace whatever the declarations around it say, and its ``xmlns`` attributes declare nothing.
+An element :class:`~turbohtml.Element` built declares through its ``xmlns:`` attributes as in the serializer.
+
 In an XML tree, inclusive canonicalization retains other valid prefix declarations, even when no element or attribute
 uses them. Exclusive canonicalization renders a prefix where a name uses it or where ``inclusive_ns_prefixes`` requests
 it. A relative URI in a rendered declaration raises :class:`ValueError`. Both serializers leave out names whose prefix

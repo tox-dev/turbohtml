@@ -277,6 +277,22 @@ def test_xml_output_resolves_namespaces_above_an_element_root() -> None:
     assert sanitize(root, Policy(tags=frozenset({"s:g"}), allow_svg=False, xml=True)) == "&lt;s:g&gt;"
 
 
+def test_xml_output_reads_no_namespace_off_a_moved_html_element() -> None:
+    # the HTML parser fixed the namespaces of the element it made, so its xmlns attributes bind nothing in the XML tree
+    # it moved into: neither its own name nor the prefix of an XML element below it is SVG
+    document = parse_xml('<r xmlns:s="urn:o"><s:g/></r>')
+    svg = "http://www.w3.org/2000/svg"
+    moved = parse(f'<x xmlns:s="{svg}" xmlns="{svg}"><g></g></x>').select_one("x")
+    assert document.root is not None
+    assert moved is not None
+    document.root.append(moved)
+    moved.append(document.root.children[0])
+    policy = Policy(
+        tags=frozenset({"r", "x", "s:g", "g"}), attributes={"r": frozenset({"xmlns:s"})}, allow_svg=False, xml=True
+    )
+    assert sanitize(document, policy) == '<r xmlns:s="urn:o"><x><g/><s:g/></x></r>'
+
+
 def test_xml_namespace_lookup_stays_linear(work_steps: WorkSteps) -> None:
     attributes = " ".join(f'a{index}="1"' for index in range(30))
     policy = Policy(tags=frozenset({"r", "a"}), attributes={"*": frozenset({"*"})}, allow_svg=False, xml=True)
@@ -5051,6 +5067,9 @@ _PARSE_STABLE_RULES: Final[list[pytest.ParameterSet]] = [
     pytest.param("<table><form>q", frozenset({"table", "form"}), id="form-kept-in-table"),
     pytest.param("<table><td><form>r", frozenset({"table", "form"}), id="form-content-fosters-from-table"),
     pytest.param("<table><td><form><a>s", frozenset({"table", "form", "a"}), id="form-element-fosters-from-table"),
+    pytest.param("<table><td><form> ", frozenset({"table", "tbody", "form"}), id="form-whitespace-leaves-form"),
+    pytest.param("<table><td><form>\n<b> x", frozenset({"table", "form"}), id="form-whitespace-around-fostered"),
+    pytest.param("<table><td><form> v", frozenset({"table", "tbody", "tr", "td", "form"}), id="form-in-cell"),
     pytest.param("<table><tbody><tr><td>u", frozenset({"table", "tbody", "tr", "td"}), id="row-under-tbody-valid"),
     pytest.param("<math><mi><a>x", frozenset({"math", "mi", "a"}), id="link-under-foreign"),
     pytest.param("<math><mi><select>x", frozenset({"math", "mi", "select"}), id="select-under-foreign"),
@@ -5175,6 +5194,21 @@ def test_parse_stable_rule_corpus_via_node(payload: str, tags: frozenset[str]) -
     once = sanitize_node(parse_fragment(payload), Policy(tags=tags)).inner_html
     assert parse_fragment(once).inner_html == once, f"not parse-stable via node: {once!r}"
     assert _live_danger(once) == []
+
+
+_FORM_IN_TABLE_COMMENTS: Final[list[pytest.ParameterSet]] = [
+    pytest.param("<table><td><form><!", "&lt;td&gt;<table><form></form><!----></table>", id="bogus-comment"),
+    pytest.param("<table><td><form>\n<!--c--> ", "&lt;td&gt;<table><form></form>\n<!--c--> </table>", id="in-order"),
+]
+
+
+@pytest.mark.parametrize(("payload", "expected"), _FORM_IN_TABLE_COMMENTS)
+def test_comment_leaves_form_in_table(payload: str, expected: str) -> None:
+    # a re-parse pops a form inserted in a table context at once, so a comment nested in it would land beside it
+    policy = Policy(tags=frozenset({"table", "form"}), strip_comments=False)
+    once = sanitize(payload, policy)
+    via_node = sanitize_node(parse_fragment(payload), policy).inner_html
+    assert (once, via_node, parse_fragment(once).inner_html) == (expected, expected, expected)
 
 
 def _svg_in_table() -> Element:
