@@ -333,8 +333,9 @@ def test_built_element_declares_in_an_xml_tree(build: Callable[[], Element]) -> 
     canonical = b'<r><p:a xmlns:p="urn:p" p:k="v"><p:b></p:b></p:a></r>'
     assert document.canonicalize() == document.canonicalize(Canonical(exclusive=True)) == canonical
     assert parse_xml(f"<r>{root.inner_xml}</r>").xpath("namespace-uri(/r/*)") == "urn:p"
-    # XPath reads the built element as it always has: xmlns:p one of its attributes, its name in no namespace
-    assert root.xpath("concat(name(*/@*[1]), '|', namespace-uri(*))") == "xmlns:p|"
+    # XPath reads the declaration as the writers do, though nothing parsed into the tree declared a namespace
+    assert root.xpath("concat(name(*/@*), '|', namespace-uri(*/@*), '|', namespace-uri(*))") == "p:k|urn:p|urn:p"
+    assert root.xpath("count(p:a/p:b)", namespaces={"p": "urn:p"}) == 1
 
 
 @pytest.mark.parametrize("build", _BUILDS)
@@ -396,3 +397,137 @@ def test_pickled_xml_document_keeps_which_elements_an_html_parse_made(build: Cal
     clone = _roundtrip(document)
     assert clone.equals(document)
     assert clone.serialize(Html(xml=True)) == document.serialize(Html(xml=True)) == f"<r><p>t</p>{_DECLARED}</r>"
+
+
+@pytest.mark.parametrize(
+    "root",
+    [
+        pytest.param("<r/>", id="no-declaration"),
+        pytest.param('<r xmlns:a="urn:a" xmlns:xml="http://www.w3.org/XML/1998/namespace"/>', id="prefix-bound"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("markup", "names"),
+    [
+        pytest.param(
+            '<div a:b="1" xml:lang="en" c:d:e="3"></div>',
+            ["a:b||a:b", "xml:lang||xml:lang", "c:d:e||c:d:e"],
+            id="html-element",
+        ),
+        pytest.param(
+            '<svg a:b="1" xml:lang="en" xlink:href="u"></svg>',
+            [
+                "a:b||a:b",
+                "lang|http://www.w3.org/XML/1998/namespace|xml:lang",
+                "href|http://www.w3.org/1999/xlink|xlink:href",
+            ],
+            id="svg-element",
+        ),
+    ],
+)
+def test_attribute_of_an_html_parsed_element_keeps_its_name_in_an_xml_tree(
+    root: str, markup: str, names: list[str]
+) -> None:
+    # HTML gives such an attribute its whole name, colon and all, in no namespace, save the ones adjust foreign
+    # attributes puts in the XML namespace or XLink
+    document = parse_xml(root)
+    assert document.root is not None
+    document.root.append(_html_body_holding_markup(markup).children[0])
+    parts = "concat(local-name({0}), '|', namespace-uri({0}), '|', name({0}))"
+    assert [document.xpath(parts.format(f"/r/*/@*[{index}]")) for index in (1, 2, 3)] == names
+    assert document.xpath("count(/r/*/@b)") == 0
+    sheet = parse_xml(
+        '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:a="urn:a">'
+        '<xsl:output method="text"/><xsl:template match="/"><xsl:apply-templates select="//@*"/></xsl:template>'
+        '<xsl:template match="@b|@a:b">bound </xsl:template><xsl:template match="@*">'
+        '<xsl:value-of select="local-name()"/><xsl:text> </xsl:text></xsl:template></xsl:stylesheet>'
+    )
+    assert Transform(sheet)(document) == "".join(f"{name.split('|')[0]} " for name in names)
+
+
+def _html_body_holding_markup(markup: str) -> Element:
+    body = parse(markup).select_one("body")
+    assert body is not None
+    return body
+
+
+@pytest.mark.parametrize(
+    ("markup", "written", "uri", "local_names"),
+    [
+        pytest.param(
+            '<div xlink:foo="v" p:k="w" xml:lang="en"><p:a>t</p:a></div>',
+            "<div>t</div>",
+            "",
+            "r,div,xlink:foo,p:k,xml:lang,p:a,",
+            id="html-element",
+        ),
+        pytest.param(
+            '<svg xlink:foo="v" p:k="w" xml:space="preserve"><p:a>t</p:a></svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg" xml:space="preserve">t</svg>',
+            "http://www.w3.org/2000/svg",
+            "r,svg,xlink:foo,p:k,space,p:a,",
+            id="svg-element",
+        ),
+    ],
+)
+def test_prefixed_name_of_an_html_parsed_element_binds_nothing_in_an_xml_tree(
+    markup: str, written: str, uri: str, local_names: str
+) -> None:
+    # HTML binds no prefix: a colon the parser does not adjust is part of the local name, which XML cannot write, so no
+    # declaration of the XML tree it moves into gets to bind it
+    document = parse_xml('<r xmlns:p="urn:p" xmlns:xlink="urn:o"/>')
+    assert document.root is not None
+    document.root.append(_html_body_holding_markup(markup).children[0])
+    expected = f'<r xmlns:p="urn:p" xmlns:xlink="urn:o">{written}</r>'
+    assert document.serialize(Html(xml=True)) == expected
+    assert document.canonicalize() == expected.encode()
+    assert document.xpath("concat(local-name(/r/*/*), '|', namespace-uri(/r/*/*))") == f"p:a|{uri}"
+    namespaces = {"p": "urn:p", "xlink": "urn:o"}
+    assert document.xpath("count(//p:a | //@p:k | //@xlink:foo)", namespaces=namespaces) == 0
+    head = '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:p="urn:p">'
+    copy_of = '<xsl:template match="/"><xsl:copy-of select="/"/></xsl:template>'
+    identity = (
+        '<xsl:template match="@*|node()"><xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy></xsl:template>'
+    )
+    # the xml method is either settled by the first element written or stated up front
+    outputs = ('<xsl:output omit-xml-declaration="yes"/>', '<xsl:output method="xml" omit-xml-declaration="yes"/>')
+    copies = [
+        Transform(parse_xml(f"{head}{output}{body}</xsl:stylesheet>"))(document)
+        for output in outputs
+        for body in (copy_of, identity)
+    ]
+    assert [_reordered(copied) for copied in copies] == [expected] * 4
+    held = '<xsl:template match="/"><w><xsl:copy-of select="/r/*/*"/></w></xsl:template>'
+    assert Transform(parse_xml(f"{head}{outputs[1]}{held}</xsl:stylesheet>"))(document) == '<w xmlns:p="urn:p">t</w>'
+    names = (
+        '<xsl:output method="text"/><xsl:template match="/"><xsl:for-each select="//*|//@*">'
+        '<xsl:value-of select="local-name()"/>,</xsl:for-each>|<xsl:value-of select="count(//p:a|//@p:k)"/>'
+        "</xsl:template>"
+    )
+    assert Transform(parse_xml(f"{head}{names}</xsl:stylesheet>"))(document) == f"{local_names}|0"
+
+
+def _reordered(markup: str) -> str:
+    return parse_xml(markup).canonicalize().decode()
+
+
+def test_pickled_html_document_keeps_an_html_parsed_prefix_unbound() -> None:
+    page = parse('<p:a q:k="v">t</p:a>')
+    body = page.select_one("body")
+    assert body is not None
+    body.append(Element("p:b", {"q:k": "w"}))
+    clone_body = _roundtrip(page).select_one("body")
+    assert clone_body is not None
+    document = parse_xml('<r xmlns:p="urn:p" xmlns:q="urn:q"/>')
+    assert document.root is not None
+    for node in list(clone_body.children):
+        document.root.append(node)
+    assert document.serialize(Html(xml=True)) == '<r xmlns:p="urn:p" xmlns:q="urn:q">t<p:b q:k="w"/></r>'
+
+
+def test_xml_element_moved_through_an_html_tree_declares_back_in_an_xml_tree() -> None:
+    body = _html_body_holding(_xml_root('<p:a xmlns:p="urn:p" p:k="v"><p:b/></p:a>'))
+    document = _xml_tree_holding([body.children[-1]])
+    expected = '<r><p:a xmlns:p="urn:p" p:k="v"><p:b/></p:a></r>'
+    assert document.serialize(Html(xml=True)) == expected
+    assert document.xpath("count(/r/p:a/p:b)", namespaces={"p": "urn:p"}) == 1

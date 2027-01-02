@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Final
 
 import pytest
 
-from turbohtml import Document, DocumentFragment, Text, parse_xml
+from turbohtml import Document, DocumentFragment, Element, Text, parse, parse_xml
 from turbohtml.clean import Policy, sanitize_node
 from turbohtml.validate import RelaxNG, SchemaValidationError, ValidationError, ValidationResult, XMLSchema
 
@@ -750,6 +750,34 @@ def test_schema_node_resolves_names_against_its_ancestors(
     schema = schema_type(next(parse_xml(document).iter_elements(("xs:schema", "element"))))
     assert schema.is_valid(parse_xml(valid))
     assert not schema.is_valid(parse_xml(invalid))
+
+
+@pytest.mark.parametrize(
+    "moved",
+    [
+        pytest.param('<div xmlns:tns="urn:x"></div>', id="html-element"),
+        pytest.param('<svg xmlns:tns="urn:x"></svg>', id="svg-element"),
+    ],
+)
+def test_schema_node_under_an_html_parsed_element_skips_its_xmlns_attributes(moved: str) -> None:
+    # an element an HTML parse made declares nothing in an XML tree, so the schema's tns: binds the one above it
+    document = parse_xml('<d xmlns:tns="urn:t"/>')
+    holder = parse(moved).select_one("body > *")
+    schema_root = parse_xml(
+        f'<xs:schema {_XS} targetNamespace="urn:t"><xs:element name="r" type="tns:R"/>{_INT_TYPE}</xs:schema>'
+    ).root
+    assert document.root is not None
+    assert holder is not None
+    assert schema_root is not None
+    document.root.append(holder)
+    held = document.root.children[0]
+    assert isinstance(held, Element)
+    held.append(schema_root)
+    embedded = held.children[0]
+    assert isinstance(embedded, Element)
+    schema = XMLSchema(embedded)
+    assert schema.is_valid(parse_xml('<t:r xmlns:t="urn:t">1</t:r>'))
+    assert not schema.is_valid(parse_xml('<t:r xmlns:t="urn:t">x</t:r>'))
 
 
 @pytest.mark.parametrize(

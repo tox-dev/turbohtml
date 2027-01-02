@@ -326,7 +326,7 @@ static int c14n_ns_tag_unbound(c14n_ns *scope, const th_node *node) {
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
         return -1;        /* GCOVR_EXCL_LINE */
     }
-    for (Py_ssize_t index = 0; !node->html_attrs && index < node->attr_count; index++) {
+    for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(scope->tree, node->attrs[index].name_atom, &name_len);
         if (name_len == bytes + 6 && c14n_is_prefix_decl(name, name_len, &node->attrs[index]) &&
@@ -434,7 +434,8 @@ static Py_ssize_t c14n_ns_enter(c14n_ns *scope, const th_node *node, int is_apex
             Py_ssize_t name_len;
             const char *name = th_attr_name(scope->tree, node->attrs[index].name_atom, &name_len);
             Py_ssize_t prefix_len = c14n_attr_prefix_len(name, name_len);
-            if (prefix_len > 0 && ser_xml_attr_name_wellformed(scope->tree, node->attrs[index].name_atom)) {
+            if (prefix_len > 0 && ser_xml_attr_name_wellformed(scope->tree, node->attrs[index].name_atom) &&
+                !ser_xml_marked_attr_colon(scope->tree, node, name, name_len)) {
                 c14n_ns_use_name(scope, node, name, prefix_len, use_mark);
             }
         }

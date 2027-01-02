@@ -1901,7 +1901,7 @@ def test_html_xml_element_name_with_xmlns_attribute_is_left_out(name: str) -> No
 )
 def test_xml_qualified_names_require_a_local_name_start(local: str, expected: str) -> None:
     tag = f"xml:{local}"
-    out = _in_xml(_fragment(f'<p {tag}="v"><{tag}>kept</{tag}></p>', "p")).serialize(_XML)
+    out = _in_xml(Element("p", {tag: "v"}, children=[Element(tag, children=[Text("kept")])])).serialize(_XML)
     assert out == expected
     assert parse_xml(out).serialize(_XML) == out
 
@@ -2258,13 +2258,13 @@ def test_moved_svg_subtree_copies_no_outer_xlink_binding_to_its_adjusted_attribu
     assert [link["{http://www.w3.org/1999/xlink}href"] for link in links] == ["u"]
 
 
-def test_moved_xlink_named_element_takes_the_outer_xlink_binding() -> None:
-    # HTML keeps xlink:foo as a tag name in no namespace, which only an attribute adjust foreign attributes put in XLink
-    # would rebind, so the prefix resolves to what the XML tree binds it to
+def test_moved_xlink_named_element_takes_no_outer_xlink_binding() -> None:
+    # HTML keeps xlink:foo as the local name of an HTML element, which XML cannot write, so the binding the XML tree
+    # has for the prefix does not reach it
     holder = parse_xml('<w xmlns:xlink="urn:o"/>').root
     assert holder is not None
     holder.append(_fragment("<div><xlink:foo>t</xlink:foo></div>", "div"))
-    assert holder.serialize(_XML) == '<w xmlns:xlink="urn:o"><div><xlink:foo>t</xlink:foo></div></w>'
+    assert holder.serialize(_XML) == '<w xmlns:xlink="urn:o"><div>t</div></w>'
 
 
 @pytest.mark.parametrize("declarations", _SCOPES[:2])

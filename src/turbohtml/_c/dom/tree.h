@@ -379,6 +379,9 @@ int th_tree_has_html_attrs(const th_tree *tree);
 void th_node_note_html_attrs(th_tree *tree, th_node *node);
 /* Clear th_node.html_attrs in the subtree of root, for a tree about to turn from another kind into XML. */
 void th_tree_clear_html_attrs(th_tree *tree, th_node *root);
+/* Leave th_node.html_attrs clear on each copy out of an XML tree into tree, one of another kind the caller owns: its
+   copies never move on into an XML tree as themselves, so none needs to keep declaring there. */
+void th_tree_keep_copies_unmarked(th_tree *tree);
 /* Whether the HTML parser leaves SVG or MathML content at a start tag for element, whose reparsed tag atom is atom: a
    breakout tag name, or a font with color, face or size. */
 int th_foreign_breakout(th_tree *tree, th_node *element, uint16_t atom);
