@@ -209,21 +209,20 @@ def _mutation_detail(tree: Node, serialized: str, policy: Policy) -> str | None:
     # Describe where the independent re-parse of ``serialized`` first departs from ``tree``, or return None.
     #
     # The description names node shapes, not their text, so divergences that differ only in payload share a signature.
-    expected = _normalized_dump(tree, policy)
     # html5lib-python and parse5 8.0 predate the customizable <select> parsing the pinned WPT corpus expects
     # (tests/conformance/data/wpt_html_tree.json keeps <select><div>), so only turbohtml can re-parse a select
     if any(element.tag == "select" and element.namespace is Namespace.HTML for element in _elements(tree)):
         reference = "turbohtml-reparse"
+        expected = _normalized_dump(tree, policy)
         reparsed = _normalized_dump(parse_fragment(serialized, _CONTEXT, positions=False, scripting=True), policy)
     else:
         reference = "html5lib"
         dom = _reparse(serialized)
         _unwrap_omitted(dom, policy)
-        # It nests fragment children one column deeper than the .dat files, the offset ``convertTreeDump`` strips in
-        # html5lib/tests/tree_construction.py; continuation lines of a multi-line text node carry no bar and stay as
-        # they are.
-        lines = _DOM_BUILDER(namespaceHTMLElements=False).testSerializer(dom).split("\n")[1:]
-        reparsed = "\n".join(f"| {line[3:]}" if line.startswith("|") else line for line in lines)
+        # It nests fragment children one column deeper than the .dat files. Shifting its lines back would also shift a
+        # text or attribute continuation line that starts with a bar, so the turbohtml side is dumped at its columns.
+        expected = "\n".join(_dump_turbohtml(tree.children, policy, bar="|  "))
+        reparsed = "\n".join(_DOM_BUILDER(namespaceHTMLElements=False).testSerializer(dom).split("\n")[1:])
     if expected == reparsed:
         return None
     return next(
@@ -239,12 +238,14 @@ def _normalized_dump(tree: Node, policy: Policy) -> str:
     return "\n".join(_dump_turbohtml(tree.children, policy))
 
 
-def _dump_turbohtml(nodes: Sequence[Node], policy: Policy, parent: Node | None = None, depth: int = 0) -> list[str]:
-    # Render turbohtml nodes in the html5lib-tests tree format.
+def _dump_turbohtml(
+    nodes: Sequence[Node], policy: Policy, parent: Node | None = None, depth: int = 0, bar: str = "| "
+) -> list[str]:
+    # Render turbohtml nodes in the html5lib-tests tree format, each node line opening with ``bar``.
     #
     # Modeled on tests/dom/test_treebuilder_conformance.py ``_dump_node``. Adjacent text merges and empty text drops,
     # since no parser produces either and html5lib's ``testSerializer`` normalizes them away.
-    pad = f"| {'  ' * depth}"
+    pad = f"{bar}{'  ' * depth}"
     out: list[str] = []
     pending_text = ""
     for node in _unwrapped(nodes, parent, policy):
@@ -265,9 +266,9 @@ def _dump_turbohtml(nodes: Sequence[Node], policy: Policy, parent: Node | None =
             )
             if not foreign and node.tag == "template":
                 out.append(f"{pad}  content")
-                out.extend(_dump_turbohtml(node.children[0].children, policy, node.children[0], depth + 2))
+                out.extend(_dump_turbohtml(node.children[0].children, policy, node.children[0], depth + 2, bar))
             else:
-                out.extend(_dump_turbohtml(node.children, policy, node, depth + 1))
+                out.extend(_dump_turbohtml(node.children, policy, node, depth + 1, bar))
         elif isinstance(node, Comment):
             out.append(f"{pad}<!-- {node.data} -->")
     if pending_text:
