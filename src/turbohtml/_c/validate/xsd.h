@@ -5957,8 +5957,9 @@ typedef struct {
     int conflict; /* a state inside it is ambiguous: the kind of the clash, else 0 */
     xupa_clash clash;
     int built;
-    int frozen;    /* first and tail are built: a type's are only once an extension names it as its base */
-    int unchecked; /* it, or a group or base it uses, ran out of its allowance, so it compiles unchecked */
+    int frozen;           /* first and tail are built: a type's are only once an extension names it as its base */
+    int unchecked;        /* it, or a group or base it uses, ran out of its allowance, so it compiles unchecked */
+    unsigned counted : 1; /* a particle it reaches, through its groups and base too, tells its rounds apart */
 } xupa_summary;
 
 /* An entry of the state under construction, with the entry its chain had before it: the same hash slot for a name, the
@@ -6000,6 +6001,80 @@ typedef struct xupa_holder {
     struct xupa_holder *next;
 } xupa_holder;
 
+/* A particle of the model the search reads, with its group references and its base's content in place. */
+typedef struct {
+    const xupa_first *first;              /* what an element particle or a wildcard takes; NULL for a model group */
+    th_node *particle;                    /* the element particle or wildcard */
+    Py_ssize_t parent, child, last, next; /* -1 for none */
+    int64_t minimum, maximum;             /* maximum -1 for unbounded */
+    int64_t rounds; /* the rounds its configurations tell apart: past minOccurs, an unbounded count
+                       has one more that repeats */
+    int64_t chain;  /* the most rounds a particle tells apart from it up to the nearest repeat
+                       that can start and end with it, -1 when none can */
+    int counter;    /* where its round sits in a configuration, -1 when it has one round */
+    int depth;      /* the rounds a configuration of a particle under it holds */
+    int hard;       /* the children of a sequence that take some child */
+    unsigned char sequence, empty, nullable;
+} xupa_occ;
+
+/* A configuration: a particle of the model and the round each counted particle around it is in. The hash comes first,
+   as in xupa_set, so one index serves both. */
+typedef struct {
+    uint64_t hash;
+    Py_ssize_t occ, values;
+    int visited;
+} xupa_config;
+
+/* A state that several configurations of one particle reach: they are members[start .. start + count), sorted. */
+typedef struct {
+    uint64_t hash;
+    Py_ssize_t start, count;
+} xupa_set;
+
+/* A particle whose starting configurations are being listed, in rounds round to last, and the child reached. */
+typedef struct {
+    Py_ssize_t occ, child;
+    int64_t round, last;
+} xupa_span;
+
+/* A configuration reached, with its particle, so those of one particle sort together. */
+typedef struct {
+    size_t particle;
+    Py_ssize_t config;
+} xupa_pick;
+
+/* An open-addressing index of configurations or states by hash. */
+typedef struct {
+    Py_ssize_t *slots;
+    Py_ssize_t cap;
+} xupa_index;
+
+/* What the search of one model builds, in an arena of its own that the search frees when it ends. */
+typedef struct {
+    arena mem;
+    xupa_occ *occs;
+    Py_ssize_t occ_count, occ_cap;
+    xupa_config *configs;
+    Py_ssize_t config_count, config_cap;
+    int64_t *values; /* the rounds of each configuration */
+    Py_ssize_t value_count, value_cap;
+    xupa_index config_index, set_index;
+    xupa_set *sets;
+    Py_ssize_t set_count, set_cap;
+    Py_ssize_t *members;
+    Py_ssize_t member_count, member_cap;
+    Py_ssize_t *todo; /* states to visit: a configuration's index times two, or a set's times two plus one */
+    Py_ssize_t todo_count, todo_cap;
+    xupa_pick *picks;
+    Py_ssize_t pick_count, pick_cap;
+    xupa_span *spans;
+    Py_ssize_t span_cap;
+    int64_t *now; /* the rounds of the configuration being built */
+    Py_ssize_t now_cap;
+    th_node **stack;   /* the particles and definitions the model is built from */
+    Py_ssize_t *below; /* the particle each entry of stack goes under */
+    Py_ssize_t stack_cap, below_cap;
+} xupa_search;
 typedef struct {
     arena mem;                 /* everything the check builds, freed when it ends */
     th_node *subject;          /* the complexType under check, which an error names */
@@ -6039,6 +6114,9 @@ typedef struct {
     int64_t total_steps, total_bytes; /* left to the whole check */
     int model_overspent;              /* the model being checked ran out of its allowance */
     int overspent;                    /* the whole check ran out of its allowance and stops */
+    xupa_search search;
+    int64_t search_steps; /* left to the searches of the whole check */
+    unsigned counted;     /* the definition being walked reaches a particle that tells its rounds apart */
 } xupa_state;
 
 /* The allowance of a model whose particles are not counted yet. */
@@ -7181,6 +7259,7 @@ static int xsd_upa_reference(th_schema *schema, xupa_state *state, th_node *part
         state->clash = summary->clash;
         return -1;
     }
+    state->counted |= summary->counted;
     for (Py_ssize_t index = 0; index < summary->tail_count; index++) {
         if (xsd_upa_query(state, schema, &summary->tail[index]) < 0) {
             return -1;
@@ -7212,6 +7291,8 @@ static int xsd_upa_enter(th_schema *schema, xupa_state *state, th_node *particle
         }
         frame->index = frame->start = limit < count ? count - 1 - limit : 0;
     }
+    /* past one round, the rounds are told apart unless the count is unbounded from at most one */
+    state->counted |= own->maximum > 1 || (own->maximum < 0 && own->minimum > 1);
     if ((own->maximum < 0 || own->maximum > 1) && first->complete) {
         const int counted = !xsd_upa_open_count(own, first->empty);
         if (counted) {
@@ -7434,12 +7515,14 @@ static const xupa_summary *xsd_upa_build(th_schema *schema, xupa_state *state, t
     const int reached = inherited == NULL || inherited->passable;
     const xupa_first *first = NULL;
     state->conflict = 0;
+    state->counted = inherited != NULL && inherited->counted;
     if (model != NULL && reached && xsd_upa_definition(schema, state, model, &first) < 0) {
         if (state->conflict == 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return NULL;            /* GCOVR_EXCL_LINE */
         }
         return xsd_upa_keep_clash(state, summary) < 0 ? NULL : summary;
     }
+    summary->counted = state->counted;
     /* the type's content is the base's then its own: it starts as the base does, or as its own part does where the
        base may be empty, and it ends as its own part does, or as the base does where its own part may be empty */
     const Py_ssize_t first_count = first != NULL ? first->count : 0, tail_count = first != NULL ? state->tail_count : 0;
@@ -7533,6 +7616,576 @@ static const xupa_summary *xsd_upa_summary(th_schema *schema, xupa_state *state,
     return built;
 }
 
+/* The search of the states several configurations of one particle reach. A configuration is a particle of the model
+   and the round each counted particle around it is in, the rounds of an unbounded count past its minimum read as one:
+   the copies Appendix H unrolls a count into. The walk above checks what may follow one configuration at a time, but
+   the rounds of nested counts can end after different children, so two configurations of one particle can follow the
+   same children, and then what may follow either is one state. The search builds a complexType's model with its base's
+   content and its groups' particles in place and runs the subset construction over configurations: it follows each
+   configuration alone to find the states several configurations reach, and checks each such state as the walk checks
+   one. A model only searches when it counts rounds and two configurations of one particle can follow one state, and
+   within an allowance of its own, drawn from one that the searches of the whole check share: past either, it compiles
+   with the check of one configuration at a time. */
+
+/* The memory the search takes costs it a step per this many bytes, so its step allowance bounds both. */
+#define XUPA_SEARCH_BYTES 8
+/* A span that has not entered its particle's round yet. */
+#define XUPA_BEGIN (-2)
+
+/* Grows an array of the search's arena to hold `need` items; -1 out of memory. */
+static int xsd_upa_search_grow(xupa_state *state, void **items, Py_ssize_t *cap, Py_ssize_t need, size_t size) {
+    if (need <= *cap) {
+        return 0;
+    }
+    const Py_ssize_t next = Py_MAX(Py_MAX(*cap * 2, need), 16);
+    xsd_upa_spend(state, (int64_t)((size_t)next * size / XUPA_SEARCH_BYTES));
+    void *grown = arena_alloc(&state->search.mem, (size_t)next * size);
+    if (grown == NULL) {          /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        state->mem.no_memory = 1; /* GCOVR_EXCL_LINE */
+        PyErr_NoMemory();         /* GCOVR_EXCL_LINE */
+        return -1;                /* GCOVR_EXCL_LINE */
+    }
+    if (*cap > 0) {
+        memcpy(grown, *items, (size_t)*cap * size);
+    }
+    *items = grown;
+    *cap = next;
+    return 0;
+}
+
+/* Makes room in an index for one more of `count` entries, each an item of `size` bytes that starts with its hash,
+   keeping it at most half full; -1 out of memory. */
+static int xsd_upa_reserve(xupa_state *state, xupa_index *index, const void *items, size_t size, Py_ssize_t count) {
+    if ((count + 1) * 2 <= index->cap) {
+        return 0;
+    }
+    Py_ssize_t *slots = NULL, cap = 0;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&slots, &cap, Py_MAX(index->cap * 2, 64), sizeof(Py_ssize_t)) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    const size_t mask = (size_t)cap - 1;
+    for (Py_ssize_t slot = 0; slot < cap; slot++) {
+        slots[slot] = -1;
+    }
+    for (Py_ssize_t entry = 0; entry < count; entry++) {
+        size_t slot = *(const uint64_t *)((const char *)items + (size_t)entry * size) & mask;
+        while (slots[slot] >= 0) {
+            slot = (slot + 1) & mask;
+        }
+        slots[slot] = entry;
+    }
+    xsd_upa_spend(state, count);
+    index->slots = slots;
+    index->cap = cap;
+    return 0;
+}
+
+/* The configuration of element particle or wildcard `occ` in the rounds search->now holds, added when new; -1 out of
+   memory. */
+static Py_ssize_t xsd_upa_config(xupa_state *state, Py_ssize_t occ) {
+    xupa_search *search = &state->search;
+    const Py_ssize_t depth = search->occs[occ].depth;
+    xsd_upa_spend(state, depth);
+    uint64_t hash = (uint64_t)occ * 0x9E3779B97F4A7C15u;
+    for (Py_ssize_t index = 0; index < depth; index++) {
+        hash = (hash ^ (uint64_t)search->now[index]) * 0x100000001B3u;
+    }
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_reserve(state, &search->config_index, search->configs, sizeof(xupa_config), search->config_count) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    const size_t mask = (size_t)search->config_index.cap - 1;
+    size_t slot = hash & mask;
+    for (;; slot = (slot + 1) & mask) {
+        const Py_ssize_t id = search->config_index.slots[slot];
+        if (id < 0) {
+            break;
+        }
+        const xupa_config *config = &search->configs[id];
+        if (config->occ == occ &&
+            memcmp(search->values + config->values, search->now, (size_t)depth * sizeof(int64_t)) == 0) {
+            return id;
+        }
+    }
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&search->configs, &search->config_cap, search->config_count + 1,
+                            sizeof(xupa_config)) < 0 ||
+        xsd_upa_search_grow(state, (void **)&search->values, &search->value_cap, search->value_count + depth,
+                            sizeof(int64_t)) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    if (depth > 0) {
+        memcpy(search->values + search->value_count, search->now, (size_t)depth * sizeof(int64_t));
+    }
+    search->configs[search->config_count] = (xupa_config){hash, occ, search->value_count, 0};
+    search->value_count += depth;
+    search->config_index.slots[slot] = search->config_count;
+    return search->config_count++;
+}
+
+/* Lists into the picks the configurations the particles under `occ` start with in its rounds `round` to `last`, the
+   rounds of the counted particles around it read from search->now: each child of a choice, and each child of a
+   sequence up to the first that takes some child, in each round of its own the rounds before may leave empty. -1 when
+   the allowance or memory runs out. */
+static int xsd_upa_starts(th_schema *schema, xupa_state *state, Py_ssize_t occ, int64_t round, int64_t last) {
+    xupa_search *search = &state->search;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&search->spans, &search->span_cap, 1, sizeof(xupa_span)) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    search->spans[0] = (xupa_span){occ, XUPA_BEGIN, round, last};
+    Py_ssize_t depth = 1;
+    while (depth > 0) {
+        xsd_upa_spend(state, 1);
+        if (state->steps < 0) {
+            return -1;
+        }
+        xupa_span *span = &search->spans[depth - 1];
+        const xupa_occ *at = &search->occs[span->occ];
+        Py_ssize_t next = at->child;
+        if (span->child == XUPA_BEGIN) {
+            if (at->counter >= 0) {
+                search->now[at->counter] = span->round;
+            }
+            if (at->first != NULL) {
+                const Py_ssize_t config = xsd_upa_config(state, span->occ);
+                /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+                if (config < 0 || xsd_upa_search_grow(state, (void **)&search->picks, &search->pick_cap,
+                                                      search->pick_count + 1, sizeof(xupa_pick)) < 0) {
+                    return -1; /* GCOVR_EXCL_LINE */
+                }
+                /* GCOVR_EXCL_BR_STOP */
+                search->picks[search->pick_count++] = (xupa_pick){xsd_upa_index(schema, at->particle), config};
+            }
+        } else {
+            const xupa_occ *child = &search->occs[span->child];
+            next = at->sequence && !child->nullable ? -1 : child->next;
+        }
+        if (next >= 0) {
+            span->child = next;
+            /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+            if (xsd_upa_search_grow(state, (void **)&search->spans, &search->span_cap, depth + 1, sizeof(xupa_span)) <
+                0) {
+                return -1; /* GCOVR_EXCL_LINE */
+            }
+            /* GCOVR_EXCL_BR_STOP */
+            const xupa_occ *entered = &search->occs[next];
+            search->spans[depth++] = (xupa_span){next, XUPA_BEGIN, 1, entered->empty ? entered->rounds : 1};
+        } else if (span->round < span->last) {
+            span->round++;
+            span->child = XUPA_BEGIN;
+        } else {
+            depth--;
+        }
+    }
+    return 0;
+}
+
+/* Lists into the picks what may follow configuration `config`: going out from its particle, the next rounds of each
+   particle whose round it may end, and the particles after it in each sequence up to the first that takes some child,
+   until a particle whose count holds it in. -1 when the allowance or memory runs out. */
+static int xsd_upa_follow(th_schema *schema, xupa_state *state, Py_ssize_t config) {
+    xupa_search *search = &state->search;
+    Py_ssize_t at = search->configs[config].occ;
+    const int64_t *values = search->values + search->configs[config].values;
+    memcpy(search->now, values, (size_t)search->occs[at].depth * sizeof(int64_t));
+    for (;;) {
+        const xupa_occ *node = &search->occs[at];
+        const int64_t round = node->counter >= 0 ? search->now[node->counter] : 1;
+        int64_t first = round + 1, last = round + 1;
+        if (node->maximum < 0) {
+            first = Py_MIN(first, node->rounds);
+            last = node->empty ? node->rounds : first;
+        } else if (node->empty) {
+            last = node->maximum;
+        }
+        if ((node->maximum < 0 || round < node->maximum) && xsd_upa_starts(schema, state, at, first, last) < 0) {
+            return -1;
+        }
+        if ((round < node->minimum && !node->empty) || node->parent < 0) {
+            return 0;
+        }
+        if (search->occs[node->parent].sequence) {
+            for (Py_ssize_t sibling = node->next; sibling >= 0; sibling = search->occs[sibling].next) {
+                const xupa_occ *entered = &search->occs[sibling];
+                if (xsd_upa_starts(schema, state, sibling, 1, entered->empty ? entered->rounds : 1) < 0) {
+                    return -1;
+                }
+                if (!entered->nullable) {
+                    return 0;
+                }
+            }
+        }
+        at = node->parent;
+    }
+}
+
+static int xsd_upa_pick_order(const void *left, const void *right) {
+    const xupa_pick *first = left, *second = right;
+    if (first->particle != second->particle) {
+        return first->particle < second->particle ? -1 : 1;
+    }
+    return (first->config > second->config) - (first->config < second->config);
+}
+
+/* Queues state `next` of the search; -1 out of memory. */
+static int xsd_upa_queue(xupa_state *state, Py_ssize_t next) {
+    xupa_search *search = &state->search;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&search->todo, &search->todo_cap, search->todo_count + 1,
+                            sizeof(Py_ssize_t)) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    search->todo[search->todo_count++] = next;
+    return 0;
+}
+
+/* Queues the state the configurations members[start ..] reach, unless the search met it already; -1 out of memory. */
+static int xsd_upa_queue_set(xupa_state *state, Py_ssize_t start) {
+    xupa_search *search = &state->search;
+    const Py_ssize_t count = search->member_count - start;
+    if (count == 1) {
+        xupa_config *config = &search->configs[search->members[start]];
+        search->member_count = start;
+        if (config->visited) {
+            return 0;
+        }
+        config->visited = 1;
+        return xsd_upa_queue(state, 2 * (config - search->configs));
+    }
+    uint64_t hash = (uint64_t)count;
+    for (Py_ssize_t index = start; index < search->member_count; index++) {
+        hash = (hash ^ (uint64_t)search->members[index]) * 0x100000001B3u;
+    }
+    xsd_upa_spend(state, count);
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_reserve(state, &search->set_index, search->sets, sizeof(xupa_set), search->set_count) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    const size_t mask = (size_t)search->set_index.cap - 1;
+    size_t slot = hash & mask;
+    for (;; slot = (slot + 1) & mask) {
+        const Py_ssize_t id = search->set_index.slots[slot];
+        if (id < 0) {
+            break;
+        }
+        const xupa_set *set = &search->sets[id];
+        if (set->count == count &&
+            memcmp(search->members + set->start, search->members + start, (size_t)count * sizeof(Py_ssize_t)) == 0) {
+            search->member_count = start;
+            return 0;
+        }
+    }
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&search->sets, &search->set_cap, search->set_count + 1, sizeof(xupa_set)) <
+        0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    search->sets[search->set_count] = (xupa_set){hash, start, count};
+    search->set_index.slots[slot] = search->set_count;
+    return xsd_upa_queue(state, 2 * search->set_count++ + 1);
+}
+
+/* Takes the picks as what may follow a state: when several configurations reached the state, checks that no two
+   particles among them take one name, as the walk checks a state, then queues the state each particle that takes some
+   name leads to. 1 on a clash, which the state keeps, -1 when memory runs out. */
+static int xsd_upa_reach(th_schema *schema, xupa_state *state, int several) {
+    xupa_search *search = &state->search;
+    const xupa_pick *picks = search->picks;
+    const Py_ssize_t count = search->pick_count;
+    qsort(search->picks, (size_t)count, sizeof(xupa_pick), xsd_upa_pick_order);
+    xsd_upa_spend(state, count);
+    if (several) {
+        /* the picks paid for the check, which stays within the state they hold */
+        const int64_t steps = state->steps;
+        state->steps = XUPA_UNCOUNTED;
+        xsd_upa_undo(state, 0);
+        state->floor = 0;
+        int clash = 0;
+        for (Py_ssize_t index = 0; index < count; index++) {
+            const xupa_first *first = search->occs[search->configs[picks[index].config].occ].first;
+            if ((index == 0 || picks[index].particle != picks[index - 1].particle) &&
+                xsd_upa_push_all(state, schema, first->items, first->count) < 0) {
+                clash = 1;
+                break;
+            }
+        }
+        xsd_upa_undo(state, 0);
+        state->steps = steps;
+        if (clash) {
+            return state->conflict == 0 ? -1 : 1; /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        }
+    }
+    for (Py_ssize_t index = 0; index < count;) {
+        const xupa_first *first = search->occs[search->configs[picks[index].config].occ].first;
+        const Py_ssize_t start = search->member_count;
+        const size_t particle = picks[index].particle;
+        for (; index < count && picks[index].particle == particle; index++) {
+            if (search->member_count == start || picks[index].config != picks[index - 1].config) {
+                /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+                if (xsd_upa_search_grow(state, (void **)&search->members, &search->member_cap, search->member_count + 1,
+                                        sizeof(Py_ssize_t)) < 0) {
+                    return -1; /* GCOVR_EXCL_LINE */
+                }
+                /* GCOVR_EXCL_BR_STOP */
+                search->members[search->member_count++] = picks[index].config;
+            }
+        }
+        if (first->count == 0) {
+            /* a particle that takes nothing leads nowhere */
+            search->member_count = start;
+        } else if (xsd_upa_queue_set(state, start) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;                                    /* GCOVR_EXCL_LINE */
+        }
+    }
+    return 0;
+}
+
+/* Adds a particle of the model under `parent`, -1 for the root, and gives its index; -1 out of memory. */
+static Py_ssize_t xsd_upa_occ(xupa_state *state, Py_ssize_t parent, th_node *particle, const xnode *own, int sequence) {
+    xupa_search *search = &state->search;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&search->occs, &search->occ_cap, search->occ_count + 1, sizeof(xupa_occ)) <
+        0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    xsd_upa_spend(state, 1);
+    /* the sequence an extension makes of its base's content and its own, and a particle that occurs at most zero times,
+       which takes the empty sequence only as §3.9.2 makes it no component, are sequences that occur once */
+    const int64_t minimum = own != NULL && own->maximum != 0 ? own->minimum : own != NULL ? 0 : 1;
+    const int64_t maximum = own != NULL && own->maximum != 0 ? own->maximum : 1;
+    const int64_t rounds = maximum < 0 ? Py_MAX(minimum, 1) : maximum;
+    const Py_ssize_t id = search->occ_count++;
+    const int depth = parent >= 0 ? search->occs[parent].depth : 0;
+    search->occs[id] = (xupa_occ){NULL,
+                                  particle,
+                                  parent,
+                                  -1,
+                                  -1,
+                                  -1,
+                                  minimum,
+                                  maximum,
+                                  rounds,
+                                  -1,
+                                  rounds > 1 ? depth : -1,
+                                  depth + (rounds > 1),
+                                  0,
+                                  (unsigned char)sequence,
+                                  0,
+                                  0};
+    if (parent >= 0) {
+        xupa_occ *above = &search->occs[parent];
+        if (above->last >= 0) {
+            search->occs[above->last].next = id;
+        } else {
+            above->child = id;
+        }
+        above->last = id;
+    }
+    return id;
+}
+
+/* Puts `node` on the stack the model is built from, to go under particle `under`; -1 out of memory. */
+static int xsd_upa_stack(xupa_state *state, Py_ssize_t *depth, th_node *node, Py_ssize_t under) {
+    xupa_search *search = &state->search;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&search->stack, &search->stack_cap, *depth + 1, sizeof(th_node *)) < 0 ||
+        xsd_upa_search_grow(state, (void **)&search->below, &search->below_cap, *depth + 1, sizeof(Py_ssize_t)) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    search->stack[*depth] = node;
+    search->below[(*depth)++] = under;
+    return 0;
+}
+
+/* Builds complexType `type`'s model into search->occs, its root first and each particle before those under it: an
+   extension's content is a sequence of its base's content and its own, and a group reference a sequence of the group's
+   model group with the reference's count. The model holds no xs:all: one is a whole content model that no extension
+   adds to, and the walk reads no count or reference among its members. 1 when built, 0 when the allowance runs out, -1
+   out of memory. */
+static int xsd_upa_expand(th_schema *schema, xupa_state *state, th_node *type) {
+    xupa_search *search = &state->search;
+    Py_ssize_t depth = 0;
+    if (xsd_upa_stack(state, &depth, type, -1) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+        return -1;                                    /* GCOVR_EXCL_LINE */
+    }
+    while (depth > 0) {
+        if (state->steps < 0) {
+            return 0;
+        }
+        th_node *node = search->stack[--depth];
+        const Py_ssize_t under = search->below[depth];
+        const xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
+        th_node *base = NULL;
+        th_node *inner = NULL;
+        Py_ssize_t id = under;
+        if (own->kind == XSD_COMPLEX_TYPE) {
+            inner = xsd_upa_model(schema, node, &base);
+            if (base != NULL) {
+                id = xsd_upa_occ(state, under, NULL, NULL, 1);
+                if (id < 0) {  /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                    return -1; /* GCOVR_EXCL_LINE */
+                }
+            }
+        } else {
+            const int leaf = own->maximum != 0 && (own->kind == XSD_ELEMENT || own->kind == XSD_ANY);
+            id = xsd_upa_occ(state, under, leaf ? node : NULL, own, own->kind != XSD_CHOICE && !leaf);
+            if (id < 0) {  /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return -1; /* GCOVR_EXCL_LINE */
+            }
+            if (leaf) {
+                search->occs[id].first = xsd_upa_first(schema, state, node);
+                if (search->occs[id].first == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                    return -1;                        /* GCOVR_EXCL_LINE */
+                }
+            }
+            if (own->maximum == 0 || leaf) {
+                continue;
+            }
+            if (own->kind == XSD_GROUP) {
+                inner = xsd_upa_model(schema, xsd_group_target(schema, node), &base);
+            } else {
+                const xchild_entry *members = xsd_child_entry(schema, node);
+                for (size_t index = members->particle_count; index-- > 0;) {
+                    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+                    if (xsd_upa_stack(state, &depth, members->particles[index].node, id) < 0) {
+                        return -1; /* GCOVR_EXCL_LINE */
+                    }
+                    /* GCOVR_EXCL_BR_STOP */
+                }
+            }
+        }
+        if (inner != NULL) {
+            if (xsd_upa_stack(state, &depth, inner, id) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return -1;                                     /* GCOVR_EXCL_LINE */
+            }
+        }
+        /* the base goes on last so it comes first */
+        if (base != NULL) {
+            if (xsd_upa_stack(state, &depth, base, id) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return -1;                                    /* GCOVR_EXCL_LINE */
+            }
+        }
+    }
+    return 1;
+}
+
+/* Settles what each particle of the model may take, from the leaves up, then whether two configurations of one
+   particle can follow one state: a counted particle whose term may be empty lists its first particles in several
+   rounds; a repeat inside another that can start and end the other's round, with a particle that tells its rounds
+   apart between them, lists its first particles both in its own next round and in the other's; and so does a sequence
+   of children that may all be empty inside such a repeat, for the children after the one that ends. */
+static int xsd_upa_diverges(xupa_search *search) {
+    for (Py_ssize_t index = search->occ_count - 1; index >= 0; index--) {
+        xupa_occ *occ = &search->occs[index];
+        if (occ->sequence) {
+            occ->empty = occ->hard == 0;
+        }
+        occ->nullable = occ->minimum == 0 || occ->empty;
+        if (occ->parent >= 0) {
+            xupa_occ *parent = &search->occs[occ->parent];
+            if (parent->sequence) {
+                parent->hard += !occ->nullable;
+            } else {
+                parent->empty |= occ->nullable;
+            }
+        }
+    }
+    int diverges = 0;
+    for (Py_ssize_t index = 0; index < search->occ_count; index++) {
+        xupa_occ *occ = &search->occs[index];
+        if (occ->parent >= 0) {
+            const xupa_occ *parent = &search->occs[occ->parent];
+            const int passes = !parent->sequence || parent->hard == 0 || (parent->hard == 1 && !occ->nullable);
+            const int repeats = parent->maximum < 0 || parent->maximum > 1;
+            const int64_t above = repeats ? parent->rounds : parent->chain;
+            occ->chain = passes && above >= 0 ? Py_MAX(occ->rounds, above) : -1;
+        }
+        const int repeats = occ->maximum < 0 || occ->maximum > 1;
+        const int parts = occ->sequence && occ->empty && occ->child >= 0 && search->occs[occ->child].next >= 0;
+        diverges |= (occ->rounds > 1 && occ->empty) || (occ->chain > 1 && (repeats || parts));
+    }
+    return diverges;
+}
+
+/* Runs the subset construction over the configurations of the model search->occs holds, from the configurations it
+   starts with. 1 on a clash, 0 when there is none, -1 when the allowance or memory runs out. */
+static int xsd_upa_explore(th_schema *schema, xupa_state *state) {
+    xupa_search *search = &state->search;
+    Py_ssize_t depth = 1;
+    for (Py_ssize_t index = 0; index < search->occ_count; index++) {
+        depth = Py_MAX(depth, search->occs[index].depth);
+    }
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_search_grow(state, (void **)&search->now, &search->now_cap, depth, sizeof(int64_t)) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    if (xsd_upa_starts(schema, state, 0, 1, search->occs[0].empty ? search->occs[0].rounds : 1) < 0) {
+        return -1;
+    }
+    int reached = xsd_upa_reach(schema, state, 0);
+    while (reached == 0 && search->todo_count > 0) {
+        const Py_ssize_t next = search->todo[--search->todo_count];
+        const xupa_set *set = next % 2 != 0 ? &search->sets[next / 2] : NULL;
+        search->pick_count = 0;
+        for (Py_ssize_t index = 0; index < (set != NULL ? set->count : 1); index++) {
+            if (xsd_upa_follow(schema, state, set != NULL ? search->members[set->start + index] : next / 2) < 0) {
+                return -1;
+            }
+        }
+        reached = xsd_upa_reach(schema, state, set != NULL);
+    }
+    return reached;
+}
+
+/* Searches complexType `type`'s model for a state several configurations of one particle reach that two particles
+   take one name in, within the search's allowance, and keeps a clash it finds in the type's summary. -1 out of
+   memory. */
+static int xsd_upa_search(th_schema *schema, xupa_state *state, th_node *type) {
+    const int64_t steps = state->steps, bytes = state->bytes, total_steps = state->total_steps;
+    const int64_t total_bytes = state->total_bytes;
+    const int64_t left = state->search_steps;
+    state->bytes = state->total_steps = state->total_bytes = XUPA_UNCOUNTED;
+    state->conflict = 0;
+    /* the model is built within what a model the size of the schema may spend, then searched within its own size's */
+    state->steps = Py_MIN(left, TH_XSD_UPA_MODEL_STEPS(schema->sqname_count));
+    const int64_t start = state->steps;
+    const int built = xsd_upa_expand(schema, state, type);
+    int64_t used = start - state->steps;
+    int clash = 0;
+    if (built > 0 && xsd_upa_diverges(&state->search)) {
+        const int64_t allowed = Py_MIN(state->steps, TH_XSD_UPA_MODEL_STEPS(state->search.occ_count) - used);
+        state->steps = allowed;
+        clash = xsd_upa_explore(schema, state);
+        used += allowed - state->steps;
+    }
+    const int no_memory = state->mem.no_memory;
+    if (clash > 0) {
+        xupa_summary *summary = &state->summaries[xsd_upa_index(schema, type)];
+        summary->conflict = state->conflict;
+        summary->clash = state->clash;
+    }
+    arena_free(&state->search.mem);
+    state->search = (xupa_search){0};
+    state->search_steps = left - used;
+    state->steps = steps;
+    state->bytes = bytes;
+    state->total_steps = total_steps;
+    state->total_bytes = total_bytes;
+    return no_memory ? -1 : 0; /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+}
+
 /* How an error names a complexType: by its name, or by the element whose anonymous type it is. */
 /* A wildcard's namespace attribute as written, ##any when it has none. */
 static const char *xsd_upa_wild_spec(th_schema *schema, th_node *wild, char *buffer, size_t size) {
@@ -7565,6 +8218,12 @@ static int xsd_upa_type(th_schema *schema, xupa_state *state, th_node *type) {
     const xupa_summary *summary = xsd_upa_summary(schema, state, type, 0);
     if (summary == NULL) {
         return -1;
+    }
+    /* two configurations of one particle can only follow one state when rounds are told apart */
+    if (summary->conflict == 0 && !summary->unchecked && summary->counted && state->search_steps > 0) {
+        if (xsd_upa_search(schema, state, type) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return -1;                                 /* GCOVR_EXCL_LINE */
+        }
     }
     if (summary->conflict == 0) {
         return 0;
@@ -7602,7 +8261,7 @@ static int xsd_upa_check(th_schema *schema, xupa_state *state) {
     state->steps = state->bytes = XUPA_UNCOUNTED;
     state->ceiling = PY_SSIZE_T_MAX;
     state->unmet = -1;
-    state->total_steps = TH_XSD_UPA_STEPS(nodes);
+    state->total_steps = state->search_steps = TH_XSD_UPA_STEPS(nodes);
     state->total_bytes = INT64_MAX; /* the arrays of one entry per node stay outside the allowance */
     state->slot_cap = 64;
     while (state->slot_cap < nodes) {
