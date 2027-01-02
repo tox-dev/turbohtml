@@ -1361,6 +1361,13 @@ _LOOSE_NAV_HTML: Final[str] = (
             id="loose-ordered-item-two-paragraphs",
         ),
         pytest.param("<ul><li><p>solo</p></li></ul>", "- solo", id="single-paragraph-item-rides-marker"),
+        pytest.param("<ul><li>x<p><code><br></code></p></li></ul>", "- x\n\n  ` `", id="code-span-of-a-break-item"),
+        pytest.param(
+            "<ul><li>x<div><code><pre>c</pre></code></div></li></ul>", "- x\n\n  `c`", id="code-span-of-a-block-item"
+        ),
+        pytest.param(
+            "<ul><li><code>a<p>b</p></code></li><li>c</li></ul>", "- `a b`\n- c", id="code-span-holding-a-block-item"
+        ),
         pytest.param(
             "<ul><li><p>a</p><p>b</p></li><li>c</li></ul>",
             "- a\n\n  b\n\n- c",

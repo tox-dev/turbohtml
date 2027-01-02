@@ -4976,12 +4976,18 @@ static int md_item_is_loose(md_ctx *ctx, th_node *node) {
                     break;
                 }
             }
-            /* an image, and a link even with no text, write markup of their own */
-            visible = atom == TH_TAG_IMG || (atom == TH_TAG_A && th_node_attr_find(ctx->tree, child, "href", 4) >= 0);
-            if (!visible && child->first_child != NULL) {
-                parent = child;
-                child = child->first_child;
-                continue;
+            if (md_is_code_span(atom)) {
+                /* a code span writes its breaks and blocks as spaces, so its text is read as it writes it */
+                visible = !in_run && md_code_writes_text(ctx, child);
+            } else {
+                /* an image, and a link even with no text, write markup of their own */
+                visible =
+                    atom == TH_TAG_IMG || (atom == TH_TAG_A && th_node_attr_find(ctx->tree, child, "href", 4) >= 0);
+                if (!visible && child->first_child != NULL) {
+                    parent = child;
+                    child = child->first_child;
+                    continue;
+                }
             }
         }
         if (visible && !in_run) {
