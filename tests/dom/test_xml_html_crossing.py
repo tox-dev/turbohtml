@@ -489,9 +489,16 @@ def test_prefixed_name_of_an_html_parsed_element_binds_nothing_in_an_xml_tree(
     identity = (
         '<xsl:template match="@*|node()"><xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy></xsl:template>'
     )
-    output = '<xsl:output omit-xml-declaration="yes"/>'
-    copies = [Transform(parse_xml(f"{head}{output}{body}</xsl:stylesheet>"))(document) for body in (copy_of, identity)]
-    assert [_reordered(copied) for copied in copies] == [expected, expected]
+    # the xml method is either settled by the first element written or stated up front
+    outputs = ('<xsl:output omit-xml-declaration="yes"/>', '<xsl:output method="xml" omit-xml-declaration="yes"/>')
+    copies = [
+        Transform(parse_xml(f"{head}{output}{body}</xsl:stylesheet>"))(document)
+        for output in outputs
+        for body in (copy_of, identity)
+    ]
+    assert [_reordered(copied) for copied in copies] == [expected] * 4
+    held = '<xsl:template match="/"><w><xsl:copy-of select="/r/*/*"/></w></xsl:template>'
+    assert Transform(parse_xml(f"{head}{outputs[1]}{held}</xsl:stylesheet>"))(document) == '<w xmlns:p="urn:p">t</w>'
     names = (
         '<xsl:output method="text"/><xsl:template match="/"><xsl:for-each select="//*|//@*">'
         '<xsl:value-of select="local-name()"/>,</xsl:for-each>|<xsl:value-of select="count(//p:a|//@p:k)"/>'

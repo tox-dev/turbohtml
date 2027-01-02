@@ -8502,11 +8502,6 @@ static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, cons
                        ? 0
                        : defer_attribute(eng, out_parent, name, name_len, attr->value, attr->value_len);
         }
-    } else if (is_xmlns_name(name, name_len)) {
-        /* in an XML tree only an element an HTML parse made shows one on its attribute axis, and it declares nothing */
-        return result_method(eng) == OUT_XML
-                   ? 0
-                   : defer_attribute(eng, out_parent, name, name_len, attr->value, attr->value_len);
     } else if (colon != NULL && !(colon - name == 3 && memcmp(name, "xml", 3) == 0)) {
         const th_node_attr *source_decl;
         int resolved =

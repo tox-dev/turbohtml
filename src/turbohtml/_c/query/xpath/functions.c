@@ -638,11 +638,6 @@ static Py_UCS4 *xml_name_part(xp_ctx *ctx, xp_result *args, int argc, int uri_pa
         static const Py_UCS4 xml_prefix[] = {'x', 'm', 'l'};
         int xml = colon == 3 && memcmp(name, xml_prefix, sizeof(xml_prefix)) == 0;
         PyMem_Free(name);
-        /* so does an attribute HTML's adjust foreign attributes put in XLink or the XML namespace */
-        const char *adjusted = adjusted_attr_uri(ctx, args, argc);
-        if (adjusted != NULL) {
-            return ucs4_from_ascii(adjusted, (Py_ssize_t)strlen(adjusted), len);
-        }
         return xml ? ucs4_from_ascii(XP_XML_NS_URI, sizeof(XP_XML_NS_URI) - 1, len) : ucs4_from_ascii("", 0, len);
     }
     if (colon < name_len) {
