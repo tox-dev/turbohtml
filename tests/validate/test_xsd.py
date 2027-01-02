@@ -8561,6 +8561,13 @@ _NESTED_TOO_DEEP: Final[str] = "simple type nests xs:list and xs:union definitio
             "xs:list requires one item type",
             id="list-with-named-and-inline-item-type",
         ),
+        # Structures 3.14.6 cos-st-restricts.2.1: "The {item type definition} must have a {variety} of atomic or
+        # union", and 3.14.7 gives anySimpleType the {variety} absent
+        pytest.param(
+            '<xs:simpleType name="t"><xs:list itemType="xs:anySimpleType"/></xs:simpleType>',
+            "xs:list cannot take xs:anySimpleType as its item type, which has no variety; name an atomic or union type",
+            id="list-of-any-simple-type",
+        ),
         pytest.param(
             '<xs:simpleType name="t"><xs:union memberTypes=" "><xs:annotation/></xs:union></xs:simpleType>',
             "xs:union requires a member type: a memberTypes attribute or a simpleType child",
@@ -13164,6 +13171,10 @@ def test_fixed_value_of_an_untyped_element_read_by_xsi_type(
             '<xs:complexType name="z"><xs:simpleContent><xs:restriction base="xs:int"/></xs:simpleContent>'
             "</xs:complexType>",
             id="simple-content-restriction-of-a-simple-type",
+        ),
+        pytest.param(
+            '<xs:simpleType name="z"><xs:list itemType="xs:anySimpleType"/></xs:simpleType>',
+            id="list-of-any-simple-type",
         ),
     ],
 )

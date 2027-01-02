@@ -2087,13 +2087,23 @@ static int xsd_require_members(th_schema *schema, th_node *node, const char *att
     for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
         count += is_schema_el(schema, child, XSD_NS, "simpleType");
     }
-    if (list ? count == 1 : count > 0) {
+    if (list ? count != 1 : count == 0) {
+        PyErr_Format(PyExc_ValueError,
+                     list ? "xs:list requires one item type: an %s attribute or a simpleType child"
+                          : "xs:union requires a member type: a %s attribute or a simpleType child",
+                     attr);
+        return -1;
+    }
+    /* cos-st-restricts.2.1: a list's item type has a {variety} of atomic or union, and xs:anySimpleType has none
+       (Structures 3.14.7) */
+    const qname *item = list && refs->member_count == 1 ? &refs->members[0].name : NULL;
+    if (item == NULL || !xsd_names_builtin(schema, item) ||
+        !u_eq_ascii(item->local, item->local_len, "anySimpleType") || xsd_in_annotation(schema, node)) {
         return 0;
     }
-    PyErr_Format(PyExc_ValueError,
-                 list ? "xs:list requires one item type: an %s attribute or a simpleType child"
-                      : "xs:union requires a member type: a %s attribute or a simpleType child",
-                 attr);
+    PyErr_SetString(PyExc_ValueError,
+                    "xs:list cannot take xs:anySimpleType as its item type, which has no variety; name an atomic or "
+                    "union type");
     return -1;
 }
 
