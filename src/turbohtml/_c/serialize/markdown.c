@@ -4524,17 +4524,6 @@ static int md_br_trailing(md_ctx *ctx, th_node *node) {
     return ctx->br_trailing;
 }
 
-/* Whether the nearest block around a node is a heading; a tree with no block above the node (see md_br_scan) has none.
-   A block inside the heading flattens onto the heading's line in link text or a cell, which holds its breaks. */
-static int md_in_heading_element(th_node *node) {
-    th_node *block = node->parent;
-    while (block != NULL && !is_md_block(block->ns == TH_NS_HTML ? block->atom : TH_TAG_UNKNOWN)) {
-        TH_WORK_STEP();
-        block = block->parent;
-    }
-    return block != NULL && block->atom >= TH_TAG_H1 && block->atom <= TH_TAG_H6;
-}
-
 /* Render an element (or content node) by its tag, the common path shared by the
    plain walk and the google_doc CSS wrapper. Text is handled by the caller. */
 static void md_render_inline_tag(md_ctx *ctx, th_node *node) {
@@ -4582,10 +4571,10 @@ static void md_render_inline_tag(md_ctx *ctx, th_node *node) {
         md_emit_image(ctx, node);
         return;
     case TH_TAG_BR:
-        if (ctx->in_heading || ((ctx->inline_only || ctx->in_cell) && md_in_heading_element(node))) {
-            /* a hard break ends the line, but an ATX heading is one line and a
-               setext heading joins its lines, so the break reads as a space; a heading
-               flattened into link text or a cell keeps that reading for the breaks it holds outside its blocks */
+        if (ctx->in_heading) {
+            /* a hard break ends the line, but an ATX heading is one line and a setext heading joins its lines, so the
+               break reads as a space; a heading flattened into link text or a cell is part of that line, which writes
+               the break as it holds one */
             ctx->space_pending = 1;
             return;
         }

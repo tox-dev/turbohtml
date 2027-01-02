@@ -436,12 +436,19 @@ def _record(tag: str, element: _TreeNode, children: tuple[_Meaning, ...], *, lin
     if tag in _HEADINGS or (
         tag == "td" and any(child[0] not in _FLOW_INLINE or _holds_block(child) for child in children)
     ):
-        # a heading is one line of inline content (CommonMark 4.2), so its blocks and breaks flatten onto it as spaces;
+        # a heading is one line of inline content (CommonMark 4.2), so its blocks flatten onto it as spaces, as do its
+        # breaks on a heading line of its own; in link text or a cell it is part of that line, which holds a break
+        # (CommonMark 6.7), so its breaks stay as a browser draws them
+        #
         # a table cell holds inline content too (GFM 4.10), but a raw <br> keeps its break there, unless only blocks
         # that draw nothing follow it, which leaves it ending the cell; a cell writes a list or table as HTML, which
         # keeps the breaks no heading inside it holds; one flattened into a line ends no line of its own
         flat: Final[tuple[_Meaning, ...]] = _line(
-            children, inline=False, breaks=tag == "td", join=tag != "td", html=line == "cell"
+            children,
+            inline=False,
+            breaks=tag == "td" or line in {"link", "cell"},
+            join=tag != "td",
+            html=line == "cell",
         )
         children = flat if line == "link" else _block_end(flat)
     return (_Meaning(tag, _attributes(tag, element.attrib), children),)
