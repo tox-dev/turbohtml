@@ -10526,6 +10526,24 @@ def test_converter_code_spans_written_as_html_in_linear_steps(work_steps: WorkSt
 
 
 @pytest.mark.parametrize(
+    "host",
+    [
+        pytest.param("<p>{}</p>", id="paragraph"),
+        pytest.param("<table><tr><td>{}</td></tr></table>", id="cell"),
+    ],
+)
+def test_converter_span_results_on_one_line_in_linear_steps(work_steps: WorkSteps, host: str) -> None:
+    # each result reads the line it goes on for a fence run, which resumes where the last result's reading stopped
+    converters = {"kbd": lambda _element, text: f"`{text}`"}
+    work_steps.assert_linear(
+        lambda n: partial(
+            parse(host.format("<kbd><code>a</code></kbd> " * n)).to_markdown, Markdown(converters=converters)
+        ),
+        (400, 1600),
+    )
+
+
+@pytest.mark.parametrize(
     ("html", "wrap", "expected"),
     [
         pytest.param("{}", "<div>\n{}", "<div>\n<pre><code>{}</code></pre>", id="html-block"),
