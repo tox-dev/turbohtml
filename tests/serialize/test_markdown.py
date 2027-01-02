@@ -342,6 +342,9 @@ def test_image_url_whitespace_without_optional_attributes() -> None:
         pytest.param("<h2>a<p>b</p>c</h2>", "## a b c", id="heading-block-edges-read-as-spaces"),
         pytest.param("<h2><div>a</div><div>b</div></h2>", "## a b", id="heading-sibling-blocks-join"),
         pytest.param("<h1><pre>x\n</pre></h1>", "# `x`", id="heading-code-block-reads-as-code-span"),
+        pytest.param("<h1><pre>x<br></pre></h1>", "# `x`", id="heading-code-block-last-break-draws-nothing"),
+        pytest.param("<h1><pre>x<br><br></pre></h1>", "# `x `", id="heading-code-block-keeps-an-empty-last-line"),
+        pytest.param("<h1><pre><br></pre>x</h1>", "# x", id="heading-code-block-of-one-break"),
         pytest.param("<h1><table><tr><th>a</th><td>b</td></tr></table></h1>", "# a b", id="heading-table-cells-split"),
         pytest.param("<h1><pre></pre>x</h1>", "# x", id="heading-empty-code-block"),
     ],
@@ -812,10 +815,26 @@ def test_code_elements_preserve_text(tag: str, content: str, expected: str) -> N
         pytest.param('<p><img src="i" title="&lt;b&gt;"></p>', '![](i "\\<b>")', id="image-title-escapes-angle"),
         pytest.param('<p><a href="t" title="a &lt; b">x</a></p>', '[x](t "a < b")', id="link-title-keeps-spaced-angle"),
         pytest.param('<a href="/t"><pre>x\ny</pre></a>', "[`x y`](/t)", id="code-block-in-link-text"),
+        pytest.param('<a href="/t"><pre>x<br>y<br></pre></a>', "[`x y`](/t)", id="code-block-breaks-in-link-text"),
+        pytest.param('<a href="/t">x<br><pre> </pre></a>', "[x  \n` `](/t)", id="break-before-a-spaced-code-block"),
+        pytest.param(
+            '<br><a href="/t"><pre> </pre></a>', "\\\n[` `](/t)", id="break-before-a-link-of-a-spaced-code-block"
+        ),
+        pytest.param('<a href="/t"><br><pre><br></pre></a>', "[](/t)", id="break-before-an-empty-code-block"),
+        pytest.param('<a href="/t">x<br><pre></pre>y</a>', "[x  \ny](/t)", id="break-over-an-empty-code-block"),
         pytest.param(
             '<a href="/t"><h1><math><mtext>a<br>b</mtext></math></h1></a>',
             "[a b](/t)",
             id="heading-break-under-foreign-content-in-link-text",
+        ),
+        pytest.param('<a href="/t"><h1><p>a<br>b</p></h1></a>', "[a b](/t)", id="heading-block-break-in-link-text"),
+        pytest.param(
+            '<a href="/t"><h1><ul><li><br>b</li></ul></h1></a>', "[b](/t)", id="heading-list-break-in-link-text"
+        ),
+        pytest.param(
+            '<a href="/t"><h1><table><tr><td>a<br>b</td></tr></table></h1></a>',
+            "[a b](/t)",
+            id="heading-table-break-in-link-text",
         ),
         pytest.param('<a href="/t"><div>x<br>y</div></a>', "[x  \ny](/t)", id="break-in-block-in-link-text"),
         pytest.param('<p><img src="/i" alt="<p>"></p>', "![\\<p>](/i)", id="image-alt-escapes-tag"),
@@ -1357,6 +1376,29 @@ _LOOSE_NAV_HTML: Final[str] = (
             id="loose-ordered-item-two-paragraphs",
         ),
         pytest.param("<ul><li><p>solo</p></li></ul>", "- solo", id="single-paragraph-item-rides-marker"),
+        pytest.param("<ul><li>x<p><code><br></code></p></li></ul>", "- x\n\n  ` `", id="code-span-of-a-break-item"),
+        pytest.param(
+            "<ul><li>x<div><code><pre>c</pre></code></div></li></ul>", "- x\n\n  `c`", id="code-span-of-a-block-item"
+        ),
+        pytest.param(
+            "<ul><li><code>a<p>b</p></code></li><li>c</li></ul>", "- `a b`\n- c", id="code-span-holding-a-block-item"
+        ),
+        pytest.param("<ul><li>x<p><code></code></p></li></ul>", "- x", id="empty-code-span-block-item"),
+        pytest.param(
+            "<ul><li>x<ul><li>y</li></ul><table><tr><td>a</td></tr></table></li></ul>",
+            "- x\n\n  - y\n\n  | a |\n  | --- |",
+            id="table-after-a-nested-list-item",
+        ),
+        pytest.param(
+            "<ul><li>x<blockquote>q</blockquote><div><table><tr><td>a</td></tr></table></div></li></ul>",
+            "- x\n\n  > q\n\n  | a |\n  | --- |",
+            id="table-after-a-quote-item",
+        ),
+        pytest.param(
+            "<ul><li>x<pre>c</pre><table><tr><td>a</td></tr></table></li></ul>",
+            "- x\n  ```\n  c\n  ```\n  | a |\n  | --- |",
+            id="table-after-a-code-block-item",
+        ),
         pytest.param(
             "<ul><li><p>a</p><p>b</p></li><li>c</li></ul>",
             "- a\n\n  b\n\n- c",
@@ -6224,7 +6266,43 @@ def test_quote_around_a_block_opens_a_line_only_for_a_mark_it_writes(html: str, 
             "<table><tr><td><pre>x</pre></td></tr></table>", "| `x` |\n| --- |", id="table-code-block-in-cell"
         ),
         pytest.param(
+            "<table><tr><td><pre>x<br></pre></td></tr></table>",
+            "| `x` |\n| --- |",
+            id="table-code-block-last-break-in-cell",
+        ),
+        pytest.param(
             "<table><tr><td><h1>a<br>b</h1></td></tr></table>", "| a b |\n| --- |", id="table-heading-break-in-cell"
+        ),
+        pytest.param(
+            "<table><tr><td><h1><p>a<br>b</p></h1></td></tr></table>",
+            "| a b |\n| --- |",
+            id="table-heading-block-break-in-cell",
+        ),
+        pytest.param(
+            '<table><tr><td><h1><a href="/t"><div>a<br>b</div></a></h1></td></tr></table>',
+            "| [a b](/t) |\n| --- |",
+            id="table-heading-link-block-break-in-cell",
+        ),
+        pytest.param(
+            "<table><tr><td><h1><ul><li>a<br>b</li></ul></h1></td></tr></table>",
+            "| <ul><li>a<br>b</li></ul> |\n| --- |",
+            id="table-heading-list-html-keeps-break-in-cell",
+        ),
+        pytest.param(
+            '<table><tr><td><h1><ul><li><a href="/t">a<br>b</a></li></ul></h1></td></tr></table>',
+            '| <ul><li><a href="/t">a<br>b</a></li></ul> |\n| --- |',
+            id="table-heading-list-html-link-keeps-break-in-cell",
+        ),
+        pytest.param(
+            '<table><tr><td><h1><a href="/t"><ul><li>a<br>b</li></ul></a></h1></td></tr></table>',
+            "| [a b](/t) |\n| --- |",
+            id="table-heading-link-list-break-in-cell",
+        ),
+        pytest.param("<table><tr><th>a<br>b</th></tr></table>", "| a<br>b |\n| --- |", id="table-break-in-header-cell"),
+        pytest.param(
+            '<table><tr><td><a href="/t"><ul><li>a<br>b</li></ul></a></td></tr></table>',
+            "| [a<br>b](/t) |\n| --- |",
+            id="table-link-list-break-in-cell",
         ),
         pytest.param(
             "<table><tr><td><ul>\n<li>a</li>\n</ul></td></tr></table>",
@@ -10499,6 +10577,24 @@ def test_converter_code_spans_written_as_html_in_linear_steps(work_steps: WorkSt
     work_steps.assert_linear(
         lambda n: partial(
             parse(f"<p><u>{'<i><code>a</code></i>' * n}</u></p>").to_markdown, Markdown(converters=converters)
+        ),
+        (400, 1600),
+    )
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        pytest.param("<p>{}</p>", id="paragraph"),
+        pytest.param("<table><tr><td>{}</td></tr></table>", id="cell"),
+    ],
+)
+def test_converter_span_results_on_one_line_in_linear_steps(work_steps: WorkSteps, host: str) -> None:
+    # each result reads the line it goes on for a fence run, which resumes where the last result's reading stopped
+    converters = {"kbd": lambda _element, text: f"`{text}`"}
+    work_steps.assert_linear(
+        lambda n: partial(
+            parse(host.format("<kbd><code>a</code></kbd> " * n)).to_markdown, Markdown(converters=converters)
         ),
         (400, 1600),
     )

@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, NamedTuple
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple, TypeAlias
 
 from fuzz.structure_generators import (
     BudgetError,
@@ -151,7 +151,7 @@ def markdown_html_meaning(markup: str | Element) -> tuple[_Meaning, ...]:
     if any(sum(1 for _ in element.ancestors) > 128 for element in root.iter_elements()):
         msg = "HTML nesting exceeds the meaning model"
         raise MarkdownProfileError(msg)
-    return _outermost(_flow(_children(_tree(root), preserve=False)), frozenset())
+    return _outermost(_flow(_children(_tree(root), preserve=False, line=""), line=""), frozenset())
 
 
 def _outermost(records: tuple[_Meaning, ...], inside: frozenset[str]) -> tuple[_Meaning, ...]:
@@ -163,8 +163,11 @@ def _outermost(records: tuple[_Meaning, ...], inside: frozenset[str]) -> tuple[_
             output.extend(_outermost(children, inside))
         else:
             nested: Final[frozenset[str]] = inside | {tag} if tag in _EMPHASIS else inside
-            # a run's key only ties the pieces of one element together; the run means its tag alone
-            output.append(_Meaning(tag, () if tag in _EMPHASIS else attributes, _outermost(children, nested)))
+            # a run's key only ties the pieces of one element together, so the run means its tag alone, and a code block
+            # keeps the runs around it only for a line that flattens it
+            output.append(
+                _Meaning(tag, () if tag in _EMPHASIS or tag == "pre" else attributes, _outermost(children, nested))
+            )
     return _merge(output)
 
 
@@ -178,7 +181,7 @@ def _merge(records: Iterable[_Meaning]) -> tuple[_Meaning, ...]:
     return tuple(merged)
 
 
-def _flow(records: tuple[_Meaning, ...]) -> tuple[_Meaning, ...]:
+def _flow(records: tuple[_Meaning, ...], *, line: _Line) -> tuple[_Meaning, ...]:
     output: Final[list[_Meaning]] = []
     inline: Final[list[_Meaning]] = []
     for record in (*_spread(records), _BOUNDARY):
@@ -186,7 +189,7 @@ def _flow(records: tuple[_Meaning, ...]) -> tuple[_Meaning, ...]:
             inline.append(record)
             continue
         # a paragraph needs a non-blank line (CommonMark 4.8), so a run of breaks alone is none, as an empty <p> is
-        if content := _paragraph(inline):
+        if content := _paragraph(inline, line=line):
             output.append(_Meaning("p", (), content))
         inline.clear()
         if record != _BOUNDARY:
@@ -221,10 +224,14 @@ def _holds_block(record: _Meaning) -> bool:
 
 
 def _emphasis(tag: str, children: tuple[_Meaning, ...], key: tuple[tuple[str, str], ...] = ()) -> tuple[_Meaning, ...]:
-    if all(record[0] == "#text" and not record[1][0][1].strip(" \t\n\f\r") for record in children):
+    if all(map(_blank, children)):
         return children  # a delimiter run cannot wrap whitespace alone (CommonMark 6.2)
     before, inner, after = _edges(children)
     return (*before, *((_Meaning(tag, key, inner),) if inner else ()), *after)
+
+
+def _blank(record: _Meaning) -> bool:
+    return record[0] == "#text" and not record[1][0][1].strip(" \t\n\f\r")
 
 
 def _edges(children: tuple[_Meaning, ...]) -> _Edges:
@@ -270,29 +277,17 @@ def _emphasize_block(tag: str, record: _Meaning, key: tuple[tuple[str, str], ...
         return _Meaning(record[0], record[1], _emphasis(tag, record[2], key))
     if record[0] in {"blockquote", "li", "ul", "ol", "table", "tr"}:
         return _Meaning(record[0], record[1], tuple(_emphasize_block(tag, child, key) for child in record[2]))
-    return record  # code holds literal text (CommonMark 4.5), and a rule or a boundary holds none
+    if record[0] == "pre":
+        # a code block holds literal text (CommonMark 4.5), but a line that flattens it into a code span can put that
+        # span in the run, so the block notes the run for _line
+        return _Meaning("pre", (*record[1], (tag, key[0][1])), record[2])
+    return record  # a rule or a boundary holds no text
 
 
-def _paragraph(records: list[_Meaning]) -> tuple[_Meaning, ...]:
+def _paragraph(records: list[_Meaning], *, line: _Line) -> tuple[_Meaning, ...]:
     # spreading emphasis can leave a run that starts or ends at a block, where its edge spaces collapse away
-    return _block_end(_spacing(_merge(records), preserve=False, inline=False))
-
-
-def _block_end(records: tuple[_Meaning, ...]) -> tuple[_Meaning, ...]:
-    # a hard break that ends a block draws no line in a browser and does nothing in CommonMark (6.7), and a link with
-    # no content draws nothing, so a break before one ends the block too
-    tail = len(records)
-    while tail and (records[tail - 1][0] == "br" or _draws_nothing(records[tail - 1])):
-        tail -= 1
-    kept: Final[tuple[_Meaning, ...]] = tuple(record for record in records[tail:] if record[0] != "br")
-    if len(kept) == len(records) - tail or not tail or records[tail - 1][0] != "#text":
-        return (*records[:tail], *kept)
-    text: Final[str] = records[tail - 1][1][0][1].rstrip(" \t\n\f\r")
-    return (*records[: tail - 1], *((_Meaning("#text", (("value", text),), ()),) if text else ()), *kept)
-
-
-def _draws_nothing(record: _Meaning) -> bool:
-    return record[0] in {"a", *_EMPHASIS} and all(map(_draws_nothing, record[2]))
+    spaced: Final[tuple[_Meaning, ...]] = _spacing(_merge(records), preserve=False, inline=False)
+    return spaced if line in {"link", "cell"} else _block_end(spaced)
 
 
 def _spacing(records: tuple[_Meaning, ...], *, preserve: bool, inline: bool) -> tuple[_Meaning, ...]:
@@ -320,15 +315,45 @@ def _at_block_edge(neighbor: str | None, *, inline: bool) -> bool:
     return neighbor not in _FLOW_INLINE or neighbor == "br"
 
 
-def _children(element: _TreeNode, *, preserve: bool) -> tuple[_Meaning, ...]:
+def _block_end(records: tuple[_Meaning, ...]) -> tuple[_Meaning, ...]:
+    # a hard break that ends a block draws no line in a browser and does nothing in CommonMark (6.7), and a link with
+    # no content draws nothing, so a break before one ends the block too; the spaces before what draws nothing end the
+    # line, where they collapse away (CSS Text 3, 4.1.2), whatever run or link they sit in, as do the spaces and breaks
+    # among what draws nothing there
+    tail = len(records)
+    while tail and _trails(records[tail - 1]):
+        tail -= 1
+    kept: Final[tuple[_Meaning, ...]] = tuple(itertools.chain.from_iterable(map(_bare, records[tail:])))
+    if not tail:
+        return kept
+    last: _Meaning = records[tail - 1]
+    if last[0] == "#text":
+        last = _Meaning("#text", (("value", last[1][0][1].rstrip(" \t\n\f\r")),), ())
+    elif last[0] in {"a", *_EMPHASIS}:
+        last = _Meaning(last[0], last[1], _block_end(last[2]))
+    return (*records[: tail - 1], last, *kept)
+
+
+def _trails(record: _Meaning) -> bool:
+    return record[0] == "br" or _blank(record) or (record[0] in {"a", *_EMPHASIS} and all(map(_trails, record[2])))
+
+
+def _bare(record: _Meaning) -> tuple[_Meaning, ...]:
+    if record[0] == "br" or _blank(record):
+        return ()
+    return (_Meaning(record[0], record[1], tuple(itertools.chain.from_iterable(map(_bare, record[2])))),)
+
+
+def _children(element: _TreeNode, *, preserve: bool, line: _Line) -> tuple[_Meaning, ...]:
     records: Final[list[_Meaning]] = list(_text(element.text, preserve=preserve))
+    inner: Final[_Line] = _inner_line(element, line)
     for child in element:
-        records.extend(_element(child, element.tag, preserve=preserve))
+        records.extend(_element(child, element.tag, preserve=preserve, line=inner))
         records.extend(_text(child.tail, preserve=preserve))
     spaced: Final[tuple[_Meaning, ...]] = _spacing(
         _merge(records), preserve=preserve, inline=element.tag in _INLINE_TEXT
     )
-    return spaced if preserve or element.tag in _INLINE_TEXT else _block_end(spaced)
+    return spaced if preserve or line in {"link", "cell"} or element.tag in _INLINE_TEXT else _block_end(spaced)
 
 
 def _text(text: str, *, preserve: bool) -> tuple[_Meaning, ...]:
@@ -339,7 +364,20 @@ def _text(text: str, *, preserve: bool) -> tuple[_Meaning, ...]:
     return (_Meaning("#text", (("value", text),), ()),)
 
 
-def _element(element: _TreeNode, parent: str, *, preserve: bool) -> tuple[_Meaning, ...]:
+def _inner_line(element: _TreeNode, line: _Line) -> _Line:
+    # link text, a heading and a table cell put their blocks on one line (CommonMark 6.3, 4.2, GFM 4.10), where a
+    # block's last break or space still ends a line that more of the line follows, so a block there leaves its breaks
+    # and spaces to the line's end; a cell writes a list or table as HTML, which keeps the blocks in it, cells and
+    # links included, as they are; a table in link text flattens into it, cells and all
+    if line == "html" or (line == "cell" and element.tag in {"ul", "ol", "table"}):
+        return "html"
+    if element.tag in {"td", "th"} and line != "link":
+        return "cell"
+    flat: Final[bool] = (element.tag == "a" and "href" in element.attrib) or (element.tag in _HEADINGS and not line)
+    return "link" if flat else line
+
+
+def _element(element: _TreeNode, parent: str, *, preserve: bool, line: _Line) -> tuple[_Meaning, ...]:
     if element.tag in _HIDDEN or element.tag.endswith(("}script", "}style")):
         return ()
     if element.tag not in _ALLOWED:
@@ -348,7 +386,7 @@ def _element(element: _TreeNode, parent: str, *, preserve: bool) -> tuple[_Meani
     if _breaks_content_model(element, parent):
         msg = f"HTML content model violated at {element.tag}"
         raise MarkdownProfileError(msg)
-    children: Final[tuple[_Meaning, ...]] = _children(element, preserve=preserve or element.tag == "pre")
+    children: Final[tuple[_Meaning, ...]] = _children(element, preserve=preserve or element.tag == "pre", line=line)
     if element.tag == "div":
         return (_BOUNDARY, *children, _BOUNDARY)  # a block ends the paragraph around it even when it holds no text
     if (
@@ -357,7 +395,8 @@ def _element(element: _TreeNode, parent: str, *, preserve: bool) -> tuple[_Meani
         or (element.tag == "a" and "href" not in element.attrib)
     ):
         return children
-    return _record({"b": "strong", "i": "em", "del": "s", "th": "td"}.get(element.tag, element.tag), element, children)
+    tag: Final[str] = {"b": "strong", "i": "em", "del": "s", "th": "td"}.get(element.tag, element.tag)
+    return _record(tag, element, children, line=line)
 
 
 def _breaks_content_model(element: _TreeNode, parent: str) -> bool:
@@ -378,7 +417,7 @@ def _descendants(element: _TreeNode) -> Iterator[_TreeNode]:
         yield from _descendants(child)
 
 
-def _record(tag: str, element: _TreeNode, children: tuple[_Meaning, ...]) -> tuple[_Meaning, ...]:
+def _record(tag: str, element: _TreeNode, children: tuple[_Meaning, ...], *, line: _Line) -> tuple[_Meaning, ...]:
     if tag in {"pre", "code"}:
         # code holds literal text only (CommonMark 4.5, 6.1), so markup inside it means nothing and its text is read
         # off the tree
@@ -390,7 +429,7 @@ def _record(tag: str, element: _TreeNode, children: tuple[_Meaning, ...]) -> tup
     if tag in {"blockquote", "li"}:
         # quote and item content is a flow of blocks; a tight item's single paragraph renders bare (CommonMark 5.1-5.3),
         # so items compare with every inline run wrapped
-        return (_Meaning(tag, (), _flow(children)),)
+        return (_Meaning(tag, (), _flow(children, line=line)),)
     if tag == "a":
         # link text holds inline content only (CommonMark 6.3), so its blocks flatten onto its line
         return _link(_attributes(tag, element.attrib), _line(children, inline=True, breaks=True, join=True))
@@ -399,8 +438,12 @@ def _record(tag: str, element: _TreeNode, children: tuple[_Meaning, ...]) -> tup
     ):
         # a heading is one line of inline content (CommonMark 4.2), so its blocks and breaks flatten onto it as spaces;
         # a table cell holds inline content too (GFM 4.10), but a raw <br> keeps its break there, unless only blocks
-        # that draw nothing follow it, which leaves it ending the cell
-        children = _block_end(_line(children, inline=False, breaks=tag == "td", join=tag != "td"))
+        # that draw nothing follow it, which leaves it ending the cell; a cell writes a list or table as HTML, which
+        # keeps the breaks no heading inside it holds; one flattened into a line ends no line of its own
+        flat: Final[tuple[_Meaning, ...]] = _line(
+            children, inline=False, breaks=tag == "td", join=tag != "td", html=line == "cell"
+        )
+        children = flat if line == "link" else _block_end(flat)
     return (_Meaning(tag, _attributes(tag, element.attrib), children),)
 
 
@@ -462,7 +505,9 @@ def _attributes(tag: str, attributes: dict[str, str]) -> tuple[tuple[str, str], 
     return tuple(sorted((({"src": "", "alt": ""} if tag == "img" else {}) | semantic).items()))
 
 
-def _line(records: tuple[_Meaning, ...], *, inline: bool, breaks: bool, join: bool) -> tuple[_Meaning, ...]:
+def _line(
+    records: tuple[_Meaning, ...], *, inline: bool, breaks: bool, join: bool, html: bool = False
+) -> tuple[_Meaning, ...]:
     # blocks flatten onto one line as spaces, and so do hard breaks where the line cannot hold one; emphasis and links
     # keep their place on the line with their own content flattened
     space: Final[_Meaning] = _Meaning("#text", (("value", " "),), ())
@@ -471,22 +516,28 @@ def _line(records: tuple[_Meaning, ...], *, inline: bool, breaks: bool, join: bo
         if record == _BOUNDARY or (record[0] == "br" and not breaks):
             flat.append(space)
         elif record[0] in _EMPHASIS:
-            flat.extend(_emphasis(record[0], _line(record[2], inline=True, breaks=breaks, join=join), record[1]))
+            flat.extend(
+                _emphasis(record[0], _line(record[2], inline=True, breaks=breaks, join=join, html=html), record[1])
+            )
         elif record[0] == "a":
-            flat.extend(_link(record[1], _line(record[2], inline=True, breaks=breaks, join=join)))
+            flat.extend(_link(record[1], _line(record[2], inline=True, breaks=breaks, join=join, html=html)))
         elif record[0] in _FLOW_INLINE:
             flat.append(record)
         elif record[0] == "pre":
-            # the inline form of a code block is a code span (CommonMark 6.1), which reads its line endings as spaces
-            text = _LINE_PATTERN.sub(" ", record[2][0][1][0][1]) if record[2] else ""
-            flat.extend((
-                space,
-                *((_Meaning("code", (), (_Meaning("#text", (("value", text),), ()),)),) if text else ()),
-                space,
-            ))
+            flat.extend((space, *_code_block_span(record), space))
         else:
-            flat.extend((space, *_line(record[2], inline=False, breaks=breaks, join=join), space))
+            kept = breaks or (html and record[0] in {"ul", "ol", "table"})
+            flat.extend((space, *_line(record[2], inline=False, breaks=kept, join=join, html=html), space))
     return _spacing(_merge(_rejoin(flat) if join else flat), preserve=False, inline=inline)
+
+
+def _code_block_span(record: _Meaning) -> tuple[_Meaning, ...]:
+    # the inline form of a code block is a code span (CommonMark 6.1), which reads its line endings as spaces
+    text: Final[str] = _LINE_PATTERN.sub(" ", record[2][0][1][0][1]) if record[2] else ""
+    code: tuple[_Meaning, ...] = (_Meaning("code", (), (_Meaning("#text", (("value", text),), ()),)),) if text else ()
+    for tag, run in record[1]:
+        code = _emphasis(tag, code, (("run", run),))
+    return code
 
 
 def _rejoin(flat: list[_Meaning]) -> list[_Meaning]:
@@ -506,7 +557,8 @@ def _rejoin(flat: list[_Meaning]) -> list[_Meaning]:
             del output[start:]
             for identity in [identity for identity, index in last.items() if index > start]:
                 del last[identity]
-            joined = _Meaning(record[0], record[1], _spacing(_merge(inner), preserve=False, inline=True))
+            # the runs nested in the pieces were spread over the same blocks, so their own pieces join back too
+            joined = _Meaning(record[0], record[1], _spacing(_merge(_rejoin(list(inner))), preserve=False, inline=True))
         last[record[0], record[1]] = len(output)
         output.append(joined)
     return output
@@ -945,6 +997,7 @@ _CONTENT_REQUIRED: Final[frozenset[str]] = frozenset({"p", "strong", "em", "s", 
 _EMPHASIS: Final[frozenset[str]] = frozenset({"strong", "em", "s"})
 # tells the pieces of one split emphasis element from those of another
 _RUNS: Final[itertools.count[int]] = itertools.count()
+_Line: TypeAlias = Literal["", "link", "cell", "html"]
 _BOUNDARY: Final[_Meaning] = _Meaning("#block", (), ())
 _HEADINGS: Final[frozenset[str]] = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 # WHATWG Rendering 15.3.1 draws none of these; script and style hold code in every namespace

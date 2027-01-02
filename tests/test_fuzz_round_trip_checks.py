@@ -816,12 +816,77 @@ def test_markdown_source_keeps_deep_list_paragraph() -> None:
             "Markdown conversion changes meaning",
             id="two-runs-joined",
         ),
+        pytest.param("<h2><ul><li><em><pre>x</pre></em></li></ul></h2>", "## *`x`*", None, id="run-around-code-alone"),
+        pytest.param(
+            "<h2><ul><li><em><pre>x</pre></em></li></ul></h2>",
+            "## `x`",
+            "Markdown conversion changes meaning",
+            id="run-around-code-dropped",
+        ),
+        pytest.param(
+            "<h2><blockquote><s><b>a<p>b</p></b></s></blockquote></h2>", "## ~~**a b**~~", None, id="nested-runs-joined"
+        ),
+        pytest.param(
+            "<h2><blockquote><s><b>a<p>b</p></b></s></blockquote></h2>",
+            "## ~~**a** **b**~~",
+            "Markdown conversion changes meaning",
+            id="nested-runs-split",
+        ),
     ],
 )
 def test_markdown_oracle_flattens_spread_emphasis_as_one_run(source: str, markdown: str, expected: str | None) -> None:
     # emphasis split around the blocks of a list item or quote is still one element when a link or heading puts those
     # blocks on one line
     assert markdown_html_check(source, lambda _node: markdown) == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("x <br><a href=~>", id="space-and-break-before-an-empty-link"),
+        pytest.param("y <a href=~><br>", id="space-before-a-link-of-a-break"),
+        pytest.param("<br><a href=~><a href=~><hr>", id="break-before-spaced-empty-links"),
+        pytest.param("<b><p>x <a href=~></a></p></b>", id="space-in-a-spread-run-before-an-empty-link"),
+        pytest.param("<h1><a href=~></a><a href=~><br></a></h1>", id="space-written-between-empty-links"),
+        pytest.param("<img><a href=~></p><br>", id="space-written-between-an-image-and-an-empty-link"),
+        pytest.param("<p>x<br><s><a href=~></a> <a href=~></a></s></p>", id="break-before-a-run-of-spaced-empty-links"),
+    ],
+)
+def test_markdown_oracle_ends_the_line_before_what_draws_nothing(source: str) -> None:
+    assert markdown_html_check(source) is None
+
+
+def test_markdown_oracle_keeps_text_before_what_draws_nothing() -> None:
+    assert markdown_html_check("x <br><a href=~>", lambda _node: "[](~)") == "Markdown conversion changes meaning"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param('<a href="/t"><p>x<br></p>y</a>', id="paragraph-break-in-link-text"),
+        pytest.param("<table><td><p>x<br></p>y</table>", id="paragraph-break-in-a-cell"),
+        pytest.param('<a href="/t"><ul><li><br></ul>y</a>', id="break-only-item-in-link-text"),
+        pytest.param("<a><p>x<br></p>y</a>", id="paragraph-break-in-an-anchor-without-href"),
+        pytest.param("<table><td><h2><ul><li><br><p>y</table>", id="break-in-a-list-a-cell-writes-as-html"),
+        pytest.param(
+            "<table><td><ul><li><a href=~><p><br></p>y</a></ul></table>", id="link-in-a-list-a-cell-writes-as-html"
+        ),
+        pytest.param("<table><td><h1><ul><li><br>b</table>", id="break-in-a-heading-list-a-cell-writes-as-html"),
+        pytest.param("<table><td><h1><table><td>a<br>b</table></table>", id="break-in-a-heading-table-in-a-cell"),
+        pytest.param("<table><td><ul><li><h2>a<br>b</ul></table>", id="heading-break-in-a-list-a-cell-writes-as-html"),
+        pytest.param("<a href=~><table><td><ul><li><h2><br>y</table></a>", id="heading-break-in-a-table-in-link-text"),
+        pytest.param("<h1><p>z <a href=~><p>x", id="space-before-an-empty-link-in-a-heading-block"),
+        pytest.param("<h1><table><td>y<div><a href=~></table>x", id="space-before-an-empty-link-in-a-heading-table"),
+    ],
+)
+def test_markdown_oracle_keeps_a_block_break_on_a_flattened_line(source: str) -> None:
+    assert markdown_html_check(source) is None
+
+
+def test_markdown_oracle_sees_a_block_break_lost_on_a_flattened_line() -> None:
+    assert markdown_html_check('<a href="/t"><p>x<br></p>y</a>', lambda _node: "[x y](/t)") == (
+        "Markdown conversion changes meaning"
+    )
 
 
 @pytest.mark.parametrize(

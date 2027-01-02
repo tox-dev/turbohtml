@@ -416,6 +416,16 @@ typedef struct {
     Py_ssize_t start; /* where the paragraph the last line read opens starts, or -1 */
 } md_scan;
 
+/* Text read a character at a time for a run of three backticks or tildes that only container markers and spaces lead
+   on its line, so that it may open a code fence (CommonMark 4.5). */
+typedef struct {
+    Py_UCS4 last;   /* the character read last */
+    Py_ssize_t run; /* the length of the run of backticks or tildes it ends */
+    int lead;       /* the line holds only container markers and spaces so far */
+    int head;       /* the run starts where it does */
+    int fence;      /* a run that may open a code fence was read */
+} md_fence_lead;
+
 /* The output state a converted element's children render without, restored before
    the converter runs. */
 typedef struct {
@@ -462,6 +472,8 @@ typedef struct {
     Py_ssize_t lead_scan;
     int lead_in;
     int lead_bracket;
+    Py_ssize_t fence_read_to;
+    md_fence_lead fence_read;
     int code_open;
     int code_raw;
     uint8_t paren;
@@ -654,15 +666,19 @@ typedef struct {
     Py_ssize_t break_start; /* where the last hard break was written in out... */
     Py_ssize_t break_end;   /* ...and where it ended, -1 when there is none */
     md_scan scan;
-    Py_ssize_t top_line; /* where the last top-level block after a blank line starts in out */
-    Py_ssize_t held_to;  /* how far md_in_result_fence read the line the reading stands at, or -1... */
-    int held;            /* ...and whether a fence a result left open holds that line */
+    Py_ssize_t top_line;      /* where the last top-level block after a blank line starts in out */
+    Py_ssize_t held_to;       /* how far md_in_result_fence read the line the reading stands at, or -1... */
+    int held;                 /* ...and whether a fence a result left open holds that line */
+    Py_ssize_t fence_read_to; /* how far md_out_fence_lead read the output's last line, or -1... */
+    md_fence_lead fence_read; /* ...and what it read */
 } md_ctx;
 
-/* The output changed before its end, or another buffer took its place: what the label walks read is gone. */
+/* The output changed before its end, or another buffer took its place: what the label walks and md_out_fence_lead
+   read is gone. */
 static void md_forget_label_walks(md_ctx *ctx) {
     ctx->code_walk.from = -1;
     ctx->link_walk.from = -1;
+    ctx->fence_read_to = -1;
 }
 
 static int md_is_emphasis_node(const th_node *node) {
@@ -3385,6 +3401,7 @@ static void md_settle_label(md_ctx *ctx, int when) {
     /* the span is no longer fenced, and a fenced one after it on its line ends past it */
     ctx->code_end = ctx->code_end == span.end ? -1 : ctx->code_end + shift;
     ctx->tag_line = -1;
+    ctx->fence_read_to = -1;
     ctx->html_tail = -1;
     ctx->line_start = 0;
     ctx->line_checked = 0;
@@ -3451,10 +3468,11 @@ static int md_in_result_fence(md_ctx *ctx) {
 }
 
 /* Write an element's text as a code span. block marks a code block written inline,
-   whose final newline ends its last line and draws nothing, as md_render_pre drops it. */
+   whose final newline ends its last line and draws nothing, as md_render_pre drops it;
+   a break there ends the line as that newline does. */
 static void md_emit_code_span(md_ctx *ctx, th_node *node, int block) {
     sbuf content = {0};
-    md_collect_code_text(ctx->tree, node, &content, ' ');
+    md_collect_code_text(ctx->tree, node, &content, block ? '\n' : ' ');
     if (content.failed) {         /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         ctx->out.failed = 1;      /* GCOVR_EXCL_LINE: allocation-failure path */
         PyMem_Free(content.data); /* GCOVR_EXCL_LINE: allocation-failure path */
@@ -4368,11 +4386,13 @@ static int md_is_code_span(uint16_t atom) {
 }
 
 /* Whether a code span writes anything for an element: the text md_emit_code_span would
-   collect, even spaces alone. */
-static int md_code_writes_text(md_ctx *ctx, th_node *node) {
+   collect, even spaces alone; block marks a code block written inline, whose last line
+   ending draws nothing. */
+static int md_code_writes_text(md_ctx *ctx, th_node *node, int block) {
     sbuf content = {0};
-    md_collect_code_text(ctx->tree, node, &content, ' ');
-    int writes = content.len > 0;
+    md_collect_code_text(ctx->tree, node, &content, block ? '\n' : ' ');
+    Py_ssize_t len = md_code_newlines(content.data, content.len);
+    int writes = len > (block && len > 0 && content.data[len - 1] == '\n');
     ctx->out.failed |= content.failed; /* a failed probe reads as empty, which would pick the wrong lead */
     PyMem_Free(content.data);
     return writes;
@@ -4460,8 +4480,9 @@ static inline int md_br_scan(md_ctx *ctx, th_node *node, th_node *link, th_node 
             if (ctx->opt->converters != NULL || atom == TH_TAG_IMG || atom == TH_TAG_Q) {
                 return 0;
             }
-            if (md_is_code_span(atom)) {
-                if (md_code_writes_text(ctx, cursor)) {
+            /* link text writes a code block as a code span (md_render_inline_tag) */
+            if (md_is_code_span(atom) || (link != NULL && atom == TH_TAG_PRE)) {
+                if (md_code_writes_text(ctx, cursor, atom == TH_TAG_PRE)) {
                     return 0; /* a code span writes its text, blocks and all */
                 }
             } else if (cursor->first_child != NULL) {
@@ -4503,14 +4524,23 @@ static int md_br_trailing(md_ctx *ctx, th_node *node) {
     return ctx->br_trailing;
 }
 
-/* Whether the nearest block around a node is a heading; a tree with no block above the
-   node (see md_br_scan) has none. */
-static int md_in_heading_element(th_node *node) {
-    th_node *block = node->parent;
-    while (block != NULL && !is_md_block(block->ns == TH_NS_HTML ? block->atom : TH_TAG_UNKNOWN)) {
-        block = block->parent;
+/* Whether a heading flattened into link text or a cell holds a node, however deep in the heading's blocks, which
+   flatten with it. The climb ends at the cell, past which no heading flattens into it, and outside a cell at the
+   link; a table or list a cell writes as HTML writes its breaks with it and never asks. */
+static int md_in_heading_element(const md_ctx *ctx, th_node *node) {
+    /* GCOVR_EXCL_BR_START: the climb meets the cell or the link before the root */
+    for (th_node *block = node->parent; block != NULL; block = block->parent) {
+        /* GCOVR_EXCL_BR_STOP */
+        TH_WORK_STEP();
+        if (block->ns == TH_NS_HTML && block->atom >= TH_TAG_H1 && block->atom <= TH_TAG_H6) {
+            return 1;
+        }
+        /* a cell is any td or th, as the table walk takes one */
+        if (ctx->in_cell ? block->atom == TH_TAG_TD || block->atom == TH_TAG_TH : block == ctx->link) {
+            return 0;
+        }
     }
-    return block != NULL && block->atom >= TH_TAG_H1 && block->atom <= TH_TAG_H6;
+    return 0; /* GCOVR_EXCL_LINE: the climb meets the cell or the link before the root */
 }
 
 /* Render an element (or content node) by its tag, the common path shared by the
@@ -4560,7 +4590,7 @@ static void md_render_inline_tag(md_ctx *ctx, th_node *node) {
         md_emit_image(ctx, node);
         return;
     case TH_TAG_BR:
-        if (ctx->in_heading || ((ctx->inline_only || ctx->in_cell) && md_in_heading_element(node))) {
+        if (ctx->in_heading || ((ctx->inline_only || ctx->in_cell) && md_in_heading_element(ctx, node))) {
             /* a hard break ends the line, but an ATX heading is one line and a
                setext heading joins its lines, so the break reads as a space; a heading
                flattened into link text or a cell keeps that reading */
@@ -4840,7 +4870,7 @@ static int md_leads_with_inline(md_ctx *ctx, th_node *root, int *task, int for_l
             continue;
         }
         if (md_is_code_span(atom)) {
-            if (md_code_writes_text(ctx, child)) {
+            if (md_code_writes_text(ctx, child, 0)) {
                 return paragraph != NULL ? MD_LEAD_IN_BLOCK : MD_LEAD_INLINE;
             }
             child = child->next_sibling;
@@ -4884,7 +4914,7 @@ static int md_element_lead(md_ctx *ctx, th_node *node, uint16_t atom) {
         return MD_LEAD_INLINE; /* the opening mark is written before whatever the quote holds, a block included */
     }
     if (md_is_code_span(atom)) {
-        return md_code_writes_text(ctx, node) ? MD_LEAD_INLINE : MD_LEAD_NOTHING;
+        return md_code_writes_text(ctx, node, 0) ? MD_LEAD_INLINE : MD_LEAD_NOTHING;
     }
     if (node->first_child == NULL) {
         return atom == TH_TAG_BR || atom == TH_TAG_IMG || atom == TH_TAG_Q ? MD_LEAD_INLINE : MD_LEAD_NOTHING;
@@ -4952,11 +4982,19 @@ static int md_item_is_loose(md_ctx *ctx, th_node *node) {
             if (is_md_block(atom)) {
                 in_run = 0;
                 switch (atom) {
+                case TH_TAG_TABLE:
+                    /* a table cannot interrupt the lazy paragraph a nested block leaves open, which would read its
+                       rows as text (GFM 4.10) */
+                    if (absorbs) {
+                        return 1;
+                    }
+                    absorbs = 1;
+                    child = child->next_sibling;
+                    continue;
                 case TH_TAG_UL:
                 case TH_TAG_OL:
                 case TH_TAG_MENU:
                 case TH_TAG_BLOCKQUOTE:
-                case TH_TAG_TABLE:
                     absorbs = 1;
                     child = child->next_sibling;
                     continue;
@@ -4975,12 +5013,18 @@ static int md_item_is_loose(md_ctx *ctx, th_node *node) {
                     break;
                 }
             }
-            /* an image, and a link even with no text, write markup of their own */
-            visible = atom == TH_TAG_IMG || (atom == TH_TAG_A && th_node_attr_find(ctx->tree, child, "href", 4) >= 0);
-            if (!visible && child->first_child != NULL) {
-                parent = child;
-                child = child->first_child;
-                continue;
+            if (md_is_code_span(atom)) {
+                /* a code span writes its breaks and blocks as spaces, so its text is read as it writes it */
+                visible = !in_run && md_code_writes_text(ctx, child, 0);
+            } else {
+                /* an image, and a link even with no text, write markup of their own */
+                visible =
+                    atom == TH_TAG_IMG || (atom == TH_TAG_A && th_node_attr_find(ctx->tree, child, "href", 4) >= 0);
+                if (!visible && child->first_child != NULL) {
+                    parent = child;
+                    child = child->first_child;
+                    continue;
+                }
             }
         }
         if (visible && !in_run) {
@@ -5148,6 +5192,8 @@ static TH_NOINLINE int md_enter_converter(md_ctx *ctx, th_node *node) {
         .html_mark = ctx->html_mark,
         .html_tail = ctx->html_tail,
         .lead_scan = ctx->lead_scan,
+        .fence_read_to = ctx->fence_read_to,
+        .fence_read = ctx->fence_read,
         .lead_in = ctx->lead_in,
         .lead_bracket = ctx->lead_bracket,
         .result_end = ctx->result_end,
@@ -9513,16 +9559,6 @@ static void md_put_span_code(md_ctx *ctx, sbuf *out, const md_span_source *sourc
     PyMem_Free(content.data);
 }
 
-/* Text read a character at a time for a run of three backticks or tildes that only container markers and spaces lead
-   on its line, so that it may open a code fence (CommonMark 4.5). */
-typedef struct {
-    Py_UCS4 last;   /* the character read last */
-    Py_ssize_t run; /* the length of the run of backticks or tildes it ends */
-    int lead;       /* the line holds only container markers and spaces so far */
-    int head;       /* the run starts where it does */
-    int fence;      /* a run that may open a code fence was read */
-} md_fence_lead;
-
 static void md_fence_lead_step(md_fence_lead *read, Py_UCS4 character) {
     int mark = character == '`' || character == '~';
     read->head = mark && character == read->last ? read->head : read->lead;
@@ -9532,6 +9568,31 @@ static void md_fence_lead_step(md_fence_lead *read, Py_UCS4 character) {
                  (read->lead && character < 128 && memchr(markers, (int)character, sizeof markers - 1) != NULL);
     read->fence |= read->run >= 3 && read->head;
     read->last = character;
+}
+
+/* The output's last line read as md_fence_lead_step reads it. The line only grows between calls, so the reading
+   resumes where the last one stopped, and a line that many results go on costs its length once and not once per
+   result; md_forget_label_walks drops the reading wherever the output changes before its end or gives way to another
+   buffer. */
+static md_fence_lead md_out_fence_lead(md_ctx *ctx) {
+    const Py_UCS4 *data = ctx->out.data;
+    Py_ssize_t stop = ctx->fence_read_to < 0 ? 0 : ctx->fence_read_to;
+    Py_ssize_t line = ctx->out.len;
+    while (line > stop && data[line - 1] != '\n') {
+        TH_WORK_STEP();
+        line--;
+    }
+    if (ctx->fence_read_to < 0 || line > stop) {
+        ctx->fence_read = (md_fence_lead){.lead = 1};
+    } else {
+        line = ctx->fence_read_to;
+    }
+    for (Py_ssize_t index = line; index < ctx->out.len; index++) {
+        TH_WORK_STEP();
+        md_fence_lead_step(&ctx->fence_read, data[index]);
+    }
+    ctx->fence_read_to = ctx->out.len;
+    return ctx->fence_read;
 }
 
 /* Whether the `<` at data[at] may open raw HTML to a reader (CommonMark 6.6), which reads it as text where it starts a
@@ -9927,7 +9988,7 @@ static int md_fence_opens(const Py_UCS4 *data, Py_ssize_t len, Py_ssize_t at, co
    line keeps none: where it ends goes in *runs, ascending, *run_count of them, for a backtick to keep it shut. */
 enum { MD_UNSPAN_FENCE = 1, MD_UNSPAN_HTML = 2 };
 
-static int md_unspan_raw(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len, const md_origin *marks,
+static int md_unspan_raw(md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len, const md_origin *marks,
                          Py_ssize_t mark_count, int held, Py_ssize_t **runs, Py_ssize_t *run_count) {
     Py_ssize_t last = 0; /* the last span's mark, or the first mark when none is a span */
     for (Py_ssize_t mark = 0; mark < mark_count; mark++) {
@@ -9935,16 +9996,7 @@ static int md_unspan_raw(const md_ctx *ctx, const Py_UCS4 *data, Py_ssize_t len,
         last = marks[mark].id <= MD_ORIGIN_SPAN ? mark : last;
     }
     /* the line the result goes on, which line_start, read only for wrapping, may not have reached */
-    Py_ssize_t line = ctx->out.len;
-    while (line > 0 && ctx->out.data[line - 1] != '\n') {
-        TH_WORK_STEP();
-        line--;
-    }
-    md_fence_lead read = {.lead = 1};
-    for (Py_ssize_t index = line; index < ctx->out.len; index++) {
-        TH_WORK_STEP();
-        md_fence_lead_step(&read, ctx->out.data[index]);
-    }
+    md_fence_lead read = md_out_fence_lead(ctx);
     int fence = read.fence;
     Py_ssize_t mark = -1;
     for (Py_ssize_t index = 0; !fence && index < marks[last].at; index++) {
@@ -11578,6 +11630,9 @@ static TH_NOINLINE void md_leave_converter(md_ctx *ctx, md_frame *frame) {
     md_buffer_set(&ctx->out, saved->out);
     md_buffer_set(&ctx->prefix, saved->prefix);
     md_forget_label_walks(ctx);
+    /* the output is back as md_out_fence_lead read it, until what settles below changes it */
+    ctx->fence_read_to = saved->fence_read_to;
+    ctx->fence_read = saved->fence_read;
     ctx->marker_base = saved->marker_base;
     md_settle_pending(ctx);
     ctx->started = saved->started;
@@ -14656,6 +14711,7 @@ Py_UCS4 *th_node_markdown(th_tree *tree, th_node *node, const md_opts *opt, void
     ctx.code_end = -1;
     ctx.fence_tail = -1;
     ctx.held_to = -1;
+    ctx.fence_read_to = -1;
     ctx.scan.at = -1;
     /* a few short targets repeat in clones before any rendered text funds the budget */
     ctx.clone_budget = TH_CLONE_ALLOWANCE;
