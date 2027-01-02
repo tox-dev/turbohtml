@@ -2173,7 +2173,7 @@ static inline void ser_open_tag(sbuf *out, th_tree *tree, th_node *node, const t
     int implied = (node->tag_flags & TH_ELEM_IMPLIED) != 0;
     Py_ssize_t attr_count = node->attr_count;
     if (clone_start >= 0 ? ser_open_clone_refused(out, clone_start, tree, node, opts, emitted)
-                         : implied && opts->clone_budget != NULL && ser_markdown_clone_refused(tree, node, opts)) {
+                         : opts->clone_budget != NULL && implied && ser_markdown_clone_refused(tree, node, opts)) {
         attr_count = 0;
     }
     for (Py_ssize_t position = 0; position < attr_count; position++) {
