@@ -3079,16 +3079,48 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
     return facets->ws;
 }
 
-/* Whether a value equals the fixed value the schema element `decl` states. A QName or NOTATION compares its expanded
-   name, the instance's prefix resolved in the instance's scope and the fixed value's on `decl`. */
-static int xsd_matches_fixed(th_schema *schema, th_node *decl, int builtin, th_node *simple, int ws,
-                             const Py_UCS4 *value, Py_ssize_t len, const Py_UCS4 *fixed, Py_ssize_t fixed_len) {
+/* Whether a value of a list or union, valid against `simple`, has the key of the fixed value `decl` states: the keys of
+   a list's items, or the one the member that accepts a union's value gives it. Keying checks each value again, which
+   leaves no error, key or identity behind. */
+static int xsd_fixed_key_matches(valctx *ctx, th_node *decl, th_node *simple, const Py_UCS4 *value, Py_ssize_t len,
+                                 const Py_UCS4 *fixed, Py_ssize_t fixed_len) {
+    th_schema *schema = ctx->schema;
+    const int want_key = ctx->want_key, collect_errors = ctx->collect_errors;
+    const Py_ssize_t error_count = ctx->error_count, start = schema->key_len, identities = schema->identities.len;
+    ctx->want_key = 1;
+    ctx->collect_errors = 0;
+    xsd_check_simple(ctx, decl, 0, simple, value, len, 0);
+    const Py_ssize_t middle = schema->key_len;
+    ctx->qname_scope = decl;
+    const int valid = xsd_check_simple(ctx, decl, 0, simple, fixed, fixed_len, 0) >= 0;
+    ctx->qname_scope = NULL;
+    const Py_UCS4 *keys = schema->key_buffer;
+    const int equal = valid && schema->key_len - middle == middle - start &&
+                      memcmp(keys + start, keys + middle, (size_t)(middle - start) * sizeof(*keys)) == 0;
+    schema->key_len = start;
+    schema->identities.len = identities;
+    ctx->error_count = error_count;
+    ctx->collect_errors = collect_errors;
+    ctx->want_key = want_key;
+    return equal;
+}
+
+/* Whether a value equals the fixed value the schema element `decl` states, in the value space of its type (Structures
+   3.3.4 clause 5.2.2.2.2, 3.5.4). A QName or NOTATION compares its expanded name, the instance's prefix resolved in the
+   instance's scope and the fixed value's on `decl`. */
+static int xsd_matches_fixed(valctx *ctx, th_node *decl, int builtin, th_node *simple, int ws, const Py_UCS4 *value,
+                             Py_ssize_t len, const Py_UCS4 *fixed, Py_ssize_t fixed_len) {
     if (value == fixed) {
         return 1;
     }
+    th_schema *schema = ctx->schema;
+    const xfacet_entry *entry = simple != NULL ? xsd_facet_entry(schema, simple) : NULL;
+    if (entry != NULL && entry->root != NULL) {
+        return xsd_fixed_key_matches(ctx, decl, simple, value, len, fixed, fixed_len);
+    }
     value = dt_normalize_ws_arena(&schema->mem, ws, value, len, &len);
     fixed = dt_normalize_ws(schema, ws, fixed, fixed_len, &fixed_len);
-    const int type = simple == NULL ? builtin : xsd_facet_entry(schema, simple)->facets.base_id;
+    const int type = entry == NULL ? builtin : entry->facets.base_id;
     if (type == DT_QNAME || type == DT_NOTATION) {
         const qname got = node_qname_scoped(schema, value, len, 0);
         const qname want = node_qname(schema->tree_ns, decl, fixed, fixed_len);
@@ -3270,7 +3302,7 @@ static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *eff
     }
     Py_ssize_t fixed_len = 0;
     const Py_UCS4 *fixed = xsd_attr(schema->tree, fixed_at, "fixed", &fixed_len);
-    if (!xsd_matches_fixed(schema, fixed_at, base_id, named, ws, value, value_len, fixed, fixed_len)) {
+    if (!xsd_matches_fixed(ctx, fixed_at, base_id, named, ws, value, value_len, fixed, fixed_len)) {
         report(ctx, instance, "structure", "attribute '%s' must equal its fixed value", name_bytes);
     }
 }
@@ -4744,8 +4776,7 @@ static void xsd_element_value(valctx *ctx, th_node *instance, th_node *decl, int
     /* a value the declaration gives is a QName of the schema, whose prefixes resolve where it is written */
     const int ws = xsd_check_simple(ctx, instance, builtin, simple, value, len, 0);
     ctx->qname_scope = NULL;
-    if (fixed != NULL && ws >= 0 &&
-        !xsd_matches_fixed(ctx->schema, decl, builtin, simple, ws, value, len, fixed, fixed_len)) {
+    if (fixed != NULL && ws >= 0 && !xsd_matches_fixed(ctx, decl, builtin, simple, ws, value, len, fixed, fixed_len)) {
         report(ctx, instance, "structure", "element must equal its fixed value");
     }
 }

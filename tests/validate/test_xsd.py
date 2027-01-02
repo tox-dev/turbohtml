@@ -12448,6 +12448,44 @@ def test_fixed_attribute_rejects_invalid_or_different_values(kind: str, fixed: s
     assert not schema.is_valid(parse_xml(f'<r a="{value}"/>'))
 
 
+@pytest.mark.parametrize(
+    ("kind", "fixed", "values"),
+    [
+        pytest.param("ints", "1 2", ("01 +2", " 1  2 ", "1 3", "1"), id="list"),
+        pytest.param("short", "1 2", ("+1 02", "1  2", "2 1", "1 2 3"), id="restricted-list"),
+        pytest.param("either", "1", ("01", "+1", "2", "2020-01-01"), id="union"),
+        pytest.param("either", "2020-01-01Z", ("2020-01-01+00:00", " 2020-01-01Z", "2020-01-01", "1"), id="union-date"),
+        pytest.param("names", "p:a b", ("q:a b", "q:a  b", "a b", "q:b"), id="list-of-qnames"),
+        pytest.param("ids", "a b", ("a  b", " a b", "b a", "a"), id="list-of-idrefs"),
+    ],
+)
+def test_fixed_list_and_union_compare_values(kind: str, fixed: str, values: tuple[str, ...]) -> None:
+    # Structures 3.3.4 clause 5.2.2.2.2: "the actual value of the item must match the canonical lexical representation
+    # of the {value constraint} value", and 3.2.4 Attribute Locally Valid clause 4: "The item's actual value must match
+    # the value of the {value constraint}"; an actual value is a value of the type's value space (3.1.4)
+    declaration = f'type="{kind}" fixed="{fixed}"'
+    varieties = (
+        '<xs:simpleType name="ints"><xs:list itemType="xs:int"/></xs:simpleType><xs:simpleType name="short">'
+        '<xs:restriction base="ints"><xs:maxLength value="3"/></xs:restriction></xs:simpleType>'
+        '<xs:simpleType name="either"><xs:union memberTypes="xs:int xs:date"/></xs:simpleType>'
+        '<xs:simpleType name="names"><xs:list itemType="xs:QName"/></xs:simpleType>'
+        '<xs:simpleType name="ids"><xs:list itemType="xs:IDREF"/></xs:simpleType>'
+    )
+    schema = XMLSchema(
+        f'<xs:schema {_XS} xmlns:p="urn:p">{varieties}<xs:element name="r"><xs:complexType><xs:sequence>'
+        f'<xs:element name="v" minOccurs="0" {declaration}/><xs:element name="i" type="xs:ID" minOccurs="0" '
+        f'maxOccurs="2"/></xs:sequence><xs:attribute name="a" {declaration}/></xs:complexType></xs:element></xs:schema>'
+    )
+    # the IDs the list of IDREFs names, which every other type ignores
+    ids = "<i>a</i><i>b</i>"
+    documents = [
+        document
+        for value in values
+        for document in (f"<r xmlns:q='urn:p' a='{value}'>{ids}</r>", f"<r xmlns:q='urn:p'><v>{value}</v>{ids}</r>")
+    ]
+    assert [schema.is_valid(parse_xml(document)) for document in documents] == [True] * 4 + [False] * 4
+
+
 def test_duplicate_ids_take_linear_steps(work_steps: WorkSteps) -> None:
     schema = XMLSchema(
         _repeated_schema('<xs:sequence><xs:element name="v" type="xs:ID" maxOccurs="unbounded"/></xs:sequence>')
