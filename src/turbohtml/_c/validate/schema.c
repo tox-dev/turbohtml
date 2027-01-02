@@ -1860,6 +1860,41 @@ PyObject *turbohtml_schema_compile(PyObject *module, PyObject *args) {
     return schema_compile(module, args);
 }
 
+/* Append (key, attr's value) to inherited. Returns 0, or -1 with an exception set. */
+static int schema_append_declaration(PyObject *inherited, PyObject *key, const th_node_attr *attr) {
+    PyObject *value = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, attr->value, attr->value_len);
+    if (value == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return -1;       /* GCOVR_EXCL_LINE */
+    }
+    PyObject *pair = PyTuple_Pack(2, key, value);
+    Py_DECREF(value);
+    if (pair == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return -1;      /* GCOVR_EXCL_LINE */
+    }
+    int status = PyList_Append(inherited, pair);
+    Py_DECREF(pair);
+    return status;
+}
+
+/* Note the declaration attr named name: the first of each name found, walking up from the element, is the one in
+   scope, and one of the element's own start tag is written there already. Returns 0, or -1 with an exception set. */
+static int schema_note_declaration(PyObject *seen, PyObject *inherited, const char *name, Py_ssize_t name_len,
+                                   const th_node_attr *attr, int own) {
+    PyObject *key = PyUnicode_DecodeUTF8(name, name_len, NULL);
+    if (key == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        return -1;     /* GCOVR_EXCL_LINE */
+    }
+    /* a str key hashes without failing, so a lookup only answers */
+    int fresh = !PySet_Contains(seen, key);
+    if (fresh && PySet_Add(seen, key) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+        Py_DECREF(key);                      /* GCOVR_EXCL_LINE */
+        return -1;                           /* GCOVR_EXCL_LINE */
+    }
+    int status = fresh && !own ? schema_append_declaration(inherited, key, attr) : 0;
+    Py_DECREF(key);
+    return status;
+}
+
 /* Append to inherited, as (name, value) pairs, the declarations element's own start tag does not write: the nearest of
    each name on its ancestors. An element an HTML parse made declares nothing in an XML tree, as ns_scope_enter reads
    it; its own xmlns attributes stay out of the start tag its serialization writes. Returns 0, or -1 with an
@@ -1869,33 +1904,28 @@ static int schema_inherited_declarations(th_tree *tree, th_node *element, PyObje
     if (seen == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return -1;      /* GCOVR_EXCL_LINE */
     }
-    int status = 0;
-    for (th_node *scope = element; status == 0 && scope != NULL && scope->type == TH_NODE_ELEMENT;
-         scope = scope->parent) {
+    int xml = th_tree_is_xml(tree);
+    /* an element taken out of its tree has no parent */
+    for (const th_node *scope = element; scope != NULL && scope->type == TH_NODE_ELEMENT; scope = scope->parent) {
         TH_WORK_STEP();
-        for (Py_ssize_t position = 0;
-             status == 0 && !(scope->html_attrs && th_tree_is_xml(tree)) && position < scope->attr_count; position++) {
+        if (scope->html_attrs && xml) {
+            continue;
+        }
+        for (Py_ssize_t position = 0; position < scope->attr_count; position++) {
             Py_ssize_t name_len = 0;
             const char *name = th_attr_name(tree, scope->attrs[position].name_atom, &name_len);
             if (!is_xmlns_decl(name, name_len) || scope->attrs[position].value == NULL) {
                 continue;
             }
-            PyObject *key = PyUnicode_DecodeUTF8(name, name_len, NULL);
-            int known = key == NULL ? -1 : PySet_Contains(seen, key);
-            if (known == 0 && PySet_Add(seen, key) == 0 && scope != element) {
-                PyObject *value = PyUnicode_FromKindAndData(PyUnicode_4BYTE_KIND, scope->attrs[position].value,
-                                                            scope->attrs[position].value_len);
-                PyObject *pair = value == NULL ? NULL : PyTuple_Pack(2, key, value);
-                known = pair == NULL || PyList_Append(inherited, pair) < 0 ? -1 : 0;
-                Py_XDECREF(pair);
-                Py_XDECREF(value);
+            if (schema_note_declaration(seen, inherited, name, name_len, &scope->attrs[position], scope == element) <
+                0) {             /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
+                Py_DECREF(seen); /* GCOVR_EXCL_LINE */
+                return -1;       /* GCOVR_EXCL_LINE */
             }
-            Py_XDECREF(key);
-            status = known < 0 ? -1 : 0; /* GCOVR_EXCL_BR_LINE: only allocation fails */
         }
     }
     Py_DECREF(seen);
-    return status;
+    return 0;
 }
 
 TH_NODE_API(, PyObject *, turbohtml_schema_scope, (PyObject * module, PyObject *element), (module, element),

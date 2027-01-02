@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, cast
 
 import pytest
 
-from turbohtml import parse_xml
+from turbohtml import Element, parse, parse_xml
 from turbohtml._html import schema_compile, schema_scope, schema_validate, xslt_compile
 
 if TYPE_CHECKING:
@@ -49,3 +49,44 @@ def test_compile_rejects_resource_options_of_another_type(
 def test_schema_scope_takes_only_an_element(node: Callable[[], object]) -> None:
     with pytest.raises(TypeError, match=r"^_schema_scope takes an Element$"):
         schema_scope(node())  # ty: ignore[invalid-argument-type]  # wrong type on purpose
+
+
+def _extracted_child() -> Element:
+    taken = parse_xml('<r xmlns:a="urn:a"><s xmlns:b="urn:b"><t/></s></r>').select_one("s")
+    assert taken is not None
+    taken.extract()
+    return cast("Element", taken.children[0])
+
+
+def _built_in_html_tree() -> Element:
+    body = parse("<body></body>").select_one("body")
+    assert body is not None
+    body.append(Element("x", {"xmlns:c": "urn:c"}, children=[Element("y")]))
+    return cast("Element", cast("Element", body.children[0]).children[0])
+
+
+def _nested(markup: str) -> Callable[[], Element]:
+    def build() -> Element:
+        element = parse_xml(markup).select_one("t")
+        assert element is not None
+        return element
+
+    return build
+
+
+@pytest.mark.parametrize(
+    ("element", "expected"),
+    [
+        pytest.param(
+            _nested('<r xmlns:a="urn:r"><s xmlns:a="urn:s"><t/></s></r>'), [("xmlns:a", "urn:s")], id="nearest"
+        ),
+        pytest.param(_nested('<r xmlns:a="urn:r"><t xmlns:a="urn:t"/></r>'), [], id="own"),
+        pytest.param(_extracted_child, [("xmlns:b", "urn:b")], id="extracted"),
+        pytest.param(_built_in_html_tree, [("xmlns:c", "urn:c")], id="built-in-html-tree"),
+        pytest.param(lambda: cast("Element", parse("<div xmlns:d><p></p></div>").select_one("p")), [], id="valueless"),
+    ],
+)
+def test_schema_scope_lists_the_declarations_the_start_tag_lacks(
+    element: Callable[[], Element], expected: list[tuple[str, str]]
+) -> None:
+    assert schema_scope(element()) == expected
