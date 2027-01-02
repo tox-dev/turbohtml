@@ -467,7 +467,7 @@ static int days_in_month(int month, const Py_UCS4 *year, Py_ssize_t year_len) {
 /* An optional minus and at least four digits, of which a year of more than four writes no leading zero (Datatypes
    3.2.7.1), and which are not 0000: "There is no year 0, and '0000' is not a valid lexical representation" (3.2.7);
    `end` is where the digits stop. */
-static int lex_year_end(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
+static inline int lex_year_end(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
     Py_ssize_t index = 0;
     if (index < len && value[index] == '-') { /* a negative (BCE) year is allowed */
         index++;
@@ -477,7 +477,9 @@ static int lex_year_end(const Py_UCS4 *value, Py_ssize_t len, Py_ssize_t *end) {
         index++;
     }
     const Py_ssize_t digits = index - year_start;
-    if (digits < 4 || (value[year_start] == '0' && (digits > 4 || u_eq_ascii(value + year_start, 4, "0000")))) {
+    if (digits < 4 ||
+        (value[year_start] == '0' && (digits > 4 || (value[year_start + 1] == '0' && value[year_start + 2] == '0' &&
+                                                     value[year_start + 3] == '0')))) {
         return 0;
     }
     *end = index;

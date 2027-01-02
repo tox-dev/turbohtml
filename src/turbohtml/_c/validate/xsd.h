@@ -305,7 +305,6 @@ typedef struct {
 /* A schema element as xsd_cache_facets classified it on its visit, so its children read the kind instead of asking
    again. */
 typedef struct xnode {
-    int kind;         /* its XSD_CHILD_NAMES kind, or XSD_CHILD_KINDS */
     size_t children;  /* its child entry, or XSD_NO_ENTRY */
     struct xnode *up; /* its parent's record, NULL for the root */
     /* An xs:element or xs:attribute as validation reads it on every instance node, resolved once xsd_compile has
@@ -337,6 +336,8 @@ typedef struct xnode {
        `heads` bits in schema->stand_ins, the k-th set when it may stand in for the head k steps up its chain, and
        member_count counts the elements that may stand in for it. */
     int heads, enter, leave;
+    /* its XSD_CHILD_NAMES kind, or XSD_CHILD_KINDS; here, beside the other ints, so no padding grows the record */
+    int kind;
     size_t stand_ins;
     Py_ssize_t member_count;
 } xnode;
@@ -2998,17 +2999,25 @@ static int xsd_qname_key(valctx *ctx, int primitive, const Py_UCS4 *value, Py_ss
     return 0;
 }
 
-/* Why a QName or NOTATION value names nothing, or NULL: a QName's prefix must be bound (Datatypes 3.2.18), and the
-   value space of NOTATION is the notations the schema declares (3.2.19). */
-static const char *xsd_qname_problem(valctx *ctx, int primitive, const Py_UCS4 *value, Py_ssize_t len) {
+/* Whether a QName or NOTATION value names something, reporting on `node` when it does not: a QName's prefix must be
+   bound (Datatypes 3.2.18), and the value space of NOTATION is the notations the schema declares (3.2.19). Kept out of
+   line so the check of every other type carries none of it. */
+static TH_NOINLINE int xsd_qname_names(valctx *ctx, th_node *node, int primitive, const Py_UCS4 *value,
+                                       Py_ssize_t len) {
     const qname name = xsd_value_qname(ctx, value, len);
+    const char *problem = NULL;
     if (name.uri == NULL && name.local != value) {
-        return "has a prefix bound to no namespace";
+        problem = "has a prefix bound to no namespace";
+    } else if (primitive == DT_NOTATION && (!xsd_in_target(ctx->schema, &name) ||
+                                            named_find(&ctx->schema->notations, name.local, name.local_len) == NULL)) {
+        problem = "names no notation the schema declares";
     }
-    return primitive == DT_NOTATION && (!xsd_in_target(ctx->schema, &name) ||
-                                        named_find(&ctx->schema->notations, name.local, name.local_len) == NULL)
-               ? "names no notation the schema declares"
-               : NULL;
+    if (problem == NULL) {
+        return 1;
+    }
+    char buffer[128];
+    report(ctx, node, "datatype", "value '%s' %s", name_utf8(value, len, buffer, sizeof(buffer)), problem);
+    return 0;
 }
 
 /* Whether a key holds an expanded name, whose text does not tell it apart from another. */
@@ -3054,11 +3063,8 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
                DT_NAMES[facets->base_id].name);
         return -1;
     }
-    const int expanded = facets->base_id == DT_QNAME || facets->base_id == DT_NOTATION;
-    const char *unnamed = expanded ? xsd_qname_problem(ctx, facets->base_id, norm, norm_len) : NULL;
-    if (unnamed != NULL) {
-        char buffer[128];
-        report(ctx, node, "datatype", "value '%s' %s", name_utf8(norm, norm_len, buffer, sizeof(buffer)), unnamed);
+    if (TH_UNLIKELY(facets->base_id == DT_QNAME || facets->base_id == DT_NOTATION) &&
+        !xsd_qname_names(ctx, node, facets->base_id, norm, norm_len)) {
         return -1;
     }
     const Py_ssize_t units = dt_length_units(facets, norm, norm_len);
@@ -3066,6 +3072,7 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
     if (ctx->want_key || levels->enum_count > 0) {
         /* the key is made only when asked for, or when an enumeration does not list the value as written; the text of
            a QName or NOTATION does not tell its expanded name, so an enumeration always compares its key */
+        const int expanded = facets->base_id == DT_QNAME || facets->base_id == DT_NOTATION;
         const Py_ssize_t key_start = schema->key_len;
         strspan key = {NULL, 0, NULL};
         if (ctx->want_key || expanded) {
