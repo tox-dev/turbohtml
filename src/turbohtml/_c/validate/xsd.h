@@ -2158,6 +2158,22 @@ static int xsd_require_one_base(th_schema *schema, th_node *node) {
     return -1;
 }
 
+/* src-ct.2.1: the base of a simpleContent restriction is a complex type, one with simple content or, holding the inline
+   xs:simpleType clause 2.2 then asks for, one with mixed and emptiable content such as xs:anyType; only an extension
+   takes a simple type (2.1.3). Read at a restriction whose base names a built-in or a simple type of the schema. */
+static int xsd_require_complex_base(th_schema *schema, th_node *node, const qname *base) {
+    const int any_type = xsd_names_builtin(schema, base) && u_eq_ascii(base->local, base->local_len, "anyType");
+    if ((any_type && first_schema_child(schema, node, XSD_NS, "simpleType") != NULL) ||
+        xsd_in_annotation(schema, node)) {
+        return 0;
+    }
+    PyErr_SetString(PyExc_ValueError, any_type ? "an xs:restriction of simple content with base xs:anyType needs an "
+                                                 "inline xs:simpleType"
+                                               : "an xs:restriction of simple content needs a complex type as its "
+                                                 "base; only an xs:extension of simple content takes a simple type");
+    return -1;
+}
+
 static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
     xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
     own->reference = NULL;
@@ -2184,7 +2200,10 @@ static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
                                            named_find(&schema->simple_types, local, local_len) != NULL);
     }
     if (found) {
-        return 0;
+        return kind == XSD_RESTRICTION && own->reference == NULL &&
+                       is_schema_el(schema, parent, XSD_NS, "simpleContent")
+                   ? xsd_require_complex_base(schema, node, &written)
+                   : 0;
     }
     char buffer[256];
     PyErr_Format(PyExc_ValueError, "base type '%s' does not resolve to a declared type",

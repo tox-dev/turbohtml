@@ -6222,6 +6222,14 @@ _FROM_U: Final[str] = (
 _THREE_LETTERS: Final[str] = '<xs:pattern value="[A-Z]{3}"/>'
 
 
+def _content_of(name: str, base: str) -> str:
+    # a complex type whose simple content is `base`, which a simpleContent restriction then names (src-ct.2.1.1)
+    return (
+        f'<xs:complexType name="{name}"><xs:simpleContent><xs:extension base="{base}"/></xs:simpleContent>'
+        "</xs:complexType>"
+    )
+
+
 @pytest.mark.parametrize(
     ("types", "derivation", "value", "valid"),
     [
@@ -6229,21 +6237,33 @@ _THREE_LETTERS: Final[str] = '<xs:pattern value="[A-Z]{3}"/>'
         pytest.param(_PERCENT, '<xs:extension base="percent"/>', "-5000", False, id="extends-simple-type-below"),
         pytest.param(_PERCENT, '<xs:extension base="percent"/>', "abc", False, id="extends-simple-type-lexical"),
         pytest.param(
-            _PERCENT, f'<xs:restriction base="percent">{_TENTH}</xs:restriction>', "10", True, id="own-facet-met"
+            _PERCENT + _PERCENT_WITH_UNIT,
+            f'<xs:restriction base="measure">{_TENTH}</xs:restriction>',
+            "10",
+            True,
+            id="own-facet-met",
         ),
         pytest.param(
-            _PERCENT, f'<xs:restriction base="percent">{_TENTH}</xs:restriction>', "50", False, id="own-facet-broken"
+            _content_of("whole", "xs:int"),
+            f'<xs:restriction base="whole">{_TENTH}</xs:restriction>',
+            "50",
+            False,
+            id="builtin-base",
         ),
-        pytest.param(
-            _PERCENT, f'<xs:restriction base="percent">{_TENTH}</xs:restriction>', "-1", False, id="base-facet-broken"
-        ),
-        pytest.param("", f'<xs:restriction base="xs:int">{_TENTH}</xs:restriction>', "50", False, id="builtin-base"),
         pytest.param("", '<xs:extension base="xs:int"/>', " 50 ", True, id="builtin-base-whitespace"),
         pytest.param(
-            "", f'<xs:restriction base="xs:string">{_LOWER}</xs:restriction>', "bob", True, id="own-pattern-met"
+            _content_of("text", "xs:string"),
+            f'<xs:restriction base="text">{_LOWER}</xs:restriction>',
+            "bob",
+            True,
+            id="own-pattern-met",
         ),
         pytest.param(
-            "", f'<xs:restriction base="xs:string">{_LOWER}</xs:restriction>', "BOB!", False, id="own-pattern-broken"
+            _content_of("text", "xs:string"),
+            f'<xs:restriction base="text">{_LOWER}</xs:restriction>',
+            "BOB!",
+            False,
+            id="own-pattern-broken",
         ),
         pytest.param(_CURRENCY, '<xs:extension base="currency"/>', "USD", True, id="extends-enumeration-member"),
         pytest.param(_CURRENCY, '<xs:extension base="currency"/>', "XXX", False, id="extends-enumeration-other"),
@@ -6615,8 +6635,8 @@ def test_inline_simpletype_attribute() -> None:
 
 def test_simple_content_restriction() -> None:
     schema = (
-        f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:simpleContent>'
-        '<xs:restriction base="xs:int"/></xs:simpleContent></xs:complexType></xs:element></xs:schema>'
+        f'<xs:schema {_XS}>{_content_of("whole", "xs:int")}<xs:element name="r"><xs:complexType><xs:simpleContent>'
+        '<xs:restriction base="whole"/></xs:simpleContent></xs:complexType></xs:element></xs:schema>'
     )
     assert xsd_ok(schema, "<r>42</r>")
     assert not xsd_ok(schema, "<r>x</r>")
@@ -7616,6 +7636,50 @@ def test_restriction_base_in_annotation_content_is_not_checked(restriction: str)
     assert xsd_ok(schema, "<v>a</v>")
 
 
+_COMPLEX_BASE: Final[str] = (
+    "an xs:restriction of simple content needs a complex type as its base; only an xs:extension of simple content"
+    " takes a simple type"
+)
+
+
+@pytest.mark.parametrize(
+    ("base", "inline", "message"),
+    [
+        pytest.param("xs:int", "", _COMPLEX_BASE, id="built-in"),
+        pytest.param("xs:int", _INLINE_STRING, _COMPLEX_BASE, id="built-in-with-an-inline-type"),
+        pytest.param("s", "", _COMPLEX_BASE, id="simple-type"),
+        pytest.param("xs:anySimpleType", "", _COMPLEX_BASE, id="any-simple-type"),
+        pytest.param(
+            "xs:anyType",
+            "",
+            "an xs:restriction of simple content with base xs:anyType needs an inline xs:simpleType",
+            id="any-type-without-an-inline-type",
+        ),
+    ],
+)
+def test_simple_content_restriction_of_no_complex_type_is_refused(base: str, inline: str, message: str) -> None:
+    # Structures 3.4.3 src-ct.2.1: the base is "a complex type definition whose {content type} is a simple type
+    # definition", with <restriction> one "whose {content type} is mixed and a particle which is emptiable", and "a
+    # simple type definition" "only if the <extension> alternative is also chosen"; 2.2: with a mixed base "there must
+    # be a <simpleType> among the [children] of <restriction>"
+    content = f'<xs:simpleContent><xs:restriction base="{base}">{inline}</xs:restriction></xs:simpleContent>'
+    schema = (
+        f'<xs:schema {_XS}>{_restricts("s", "xs:int", "")}<xs:element name="v"><xs:complexType>{content}'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        XMLSchema(schema)
+
+
+def test_simple_content_restriction_of_any_type_takes_its_inline_type() -> None:
+    inline = '<xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType>'
+    content = f'<xs:simpleContent><xs:restriction base="xs:anyType">{inline}</xs:restriction></xs:simpleContent>'
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:element name="v"><xs:complexType>{content}</xs:complexType></xs:element></xs:schema>'
+    )
+    assert [schema.is_valid(parse_xml(f"<v>{text}</v>")) for text in ("5", "x")] == [True, False]
+
+
 def test_simple_content_extension_without_base() -> None:
     schema = (
         f'<xs:schema {_XS}><xs:element name="r"><xs:complexType><xs:simpleContent>'
@@ -7750,8 +7814,8 @@ def test_xsd_group_without_ref_inside_a_redefined_group_raises() -> None:
             id="extension",
         ),
         pytest.param(
-            '<xs:complexType name="t"><xs:simpleContent><xs:restriction base="xs:anyType"><xs:attributeGroup/>'
-            "</xs:restriction></xs:simpleContent></xs:complexType>",
+            '<xs:complexType name="t"><xs:simpleContent><xs:restriction base="xs:anyType">'
+            f"{_INLINE_STRING}<xs:attributeGroup/></xs:restriction></xs:simpleContent></xs:complexType>",
             id="simple-content-restriction",
         ),
     ],
@@ -8223,8 +8287,8 @@ def test_list_and_union_types_by_name(facet_schema: Callable[[str], XMLSchema], 
 def test_inline_variety_cannot_replace_atomic_content(definition: str, base: str, inline: str) -> None:
     with pytest.raises(ValueError, match="inline list or union cannot restrict atomic simple content"):
         XMLSchema(
-            f'<xs:schema {_XS}>{definition}<xs:element name="t"><xs:complexType><xs:simpleContent>'
-            f'<xs:restriction base="{base}"><xs:simpleType>{inline}</xs:simpleType>'
+            f'<xs:schema {_XS}>{definition}{_content_of("held", base)}<xs:element name="t"><xs:complexType>'
+            f'<xs:simpleContent><xs:restriction base="held"><xs:simpleType>{inline}</xs:simpleType>'
             "</xs:restriction></xs:simpleContent></xs:complexType></xs:element></xs:schema>"
         )
 
@@ -8232,7 +8296,8 @@ def test_inline_variety_cannot_replace_atomic_content(definition: str, base: str
 def test_inline_restriction_of_list_content() -> None:
     schema = XMLSchema(
         f'<xs:schema {_XS}><xs:simpleType name="values"><xs:list itemType="xs:int"/></xs:simpleType>'
-        '<xs:element name="t"><xs:complexType><xs:simpleContent><xs:restriction base="values">'
+        f'{_content_of("held", "values")}<xs:element name="t"><xs:complexType><xs:simpleContent>'
+        '<xs:restriction base="held">'
         '<xs:simpleType><xs:restriction base="values"><xs:length value="2"/></xs:restriction></xs:simpleType>'
         "</xs:restriction></xs:simpleContent></xs:complexType></xs:element></xs:schema>"
     )
@@ -12646,11 +12711,6 @@ def _restricted_content(name: str, base: str, content: str) -> str:
             "the simple content of complex type 'd'",
             id="simple-content-extending-it-restated",
         ),
-        pytest.param(
-            _restricted_content("d", "xs:anySimpleType", ""),
-            "the simple content of complex type 'd'",
-            id="simple-content-naming-it",
-        ),
     ],
 )
 def test_restriction_of_any_simple_type_is_refused(types: str, subject: str) -> None:
@@ -13100,6 +13160,11 @@ def test_fixed_value_of_an_untyped_element_read_by_xsi_type(
         pytest.param('<xs:element ref="r" default="a"/>', id="element-ref-default"),
         pytest.param('<xs:group name="g"/>', id="group-without-model"),
         pytest.param(_restricts("a", "xs:anySimpleType", ""), id="restriction-of-any-simple-type"),
+        pytest.param(
+            '<xs:complexType name="z"><xs:simpleContent><xs:restriction base="xs:int"/></xs:simpleContent>'
+            "</xs:complexType>",
+            id="simple-content-restriction-of-a-simple-type",
+        ),
     ],
 )
 def test_schema_checks_skip_annotation_content(content: str, holder: str) -> None:
