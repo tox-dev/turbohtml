@@ -1080,15 +1080,18 @@ static int rng_xsd_library(th_schema *schema, th_node *node) {
     return library != NULL && u_eq_ascii(library->value, library->value_len, XSD_DT_NS);
 }
 
-/* The datatype a type attribute names in the built-in or the XSD library. */
+/* The datatype a type attribute names in the built-in or the XSD library, once 4.2 strips its whitespace. */
 static int rng_datatype_in(const th_node_attr *type, int xsd_library, int default_datatype) {
     if (type == NULL) {
         return default_datatype;
     }
+    const Py_UCS4 *name = type->value;
+    Py_ssize_t name_len = type->value_len;
+    dt_trim_bound(&name, &name_len);
     if (!xsd_library) {
-        return u_eq_ascii(type->value, type->value_len, "token") ? DT_TOKEN : DT_STRING;
+        return u_eq_ascii(name, name_len, "token") ? DT_TOKEN : DT_STRING;
     }
-    int builtin = dt_lookup(type->value, type->value_len);
+    int builtin = dt_lookup(name, name_len);
     return builtin == DT_UNKNOWN ? DT_STRING : builtin;
 }
 
@@ -1458,9 +1461,12 @@ static th_node *rng_build_next(th_schema *schema, rng_build_frame *frame) {
     for (; child != NULL; child = child->next_sibling) {
         if (is_schema_el(schema, child, RNG_NS, "param")) {
             const th_node_attr *pname = attr_exact(schema->tree, child, "name", 4); /* rng_check_params saw it */
+            const Py_UCS4 *name = pname->value;
+            Py_ssize_t name_len = pname->value_len;
+            dt_trim_bound(&name, &name_len); /* 4.2 strips a name attribute */
             Py_ssize_t vlen = 0;
             const Py_UCS4 *value = element_text_raw(schema->tree, child, &vlen);
-            facet_add(schema, frame->made->facets, pname->value, pname->value_len, value, vlen);
+            facet_add(schema, frame->made->facets, name, name_len, value, vlen);
         } else if (is_schema_el(schema, child, RNG_NS, "except")) {
             frame->next = child->next_sibling;
             return child;

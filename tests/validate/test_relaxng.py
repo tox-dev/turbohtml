@@ -6007,6 +6007,29 @@ def test_data_param_given_twice(datatype: str, param: str, values: tuple[str, st
         RelaxNG(schema)
 
 
+@pytest.mark.parametrize(
+    ("library", "body", "text", "expected"),
+    [
+        pytest.param(_DT, '<data type="string"><param name=" length ">2</param></data>', "ab", True, id="facet-fits"),
+        pytest.param(_DT, '<data type="string"><param name=" length ">2</param></data>', "abcd", False, id="facet"),
+        pytest.param(_DT, '<data type="string"><param name="\tpattern\n">a</param></data>', "b", False, id="pattern"),
+        pytest.param(_DT, '<data type=" integer "/>', "12", True, id="xsd-type-fits"),
+        pytest.param(_DT, '<data type=" integer "/>', "x", False, id="xsd-type"),
+        pytest.param("", '<value type=" token ">a b</value>', " a  b ", True, id="built-in-type"),
+    ],
+)
+def test_data_names_are_stripped(library: str, body: str, text: str, *, expected: bool) -> None:
+    schema = grammar(
+        f'<start><element name="r"><ref name="v"/></element></start><define name="v">{body}</define>',
+        attrs=f'datatypeLibrary="{library}"',
+    )
+    assert check(schema, f"<r>{text}</r>").valid is expected
+
+
+def test_nameless_param_outside_data_collects_no_pattern() -> None:
+    assert not check(wrap("<param>x</param><text/>"), "<doc>x</doc>").valid
+
+
 _NAMELESS_PARAM: Final[str] = '<data type="string"><param>2</param></data>'
 
 
