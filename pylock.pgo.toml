@@ -1,45 +1,5 @@
 lock-version = "1.0"
 environments = [
-    "python_version == \"3.11\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.11\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.11\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.11\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.11\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.11\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.11\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.11\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.11\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.11\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.12\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.12\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.12\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.12\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.12\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.12\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.12\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.12\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.12\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.12\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.13\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.13\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.13\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.13\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.13\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.13\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.13\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.13\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.13\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.13\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.14\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.14\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.14\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.14\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.14\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.14\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.14\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.14\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
-    "python_version == \"3.14\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
-    "python_version == \"3.14\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
     "python_version == \"3.15\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
     "python_version == \"3.15\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
     "python_version == \"3.15\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
@@ -50,6 +10,46 @@ environments = [
     "python_version == \"3.15\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
     "python_version == \"3.15\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
     "python_version == \"3.15\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.14\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.14\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.14\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.14\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.14\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.14\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.14\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.14\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.14\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.14\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.13\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.13\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.13\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.13\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.13\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.13\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.13\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.13\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.13\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.13\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.12\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.12\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.12\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.12\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.12\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.12\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.12\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.12\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.12\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.12\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.11\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.11\" and sys_platform == \"linux\" and platform_machine == \"x86_64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.11\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.11\" and sys_platform == \"linux\" and platform_machine == \"aarch64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.11\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.11\" and sys_platform == \"darwin\" and platform_machine == \"arm64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.11\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.11\" and sys_platform == \"win32\" and platform_machine == \"AMD64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
+    "python_version == \"3.11\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"cpython\" and platform_python_implementation == \"CPython\"",
+    "python_version == \"3.11\" and sys_platform == \"win32\" and platform_machine == \"ARM64\" and implementation_name == \"pypy\" and platform_python_implementation == \"PyPy\"",
 ]
 requires-python = ">=3.11"
 dependency-groups = [
@@ -423,28 +423,28 @@ sha256 = "72412b3d2491b60287ed0d261b197e3b1b884212a2054925cc486a8f3d878372"
 
 [[packages]]
 name = "idna"
-version = "3.21"
+version = "3.22"
 marker = "\"pgo\" in dependency_groups"
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
 [packages.sdist]
-name = "idna-3.21.tar.gz"
-upload-time = 2026-12-04T01:41:56.416604+00:00
-url = "https://files.pythonhosted.org/packages/7b/f2/49de8a3ad60ecb57466235a74f9446cf644604ae187b9d8bde736ba95a62/idna-3.21.tar.gz"
-size = 225738
+name = "idna-3.22.tar.gz"
+upload-time = 2026-12-10T23:00:32.737868+00:00
+url = "https://files.pythonhosted.org/packages/f4/93/83426e4c44739bb1a111a50d9bbb4a6153da9626b0a662a5abf646d95a02/idna-3.22.tar.gz"
+size = 227462
 
 [packages.sdist.hashes]
-sha256 = "13c8b14853c5c336eaab526f3390817e9c8fcd8fa175abdd1a7480a5c94f99cb"
+sha256 = "136575f565152762663bf6bd8c7f11b78fc2e31c9b7bc2305c5a7bc61b7788ed"
 
 [[packages.wheels]]
-name = "idna-3.21-py3-none-any.whl"
-upload-time = 2026-12-04T01:41:55.252470+00:00
-url = "https://files.pythonhosted.org/packages/1a/b2/3b613e8a32f9de30d202ae40031f4946248eb716797a3ecb4fc9d9610ef5/idna-3.21-py3-none-any.whl"
-size = 69750
+name = "idna-3.22-py3-none-any.whl"
+upload-time = 2026-12-10T23:00:31.536272+00:00
+url = "https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl"
+size = 70668
 
 [packages.wheels.hashes]
-sha256 = "387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7"
+sha256 = "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4"
 
 [[packages]]
 name = "installer"
@@ -473,7 +473,7 @@ sha256 = "f55f5728ff61d3dd54dbc5a397cf3f7307cb64b180c20b72afbebf01c9e2c8a0"
 
 [[packages]]
 name = "markdown-it-py"
-version = "4.3.0"
+version = "4.4.0"
 marker = "\"fuzz-build\" in dependency_groups"
 requires-python = ">=3.10"
 dependencies = [
@@ -482,22 +482,22 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [packages.sdist]
-name = "markdown_it_py-4.3.0.tar.gz"
-upload-time = 2026-11-10T16:18:30.467403+00:00
-url = "https://files.pythonhosted.org/packages/16/fc/cee2c45553c9a9bf77d8b0c391560c556d7ed756b1f0bb35eb5d48db09ea/markdown_it_py-4.3.0.tar.gz"
-size = 242701
+name = "markdown_it_py-4.4.0.tar.gz"
+upload-time = 2026-12-16T14:30:19.294132+00:00
+url = "https://files.pythonhosted.org/packages/d6/42/7307c420a8571c10f5a10ecc9f5cccbb433093f4ba69e03f32efb09e05e6/markdown_it_py-4.4.0.tar.gz"
+size = 266697
 
 [packages.sdist.hashes]
-sha256 = "91a58fa5b72c71a40cf7177250fd767480d7a2bb3ac426ccfb76fb90305fdaaa"
+sha256 = "fd3818d620986c906b06e15cd8d2013a55fe58c948ce1fe6f2ebf926145a0503"
 
 [[packages.wheels]]
-name = "markdown_it_py-4.3.0-py3-none-any.whl"
-upload-time = 2026-11-10T16:18:28.975379+00:00
-url = "https://files.pythonhosted.org/packages/c9/31/5f0ac2f1a1c67423c995c731a11cd4ad05d081a2be969d74f868bdb9cc70/markdown_it_py-4.3.0-py3-none-any.whl"
-size = 96951
+name = "markdown_it_py-4.4.0-py3-none-any.whl"
+upload-time = 2026-12-16T14:30:17.970676+00:00
+url = "https://files.pythonhosted.org/packages/18/9e/fe8e0e95757f448e97099819bdfcd0efeea28b85abb4944c13fa9165fe16/markdown_it_py-4.4.0-py3-none-any.whl"
+size = 100181
 
 [packages.wheels.hashes]
-sha256 = "7aa1511a46c39138de78d9eba92ce47e63124d8003fc98b3a351909e04239efa"
+sha256 = "54aabf22be5c222fb6267aa11bed4c616658c7cee1ba0dc9bd87a1e3258395ad"
 
 [[packages]]
 name = "mdurl"
@@ -526,28 +526,28 @@ sha256 = "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8"
 
 [[packages]]
 name = "meson"
-version = "1.12.1"
+version = "1.13.0"
 marker = "\"build\" in dependency_groups or \"fuzz-build\" in dependency_groups or \"pgo\" in dependency_groups"
 requires-python = ">=3.10"
 index = "https://pypi.org/simple/"
 
 [packages.sdist]
-name = "meson-1.12.1.tar.gz"
-upload-time = 2026-09-22T22:58:28.875366+00:00
-url = "https://files.pythonhosted.org/packages/f9/c9/8c9983f4f3d9c4e22fd76bcf8cd053e4472aefae45fd044669b6daa34b53/meson-1.12.1.tar.gz"
-size = 2524665
+name = "meson-1.13.0.tar.gz"
+upload-time = 2026-12-20T21:55:03.472354+00:00
+url = "https://files.pythonhosted.org/packages/03/4f/0791ef3439e8fb4c23bd300c877ee5f44609b8e5f27013aab25c78293e34/meson-1.13.0.tar.gz"
+size = 2609310
 
 [packages.sdist.hashes]
-sha256 = "ab0a6ca09f8ef70c564c8241fb5a23957886a0b53fb58412b5e07eaf07dba743"
+sha256 = "9c689a80a73bd51d98868f463f3554a64e4def838a609c2bfd223f048b0c2d02"
 
 [[packages.wheels]]
-name = "meson-1.12.1-py3-none-any.whl"
-upload-time = 2026-09-22T22:58:26.047814+00:00
-url = "https://files.pythonhosted.org/packages/57/99/36cd25f9598eef70db97577440a70a360af505f6f01c2338a18d1556079c/meson-1.12.1-py3-none-any.whl"
-size = 1108668
+name = "meson-1.13.0-py3-none-any.whl"
+upload-time = 2026-12-20T21:55:00.600784+00:00
+url = "https://files.pythonhosted.org/packages/c3/82/555c6632edbca6b5f76e37f1d82e9120a0bcad0f198a0180b6ed0fdcc10c/meson-1.13.0-py3-none-any.whl"
+size = 1142801
 
 [packages.wheels.hashes]
-sha256 = "930bc7542cbd9f57009e182fd014eba48cf1a0180a7b9006d2d32d8f168d8b02"
+sha256 = "7a0a42fbad2c72b18cfb78c6149e2005a8c425081380f7c6efdfd724afa389e2"
 
 [[packages]]
 name = "meson-python"
@@ -754,7 +754,7 @@ sha256 = "f7162d580a96386a8eb096da06215f981f547d1490f03055ef99e323bc2da427"
 
 [[packages]]
 name = "python-sbom"
-version = "0.6.0"
+version = "0.7.1"
 marker = "\"build\" in dependency_groups or \"fuzz-build\" in dependency_groups or \"pgo\" in dependency_groups"
 requires-python = ">=3.11"
 dependencies = [
@@ -766,47 +766,47 @@ dependencies = [
 index = "https://pypi.org/simple/"
 
 [packages.sdist]
-name = "python_sbom-0.6.0.tar.gz"
-upload-time = 2026-12-14T23:04:05.792011+00:00
-url = "https://files.pythonhosted.org/packages/d0/c2/50ded9494732353e12beb1a7ad8d6118f489fb4dc2d2c54d1fcad6ca6a30/python_sbom-0.6.0.tar.gz"
-size = 302536
+name = "python_sbom-0.7.1.tar.gz"
+upload-time = 2026-12-19T03:57:38.336426+00:00
+url = "https://files.pythonhosted.org/packages/a8/31/70b97fdb048047f113280272c655676285e70c62f3af78389af32c515c07/python_sbom-0.7.1.tar.gz"
+size = 302762
 
 [packages.sdist.hashes]
-sha256 = "421c17401046b3eeafb5b46cdac1ff3b5d56664ea63fb2b0155977fe11c54898"
+sha256 = "8bd026d6f6b15d6c00d7ae8ff853aec50981496e1fb73a171c0f3ec7c29fda95"
 
 [[packages.wheels]]
-name = "python_sbom-0.6.0-py3-none-any.whl"
-upload-time = 2026-12-14T23:04:04.359748+00:00
-url = "https://files.pythonhosted.org/packages/0b/4a/60df1a61f6ceb6b320a292034464282ec0ba998c3e9d1a8f6bce6d9f9479/python_sbom-0.6.0-py3-none-any.whl"
-size = 212123
+name = "python_sbom-0.7.1-py3-none-any.whl"
+upload-time = 2026-12-19T03:57:36.941245+00:00
+url = "https://files.pythonhosted.org/packages/b1/c2/2edb304ce5620165623928980ae491ebb2c93a06d12df3363cb4b3b23b57/python_sbom-0.7.1-py3-none-any.whl"
+size = 212131
 
 [packages.wheels.hashes]
-sha256 = "db79ba585768e1b996b43d15b7fcd635b570a44cc811a53089535f31a46facd7"
+sha256 = "0e39e9481a9df18971e504ce1a67206126f9b6cccade6e642f4009522123239d"
 
 [[packages]]
 name = "python-sbom-backend"
-version = "0.1.0"
+version = "0.1.2"
 marker = "\"build\" in dependency_groups or \"fuzz-build\" in dependency_groups or \"pgo\" in dependency_groups"
 requires-python = ">=3.9"
 index = "https://pypi.org/simple/"
 
 [packages.sdist]
-name = "python_sbom_backend-0.1.0.tar.gz"
-upload-time = 2026-12-14T23:46:03.424489+00:00
-url = "https://files.pythonhosted.org/packages/8f/43/75dcfa5ad0b78a048fa78708966cc71a7496f856ea4c625b87b6aab776a4/python_sbom_backend-0.1.0.tar.gz"
-size = 4083
+name = "python_sbom_backend-0.1.2.tar.gz"
+upload-time = 2026-12-22T01:31:52.768209+00:00
+url = "https://files.pythonhosted.org/packages/d7/6a/9751679fadb651ca4566fef14e5c7edad316ef885e6f5f5a089c4ffc5ba6/python_sbom_backend-0.1.2.tar.gz"
+size = 5281
 
 [packages.sdist.hashes]
-sha256 = "b58650e8fb0a74c886238e2118da60fde4019612f0ee59ea89ee9509addc721f"
+sha256 = "2c84213b403651550fe36053b90ef825346d20d69f93f56e835950b824bf13e4"
 
 [[packages.wheels]]
-name = "python_sbom_backend-0.1.0-py3-none-any.whl"
-upload-time = 2026-12-14T23:46:02.139523+00:00
-url = "https://files.pythonhosted.org/packages/26/72/50a8d7b514298625b39b2c927cb74609289bcf526ed3af6aa7e6db392c57/python_sbom_backend-0.1.0-py3-none-any.whl"
-size = 4764
+name = "python_sbom_backend-0.1.2-py3-none-any.whl"
+upload-time = 2026-12-22T01:31:51.754962+00:00
+url = "https://files.pythonhosted.org/packages/4f/2b/0b6ff3f2338a483b102cfa40a8b9a6b89a2219347c44932a306623ab045b/python_sbom_backend-0.1.2-py3-none-any.whl"
+size = 4751
 
 [packages.wheels.hashes]
-sha256 = "87b9cf025112a49be83e18a4d3358dbfec07de0001000b2268b58055a2badbb7"
+sha256 = "00127e1ff650cb528a9ee65e1fb98fae8507252044c4e8c4d6d0d49ab8615d71"
 
 [[packages]]
 name = "setuptools"
@@ -1012,16 +1012,13 @@ size = 11280
 sha256 = "04e15df7083642d5b791e51f597cffef8a92d770ecf5160c529b5a7b53b40100"
 
 [tool.nab]
-nab-version = "0.0.32"
-created-at = 2026-12-16T03:21:32.981218+00:00
+nab-version = "0.0.34"
+created-at = 2026-12-29T16:06:47.440883+00:00
 command-line = [
     "nab",
     "lock",
-    "pyproject.toml",
-    "--groups",
-    "pgo",
-    "build",
-    "fuzz-build",
+    "--output",
+    "pylock.pgo.toml",
     "--project-matrix-python",
     ">=3.11,<3.16",
     "--project-matrix-platforms",
@@ -1033,8 +1030,12 @@ command-line = [
     "--project-matrix-implementations",
     "cpython",
     "pypy",
-    "--output",
-    "pylock.pgo.toml",
+    "--no-cache",
+    "--groups",
+    "pgo",
+    "build",
+    "fuzz-build",
+    "--upgrade",
 ]
 input-path = "pyproject.toml"
 mode = "universal"
@@ -1054,6 +1055,6 @@ cli-project-overrides = [
 
 [tool.nab.validation]
 version = 1
-all-inputs-sha256 = "e1dd0cb4eaed6a5fc73325bcff01a5d19b068568acd6df74112ba1b4f32ff463"
-selection-inputs-sha256 = "06cf3be944e41df746b7f4a96b94533334474692c7a3ab26e145c56f9d853797"
-contents-sha256 = "d2152934d5948efd23ec90a4d19816f9aa415e50dead0d398e532362370ab57e"
+all-inputs-sha256 = "e8a065e914c38e8c5f2c9b7b6336250b4e252bbbeaf09d0525486666b07b5ca8"
+selection-inputs-sha256 = "32df9f125548b8d6587632ada670b2760008d1c2dffc123976cd014db18090c2"
+contents-sha256 = "c7096d7bb79e64b74e237ea6e22a656234528750150344ed8a576162483af785"
