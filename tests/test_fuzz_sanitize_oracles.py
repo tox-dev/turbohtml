@@ -7,6 +7,8 @@ import pytest
 from fuzz.sanitize_oracles import (
     _apply,  # ruff:ignore[import-private-name]  # one mutagen action, which the timed run draws only now and then
     _css_danger,  # ruff:ignore[import-private-name]  # the CSS reading the css policy oracle runs
+    _dump_turbohtml,  # ruff:ignore[import-private-name]  # the tree dump the clone budget check leaves attributes out of
+    _DumpLayout,  # ruff:ignore[import-private-name]  # which elements that dump writes bare
     _mutation_detail,  # ruff:ignore[import-private-name]  # the html5lib comparison the mutation oracle runs
     _parse5_requests,  # ruff:ignore[import-private-name]  # the parse5 request each output is sent as
     _parse5_verdict,  # ruff:ignore[import-private-name]  # the confirmed or html5lib-only decision
@@ -169,6 +171,13 @@ def test_clone_past_the_budget_after_every_kind_of_node_is_accepted() -> None:
     serialized = tree.inner_html
     tree.append(ProcessingInstruction("target", "data"))
     assert _mutation_detail(tree, serialized, Policy()) is None
+
+
+def test_dump_leaves_out_the_attributes_of_the_element_a_fresh_wrapper_names() -> None:
+    # a free-threaded build gives each visit of a node its own wrapper and id, so the dump matches by node equality
+    tree = parse_fragment("<a title=x></a><a title=y></a>", "div", positions=False)
+    layout = _DumpLayout(bare=frozenset(tree.select("a:first-child")))
+    assert _dump_turbohtml(tree.children, Policy(), layout=layout) == ["| <a>", "| <a>", '|   title="y"']
 
 
 @pytest.mark.parametrize(
