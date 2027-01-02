@@ -4525,25 +4525,22 @@ static int md_br_trailing(md_ctx *ctx, th_node *node) {
 }
 
 /* Whether a heading flattened into link text or a cell holds a node, however deep in the heading's blocks, which
-   flatten with it. The climb ends at the cell, past which no heading flattens into it, and outside a cell at the link;
-   a table or list a cell writes as HTML keeps its own lines, so it ends the climb too. A list in the link text is
-   flattened, and a link holds no other link, so one met on the way up leaves the lists above it written as HTML. A
-   tree with no block above the node (see md_br_scan) has no heading either. */
+   flatten with it. The climb ends at the cell, past which no heading flattens into it, and outside a cell at the
+   link; a table or list a cell writes as HTML writes its breaks with it and never asks. */
 static int md_in_heading_element(const md_ctx *ctx, th_node *node) {
-    int linked = 0;
-    for (th_node *block = node->parent; block != NULL && (ctx->in_cell || block != ctx->link); block = block->parent) {
+    /* GCOVR_EXCL_BR_START: the climb meets the cell or the link before the root */
+    for (th_node *block = node->parent; block != NULL; block = block->parent) {
+        /* GCOVR_EXCL_BR_STOP */
         TH_WORK_STEP();
-        uint16_t atom = block->ns == TH_NS_HTML ? block->atom : TH_TAG_UNKNOWN;
-        if (atom >= TH_TAG_H1 && atom <= TH_TAG_H6) {
+        if (block->ns == TH_NS_HTML && block->atom >= TH_TAG_H1 && block->atom <= TH_TAG_H6) {
             return 1;
         }
-        linked |= atom == TH_TAG_A;
-        if (ctx->in_cell &&
-            (atom == TH_TAG_TD || atom == TH_TAG_TH || (md_is_cell_block(atom) && (linked || !ctx->inline_only)))) {
+        /* a cell is any td or th, as the table walk takes one */
+        if (ctx->in_cell ? block->atom == TH_TAG_TD || block->atom == TH_TAG_TH : block == ctx->link) {
             return 0;
         }
     }
-    return 0;
+    return 0; /* GCOVR_EXCL_LINE: the climb meets the cell or the link before the root */
 }
 
 /* Render an element (or content node) by its tag, the common path shared by the
