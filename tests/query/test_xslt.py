@@ -11299,9 +11299,10 @@ def test_transform_number_renamed_prefix(name: str, expected: str) -> None:
 
 @pytest.mark.parametrize(
     ("name", "expected"),
-    [pytest.param("a:title", "2", id="foreign-unbound"), pytest.param("xml:title", "2", id="foreign-reserved")],
+    [pytest.param("a:title", "1", id="foreign-unbound"), pytest.param("xml:title", "1", id="foreign-reserved")],
 )
 def test_transform_number_renamed_prefix_foreign(name: str, expected: str) -> None:
+    # an element an HTML parse made binds no prefix: the renamed one's local name keeps the colon, so it is no title
     source: Final[turbohtml.Document] = parse_xml("<root/>")
     root: Final[Element | None] = source.root
     assert root is not None

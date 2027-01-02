@@ -434,7 +434,8 @@ static Py_ssize_t c14n_ns_enter(c14n_ns *scope, const th_node *node, int is_apex
             Py_ssize_t name_len;
             const char *name = th_attr_name(scope->tree, node->attrs[index].name_atom, &name_len);
             Py_ssize_t prefix_len = c14n_attr_prefix_len(name, name_len);
-            if (prefix_len > 0 && ser_xml_attr_name_wellformed(scope->tree, node->attrs[index].name_atom)) {
+            if (prefix_len > 0 && ser_xml_attr_name_wellformed(scope->tree, node->attrs[index].name_atom) &&
+                !ser_xml_marked_attr_colon(scope->tree, node, name, name_len)) {
                 c14n_ns_use_name(scope, node, name, prefix_len, use_mark);
             }
         }

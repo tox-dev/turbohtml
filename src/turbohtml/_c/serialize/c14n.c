@@ -389,7 +389,8 @@ static TH_TREE_INLINE void c14n_open_tag_as(sbuf *out, th_tree *tree, th_node *n
             continue;
         }
         attrs[count] = c14n_make_ref(name, name_len, node->attrs[index].value, node->attrs[index].value_len, ranks);
-        if (tree->has_prefixed_attr && c14n_attr_unbound(scope, &attrs[count])) {
+        if (tree->has_prefixed_attr &&
+            (ser_xml_marked_attr_colon(tree, node, name, name_len) || c14n_attr_unbound(scope, &attrs[count]))) {
             continue;
         }
         count++;

@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from turbohtml import SelectorSyntaxError, SourceLocation, SourceSpan, XPathString
+from turbohtml import Html, SelectorSyntaxError, SourceLocation, SourceSpan, XPathString, parse_xml
 from turbohtml.extract import Extraction, Paragraph, boilerplate, feed, microdata, opengraph
 from turbohtml.query import Query
 
@@ -58,3 +58,25 @@ def test_released_flat_node_pickle_without_scripting_flag_loads() -> None:
     )
     node = pickle.loads(payload)  # ruff:ignore[suspicious-pickle-usage]  # fixed released payload
     assert node.html == "<div><noscript>http://x.com</noscript></div>"
+
+
+def test_released_html_tree_pickle_keeps_prefixes_resolving_in_an_xml_tree() -> None:
+    # 1.19.0 and 1.20.0 wrote a parsed <p:a q:k="v"> and Element("p:b", {"q:k": "w"}) alike, with no declaration to
+    # record an origin for; moved into an XML tree, both resolved their prefixes there, as a built element still does
+    payload = (
+        b"\x80\x04\x95\xba\x00\x00\x00\x00\x00\x00\x00\x8c\x0fturbohtml._html\x94\x8c\x11_reconstruct_tree\x94\x93"
+        b"\x94]\x94(K\x00K\x01K\x01\x87\x94K\x01\x8c\x04html\x94}\x94\x86\x94K\x02\x87\x94K\x01\x8c\x04head\x94}\x94"
+        b"\x86\x94K\x00\x87\x94h\x02]\x94(K\x01\x8c\x04body\x94}\x94\x86\x94K\x02\x87\x94K\x01\x8c\x03p:a\x94}\x94"
+        b"\x8c\x03q:k\x94\x8c\x01v\x94s\x86\x94K\x01\x87\x94K\x02\x8c\x01t\x94K\x00\x87\x94K\x01\x8c\x03p:b\x94}\x94"
+        b"\x8c\x03q:k\x94\x8c\x01w\x94s\x86\x94K\x00\x87\x94eK\x00\x86\x94R\x94eK\x00\x86\x94R\x94."
+    )
+    page = pickle.loads(payload)  # ruff:ignore[suspicious-pickle-usage]  # fixed released payload
+    body = page.select_one("body")
+    holder = parse_xml('<r xmlns:p="urn:p" xmlns:q="urn:q"/>').root
+    assert body is not None
+    assert holder is not None
+    for node in list(body.children):
+        holder.append(node)
+    assert (
+        holder.serialize(Html(xml=True)) == '<r xmlns:p="urn:p" xmlns:q="urn:q"><p:a q:k="v">t</p:a><p:b q:k="w"/></r>'
+    )

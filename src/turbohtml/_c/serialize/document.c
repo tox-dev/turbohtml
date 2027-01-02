@@ -455,8 +455,8 @@ static int ser_xml_prefix_unbound(sbuf *out, th_tree *tree, const th_serialize_o
     return !ser_xml_ns_binding_valid(decl, decl_len, binding->attr->value, binding->attr->value_len);
 }
 
-SER_NOINLINE int ser_xml_attr_unbound(sbuf *out, th_tree *tree, const th_serialize_opts *opts, const char *name,
-                                      Py_ssize_t name_len) {
+SER_NOINLINE int ser_xml_attr_unbound(sbuf *out, th_tree *tree, const th_node *element, const th_serialize_opts *opts,
+                                      const char *name, Py_ssize_t name_len) {
     const char *colon = memchr(name, ':', (size_t)name_len);
     if (colon == NULL) {
         return 0;
@@ -468,6 +468,9 @@ SER_NOINLINE int ser_xml_attr_unbound(sbuf *out, th_tree *tree, const th_seriali
     if (prefix_len == 5 && memcmp(name, "xlink", 5) == 0) {
         return 0;
     }
+    if (ser_xml_marked_attr_colon(tree, element, name, name_len)) {
+        return 1;
+    }
     return ser_xml_prefix_unbound(out, tree, opts, name, NULL, prefix_len);
 }
 
@@ -476,7 +479,7 @@ SER_NOINLINE int ser_xml_attr_unbound(sbuf *out, th_tree *tree, const th_seriali
 SER_NOINLINE int ser_xml_attr_prefix_reserved(const th_tree *tree, const th_node *element, const char *name,
                                               Py_ssize_t name_len) {
     /* the usual one first: an SVG element's xlink:href */
-    if (tree->xml || name_len < 5 ||
+    if ((tree->xml && !element->html_attrs) || name_len < 5 ||
         (name_len == 10 && element->ns != TH_NS_HTML && memcmp(name, "xlink:href", 10) == 0)) {
         return 0;
     }
@@ -506,6 +509,9 @@ SER_NOINLINE int ser_xml_attr_prefix_reserved(const th_tree *tree, const th_node
 /* ser_xml_left_out for an element whose name is no HTML, SVG or MathML one. */
 SER_NOINLINE static int ser_xml_name_left_out(sbuf *out, th_tree *tree, th_node *element,
                                               const th_serialize_opts *opts) {
+    if (ser_xml_marked_colon_name(tree, element)) {
+        return 1;
+    }
     int name_class = xml_element_name_class(element->text, element->text_len);
     if (name_class != TH_XML_NAME_PREFIXED) {
         return name_class == TH_XML_NAME_INVALID ||

@@ -1164,11 +1164,30 @@ enum {
 
 int th_xml_element_name_class(const Py_UCS4 *name, Py_ssize_t len);
 
+/* Whether element is one an HTML parse made, moved into an XML tree, with a colon in its name. HTML binds no prefix, so
+   the colon is part of its local name, which XML has no spelling for: the writers leave it out as they do in an HTML
+   tree, where no declaration of the XML tree gets to bind its prefix. */
+static inline int ser_xml_marked_colon_name(const th_tree *tree, const th_node *element) {
+    if (!element->html_attrs || !tree->xml) {
+        return 0;
+    }
+    for (Py_ssize_t position = 0; position < element->text_len; position++) {
+        if (element->text[position] == ':') {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* th_xml_element_name_class of element's name as tree reads it, kept on the element so a tree canonicalized again, or a
    name repeated across it, is not scanned each time. An XML tree puts an element named xml:x or xlink:x in the XML or
    XLink namespace, while an HTML tree keeps the whole name as the local name of an element in its own namespace, which
    XML has no spelling for; an element moved to another tree is a copy there, worked out anew. */
 static inline int ser_xml_element_name_class(const th_tree *tree, th_node *element) {
+    /* read past the cache: a copy into an XSLT result loses the mark, which its output clears */
+    if (ser_xml_marked_colon_name(tree, element)) {
+        return TH_XML_NAME_INVALID;
+    }
     if (element->xml_name_class == TH_XML_NAME_UNKNOWN) {
         int name_class = th_xml_element_name_class(element->text, element->text_len);
         if (name_class == TH_XML_NAME_RESERVED) {
@@ -1190,8 +1209,8 @@ static inline Py_ssize_t ser_xml_qname_prefix_len(const Py_UCS4 *name) {
 
 /* Whether the XML output leaves out an attribute, one whose name XML can write, for a prefix nothing binds where it
    writes the element entered last. Out of line: only a tree with such a prefixed name reaches it. */
-int ser_xml_attr_unbound(sbuf *out, th_tree *tree, const th_serialize_opts *opts, const char *name,
-                         Py_ssize_t name_len);
+int ser_xml_attr_unbound(sbuf *out, th_tree *tree, const th_node *element, const th_serialize_opts *opts,
+                         const char *name, Py_ssize_t name_len);
 
 /* Drop the declarations element pushed, which its start tag leaves out after all. */
 void ser_xml_prefixes_drop(th_xml_prefixes *walk, const th_node *element);
@@ -1523,6 +1542,25 @@ static inline int ser_xml_xlink_carrier(th_tree *tree, const th_node *element) {
 static inline int ser_xml_attr_reserved_unnamespaced(const th_tree *tree, const th_node *element, const char *name,
                                                      Py_ssize_t name_len) {
     return tree->has_reserved_attr && name[0] == 'x' && ser_xml_attr_prefix_reserved(tree, element, name, name_len);
+}
+
+/* Whether the attribute named name of element, one an HTML parse made moved into an XML tree, is one whose colon HTML
+   keeps in its local name: such an element binds no prefix, and only the names adjust foreign attributes gives an SVG
+   or MathML element, which ser_xml_attr_prefix_reserved tells apart, are in a namespace. */
+static inline int ser_xml_marked_attr_colon(const th_tree *tree, const th_node *element, const char *name,
+                                            Py_ssize_t name_len) {
+    if (!element->html_attrs || !tree->xml) {
+        return 0;
+    }
+    const char *colon = memchr(name, ':', (size_t)name_len);
+    if (colon == NULL) {
+        return 0;
+    }
+    Py_ssize_t prefix_len = colon - name;
+    if ((prefix_len == 3 && memcmp(name, "xml", 3) == 0) || (prefix_len == 5 && memcmp(name, "xlink", 5) == 0)) {
+        return ser_xml_attr_prefix_reserved(tree, element, name, name_len);
+    }
+    return 1;
 }
 
 /* Whether element's own name or one of its attribute names uses an inherited binding: an attribute never takes the
@@ -2080,7 +2118,7 @@ static inline int ser_xml_attr_left_out(sbuf *out, th_tree *tree, const th_node 
                (opts->xml_xlink == NULL && ser_xml_tree_binding(name, name_len)) ||
                !ser_xml_ns_binding_valid(name, name_len, attr->value, attr->value_len);
     }
-    return tree->has_prefixed_attr && ser_xml_attr_unbound(out, tree, opts, name, name_len);
+    return tree->has_prefixed_attr && ser_xml_attr_unbound(out, tree, element, opts, name, name_len);
 }
 
 /* Whether a start tag under XML leaves out an attribute ser_xml_attr_reserved_unnamespaced names; Minify keeps the

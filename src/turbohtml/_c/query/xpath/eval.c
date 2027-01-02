@@ -713,7 +713,8 @@ static int ns_enter(struct xp_ns_index *index, struct th_tree *tree, struct th_n
         return -1;       /* GCOVR_EXCL_LINE */
     }
     Py_ssize_t qname_len = xml_utf8(node->text, node->text_len, qname);
-    const char *colon = memchr(qname, ':', (size_t)qname_len);
+    /* an element an HTML parse made is its whole name, colon and all: HTML binds no prefix */
+    const char *colon = node->html_attrs ? NULL : memchr(qname, ':', (size_t)qname_len);
     const char *local = colon == NULL ? qname : colon + 1;
     Py_ssize_t local_len = qname_len - (local - qname);
     uint32_t ns = NS_NONE;

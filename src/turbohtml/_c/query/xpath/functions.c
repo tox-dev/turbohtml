@@ -629,7 +629,8 @@ static Py_UCS4 *xml_name_part(xp_ctx *ctx, xp_result *args, int argc, int uri_pa
     if (name == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure */
         return NULL;    /* GCOVR_EXCL_LINE */
     }
-    Py_ssize_t colon = 0;
+    /* an element an HTML parse made is its whole name, colon and all */
+    Py_ssize_t colon = item.node->html_attrs ? name_len : 0;
     while (colon < name_len && name[colon] != ':') {
         colon++;
     }

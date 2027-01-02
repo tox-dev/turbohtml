@@ -168,19 +168,19 @@ def test_concurrent_find_by_text_and_extract_is_memory_safe() -> None:
 
 
 def test_concurrent_canonicalize_siblings_inherit_xlink() -> None:
-    group = "<xlink:group><g>left</g><g>right</g></xlink:group>"
-    # Each pair shares an ancestor whose XML name has yet to be checked. Only an XML tree puts xlink:group in XLink.
+    # Each pair shares an ancestor whose XML name has yet to be checked. Only an XML tree puts xlink:group in XLink, and
+    # only for an element no HTML parse made, which binds no prefix.
     holder = turbohtml.parse_xml("<w/>").root
-    svg = turbohtml.parse(f"<svg>{group * 32}</svg>").select_one("svg")
     assert holder is not None
-    assert svg is not None
-    holder.append(svg)
+    for _ in range(32):
+        sides = [turbohtml.Element("g", children=[turbohtml.Text(side)]) for side in ("left", "right")]
+        holder.append(turbohtml.Element("xlink:group", children=sides))
     siblings = holder.select("g")
     start = threading.Barrier(2)
 
     def reader(nodes: list[turbohtml.Element], text: bytes) -> None:
         start.wait()
-        expected = b'<g xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">' + text + b"</g>"
+        expected = b'<g xmlns:xlink="http://www.w3.org/1999/xlink">' + text + b"</g>"
         assert [node.canonicalize() for node in nodes] == [expected] * 32
 
     _run(lambda: reader(siblings[::2], b"left"), lambda: reader(siblings[1::2], b"right"))

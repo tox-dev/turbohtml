@@ -4028,7 +4028,7 @@ static int copy_of_node(engine *eng, th_node *out_parent, xp_item item) {
     int html_attrs = !html_source && th_tree_has_html_attrs(eng->src_tree);
     /* read before the copy joins the result, whose method its names could otherwise settle */
     int method = html_source || html_attrs ? result_method(eng) : METHOD_UNSETTLED;
-    if (html_source && method == OUT_XML && colon_named(item.node)) {
+    if ((html_source || declares_nothing(eng->src_tree, item.node)) && method == OUT_XML && colon_named(item.node)) {
         return copy_children_unwrapped(eng, out_parent, item.node);
     }
     th_node *copy = th_tree_copy_node(eng->out_tree, eng->src_tree, item.node);
@@ -5124,7 +5124,8 @@ static int do_copy(engine *eng, th_node *instruction, th_node *out_parent) {
     }
     th_node *node = eng->cur_node;
     if (node->type == TH_NODE_ELEMENT) {
-        int method = colon_named(node) && !th_tree_is_xml(eng->src_tree) ? result_method(eng) : OUT_HTML;
+        int method =
+            colon_named(node) && (!th_tree_is_xml(eng->src_tree) || node->html_attrs) ? result_method(eng) : OUT_HTML;
         if (method == OUT_XML) {
             return instantiate_without_element(eng, instruction, out_parent); /* as copy_children_unwrapped */
         }
@@ -5924,7 +5925,8 @@ static xslt_number_name number_local_name(const engine *eng, const th_node *node
     } else if (node->type == TH_NODE_ELEMENT) {
         result.name = node->text;
         result.name_len = node->text_len;
-        if (th_tree_is_xml(eng->src_tree)) {
+        /* an element an HTML parse made keeps its whole name, colon and all, in an XML tree too */
+        if (th_tree_is_xml(eng->src_tree) && !node->html_attrs) {
             Py_ssize_t prefix_len;
             result.name = qname_local(node, &result.name_len, &prefix_len);
         }
@@ -8490,8 +8492,9 @@ static int copy_attribute(engine *eng, th_node *out_parent, th_node *owner, cons
         th_node_attr xlink = {.value = XLINK_URI, .value_len = XLINK_URI_LEN};
         return copy_prefixed_attribute(eng, out_parent, name, name_len, colon, &xlink, "xmlns:xlink", 11, 0, attr);
     }
-    /* a static name is plain on either parse, which the branches for an XML parse's names leave as it is */
-    if (attr->name_atom >= TH_ATTR__DYNAMIC_BASE && !th_tree_is_xml(eng->src_tree)) {
+    /* a static name is plain on either parse, which the branches for an XML parse's names leave as it is; an element an
+       HTML parse made keeps the names that parse gave it in an XML tree too */
+    if (attr->name_atom >= TH_ATTR__DYNAMIC_BASE && (!th_tree_is_xml(eng->src_tree) || owner->html_attrs)) {
         enum html_attr_name kind = html_attr_name(owner, name, name_len);
         if (kind == HTML_ATTR_XMLNS || kind == HTML_ATTR_COLON) {
             /* XML output drops it, the recovery section 7.1.3 gives a name that is no QName */
@@ -10643,14 +10646,13 @@ static int xlink_text_name(const engine *eng, const th_node *element, uint32_t a
            eng->xlink_text[xlink_text_slot(eng->xlink_text, eng->xlink_text_capacity, element, atom)].element != NULL;
 }
 
-/* Whether rewrite_html_names changes an attribute named name of result element `element`; placing, a name with a colon
-   only when colons is set. */
-static int html_name_rewritten(const th_node *element, const char *name, Py_ssize_t name_len, int settle, int colons) {
+/* Whether rewrite_html_names changes an attribute named name of result element `element`. */
+static int html_name_rewritten(const th_node *element, const char *name, Py_ssize_t name_len, int settle) {
     if (settle) {
         return name[0] == DEFERRED_MARK;
     }
     enum html_attr_name kind = html_attr_name(element, name, name_len);
-    return kind == HTML_ATTR_XMLNS || (colons && kind == HTML_ATTR_COLON);
+    return kind == HTML_ATTR_XMLNS || kind == HTML_ATTR_COLON;
 }
 
 /* Clears the atom in saved, a copy of the attributes of result element `element`, of each name from first on that waits
@@ -10679,11 +10681,8 @@ static int drop_clashing_names(engine *eng, th_node *element, th_node_attr *save
 /* Rewrites the attributes of result element `element` in their order. Placing a copy from an HTML parse (settle 0), it
    drops each name XML output cannot write when `method` is xml, and otherwise puts DEFERRED_MARK before it. Settling
    (settle 1), it takes each mark off, keeping the name only where the html method writes it, and sets *unwrap when XML
-   output unwraps the element. Placing a copy of an element an HTML parse made in an XML tree (colons 0), whose names
-   with a colon the XML tree's declarations resolve, it rewrites only xmlns and xmlns:p. memo is
-   copied_xmlns_writable's. Returns -1 on allocation failure. */
-static int rewrite_html_names(engine *eng, th_node *element, int method, int settle, int colons, th_node_map *memo,
-                              int *unwrap) {
+   output unwraps the element. memo is copied_xmlns_writable's. Returns -1 on allocation failure. */
+static int rewrite_html_names(engine *eng, th_node *element, int method, int settle, th_node_map *memo, int *unwrap) {
     Py_ssize_t count = element->attr_count;
     Py_ssize_t first = 0;
     for (; first < count; first++) {
@@ -10693,7 +10692,7 @@ static int rewrite_html_names(engine *eng, th_node *element, int method, int set
         }
         Py_ssize_t name_len;
         const char *name = th_attr_name(eng->out_tree, element->attrs[first].name_atom, &name_len);
-        if (html_name_rewritten(element, name, name_len, settle, colons)) {
+        if (html_name_rewritten(element, name, name_len, settle)) {
             break;
         }
     }
@@ -10719,7 +10718,7 @@ static int rewrite_html_names(engine *eng, th_node *element, int method, int set
         const char *name = th_attr_name(eng->out_tree, saved[index].name_atom, &name_len);
         char *marked = NULL;
         int text = 0;
-        if (index >= first && html_name_rewritten(element, name, name_len, settle, colons)) {
+        if (index >= first && html_name_rewritten(element, name, name_len, settle)) {
             if (settle && name_len == 1) {
                 *unwrap = method != OUT_HTML;
                 continue;
@@ -10792,22 +10791,37 @@ static int place_html_names(engine *eng, th_node *copy, int method) {
                 return -1;                                                    /* GCOVR_EXCL_LINE */
             }
         }
-        if (attrs && rewrite_html_names(eng, node, method, 0, 1, NULL, NULL) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
-            return -1;                                                              /* GCOVR_EXCL_LINE */
+        if (attrs && rewrite_html_names(eng, node, method, 0, NULL, NULL) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+            return -1;                                                           /* GCOVR_EXCL_LINE */
         }
         node = preorder_next(node, copy);
     }
     return 0;
 }
 
-/* Treats the xmlns and xmlns:p names of copy, a deep copy of source node `src` of an XML tree, as copy_attribute treats
-   one copied alone, on each element an HTML parse made, under `method`, read before the copy joined the result. */
+/* Treats the names of each element an HTML parse made in copy, a deep copy of source node `src` of an XML tree, as
+   place_html_names treats those of a copy from an HTML tree, but for the xhtml marker: the names HTML gave them, with a
+   colon or not, are no QNames the XML tree's declarations resolve. An unwrapped element leaves its children, and so the
+   rest of the walk, in the order of the source. */
 static int place_marked_names(engine *eng, th_node *copy, th_node *src, int method) {
-    for (th_node *node = copy, *from = src; node != NULL;
-         node = preorder_next(node, copy), from = preorder_next(from, src)) {
-        if (from->html_attrs && rewrite_html_names(eng, node, method, 0, 0, NULL, NULL) < 0) { /* GCOVR_EXCL_BR_LINE */
-            return -1;                                                                         /* GCOVR_EXCL_LINE */
+    th_node *node = copy;
+    th_node *from = src;
+    while (node != NULL) {
+        if (from->html_attrs && colon_named(node)) {
+            if (method == OUT_XML) {
+                node = unwrap_element(node, copy);
+                from = preorder_next(from, src);
+                continue;
+            }
+            if (method == METHOD_UNSETTLED && defer_element(eng, node) < 0) { /* GCOVR_EXCL_BR_LINE: alloc */
+                return -1;                                                    /* GCOVR_EXCL_LINE */
+            }
         }
+        if (from->html_attrs && rewrite_html_names(eng, node, method, 0, NULL, NULL) < 0) { /* GCOVR_EXCL_BR_LINE */
+            return -1;                                                                      /* GCOVR_EXCL_LINE */
+        }
+        node = preorder_next(node, copy);
+        from = preorder_next(from, src);
     }
     return 0;
 }
@@ -10821,7 +10835,7 @@ static int settle_deferred_names(engine *eng, th_node *root) {
     while (node != NULL) {
         int unwrap = 0;
         int rc = node->type == TH_NODE_ELEMENT
-                     ? rewrite_html_names(eng, node, (int)eng->output_method, 1, 1, &memo, &unwrap)
+                     ? rewrite_html_names(eng, node, (int)eng->output_method, 1, &memo, &unwrap)
                      : 0;
         if (rc < 0) {                 /* GCOVR_EXCL_BR_LINE: alloc */
             PyMem_Free(memo.entries); /* GCOVR_EXCL_LINE */

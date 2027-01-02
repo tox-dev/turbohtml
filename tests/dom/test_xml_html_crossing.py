@@ -451,6 +451,73 @@ def _html_body_holding_markup(markup: str) -> Element:
     return body
 
 
+@pytest.mark.parametrize(
+    ("markup", "written", "uri", "local_names"),
+    [
+        pytest.param(
+            '<div xlink:foo="v" p:k="w" xml:lang="en"><p:a>t</p:a></div>',
+            "<div>t</div>",
+            "",
+            "r,div,xlink:foo,p:k,xml:lang,p:a,",
+            id="html-element",
+        ),
+        pytest.param(
+            '<svg xlink:foo="v" p:k="w" xml:space="preserve"><p:a>t</p:a></svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg" xml:space="preserve">t</svg>',
+            "http://www.w3.org/2000/svg",
+            "r,svg,xlink:foo,p:k,space,p:a,",
+            id="svg-element",
+        ),
+    ],
+)
+def test_prefixed_name_of_an_html_parsed_element_binds_nothing_in_an_xml_tree(
+    markup: str, written: str, uri: str, local_names: str
+) -> None:
+    # HTML binds no prefix: a colon the parser does not adjust is part of the local name, which XML cannot write, so no
+    # declaration of the XML tree it moves into gets to bind it
+    document = parse_xml('<r xmlns:p="urn:p" xmlns:xlink="urn:o"/>')
+    assert document.root is not None
+    document.root.append(_html_body_holding_markup(markup).children[0])
+    expected = f'<r xmlns:p="urn:p" xmlns:xlink="urn:o">{written}</r>'
+    assert document.serialize(Html(xml=True)) == expected
+    assert document.canonicalize() == expected.encode()
+    assert document.xpath("concat(local-name(/r/*/*), '|', namespace-uri(/r/*/*))") == f"p:a|{uri}"
+    namespaces = {"p": "urn:p", "xlink": "urn:o"}
+    assert document.xpath("count(//p:a | //@p:k | //@xlink:foo)", namespaces=namespaces) == 0
+    head = '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:p="urn:p">'
+    copy_of = '<xsl:template match="/"><xsl:copy-of select="/"/></xsl:template>'
+    identity = (
+        '<xsl:template match="@*|node()"><xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy></xsl:template>'
+    )
+    output = '<xsl:output omit-xml-declaration="yes"/>'
+    copies = [Transform(parse_xml(f"{head}{output}{body}</xsl:stylesheet>"))(document) for body in (copy_of, identity)]
+    assert [_reordered(copied) for copied in copies] == [expected, expected]
+    names = (
+        '<xsl:output method="text"/><xsl:template match="/"><xsl:for-each select="//*|//@*">'
+        '<xsl:value-of select="local-name()"/>,</xsl:for-each>|<xsl:value-of select="count(//p:a|//@p:k)"/>'
+        "</xsl:template>"
+    )
+    assert Transform(parse_xml(f"{head}{names}</xsl:stylesheet>"))(document) == f"{local_names}|0"
+
+
+def _reordered(markup: str) -> str:
+    return parse_xml(markup).canonicalize().decode()
+
+
+def test_pickled_html_document_keeps_an_html_parsed_prefix_unbound() -> None:
+    page = parse('<p:a q:k="v">t</p:a>')
+    body = page.select_one("body")
+    assert body is not None
+    body.append(Element("p:b", {"q:k": "w"}))
+    clone_body = _roundtrip(page).select_one("body")
+    assert clone_body is not None
+    document = parse_xml('<r xmlns:p="urn:p" xmlns:q="urn:q"/>')
+    assert document.root is not None
+    for node in list(clone_body.children):
+        document.root.append(node)
+    assert document.serialize(Html(xml=True)) == '<r xmlns:p="urn:p" xmlns:q="urn:q">t<p:b q:k="w"/></r>'
+
+
 def test_xml_element_moved_through_an_html_tree_declares_back_in_an_xml_tree() -> None:
     body = _html_body_holding(_xml_root('<p:a xmlns:p="urn:p" p:k="v"><p:b/></p:a>'))
     document = _xml_tree_holding([body.children[-1]])
