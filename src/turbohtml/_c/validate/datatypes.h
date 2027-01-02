@@ -822,6 +822,8 @@ static int dt_check_lexical(int id, const Py_UCS4 *value, Py_ssize_t len) {
     if (!lex_integer(value, len, &negative, &digits, &digit_len)) {
         return 0;
     }
+    /* XSD 1.0 part 2 3.3.20.1 lets zero alone take a minus sign; the unsigned types' lexical forms take no sign */
+    negative = negative && !(id == DT_NON_NEGATIVE_INTEGER && digits[0] == '0');
     return dt_int_in_range(id, negative, digits, digit_len);
 }
 
