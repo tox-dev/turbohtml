@@ -57,7 +57,7 @@ int th_tree_is_xml(const th_tree *tree) {
 }
 
 int th_tree_has_xml_ns(const th_tree *tree) {
-    return tree->has_xml_ns;
+    return tree->has_xml_ns | tree->has_copied_ns;
 }
 
 int th_tree_has_foreign(const th_tree *tree) {
@@ -71,6 +71,10 @@ int th_tree_has_html_attrs(const th_tree *tree) {
 void th_node_note_html_attrs(th_tree *tree, th_node *node) {
     node->html_attrs = 1;
     tree->has_html_attrs = 1;
+}
+
+void th_tree_keep_copies_unmarked(th_tree *tree) {
+    tree->copies_unmarked = 1;
 }
 
 void th_tree_clear_html_attrs(th_tree *tree, th_node *root) {
@@ -88,6 +92,7 @@ void th_tree_note_foreign(th_tree *tree) {
 void th_tree_set_xml(th_tree *tree, int xml) {
     tree->xml = xml;
     tree->has_xml_ns = 0;
+    tree->has_copied_ns = 0;
 }
 
 /* Construct an empty document-fragment node in tree's arena: the container the
@@ -2352,6 +2357,8 @@ static th_node *copy_node_shallow(th_tree *dest, th_tree *src, th_node *src_node
         }
         node->attr_values_shared = src_node->attr_values_shared;
         node->values_seq = src_node->values_seq;
+        /* the copy's xmlns attributes declare in an XML tree unless an HTML parse made it */
+        int declares = dest->xml && (src->xml ? !src_node->html_attrs : src_node->html_attrs);
         for (Py_ssize_t index = 0; index < src_node->attr_count; index++) {
             const th_node_attr *from = &src_node->attrs[index];
             uint32_t atom = from->name_atom;
@@ -2361,6 +2368,9 @@ static th_node *copy_node_shallow(th_tree *dest, th_tree *src, th_node *src_node
                 atom = th_attr_intern_utf8(dest, name, name_len);
                 if (atom == TH_ATTR_UNKNOWN) { /* GCOVR_EXCL_BR_LINE: interning fails only to allocate */
                     return NULL;               /* GCOVR_EXCL_LINE: allocation-failure path */
+                }
+                if (declares && is_xml_namespace_decl(name, name_len)) {
+                    dest->has_copied_ns = 1;
                 }
             }
             node->attrs[index].name_atom = atom;
@@ -2374,10 +2384,10 @@ static th_node *copy_node_shallow(th_tree *dest, th_tree *src, th_node *src_node
             }
         }
     }
-    /* html_attrs reads "HTML-made" in an XML tree and "built" in any other: a copy out of another kind of tree into an
-       XML one inverts it, and one out of an XML tree into another kind leaves it clear */
-    if (src_node->type == TH_NODE_ELEMENT &&
-        (src->xml ? dest->xml && src_node->html_attrs : (int)src_node->html_attrs != dest->xml)) {
+    /* html_attrs reads "HTML-made" in an XML tree and "built" in any other: a copy between the two kinds inverts it, so
+       an XML element moved through an HTML tree declares again once back in an XML one */
+    if (src_node->type == TH_NODE_ELEMENT && (int)src_node->html_attrs != (src->xml != dest->xml) &&
+        !(src->xml && !dest->xml && dest->copies_unmarked)) {
         node->html_attrs = 1;
         dest->has_html_attrs = 1;
     }

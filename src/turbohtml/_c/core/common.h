@@ -419,6 +419,9 @@ PyObject *turbohtml_register_css_minify(PyObject *module, PyObject *type);
    line, type) tuple. */
 PyObject *turbohtml_schema_compile(PyObject *module, PyObject *args);
 PyObject *turbohtml_schema_validate(PyObject *module, PyObject *args, PyObject *kwargs);
+/* _schema_scope(element): the (name, value) declarations in scope at element that its own start tag does not write,
+   the nearest of each name on its ancestors, for a schema compiled from an element embedded in another document. */
+PyObject *turbohtml_schema_scope(PyObject *module, PyObject *element);
 
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
 /* Implemented in core/fuzzing.c: add the fuzz-only functions to the module and wrap the PyMem allocator. Returns 0 or

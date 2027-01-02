@@ -59,7 +59,7 @@ static const th_node_attr *c14n_base_attribute(th_tree *tree, const th_node *nod
     for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t length;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &length);
-        if (length == 8 && memcmp(name, "xml:base", 8) == 0) {
+        if (length == 8 && memcmp(name, "xml:base", 8) == 0 && !ser_xml_marked_attr_colon(tree, node, name, length)) {
             return &node->attrs[index];
         }
     }

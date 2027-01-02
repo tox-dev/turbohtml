@@ -3355,21 +3355,38 @@ static PyType_Spec stream_spec = {
     .slots = stream_slots,
 };
 
-/* Whether a pickle records the th_node.html_attrs of element: always in an XML tree, and in another tree only where
-   element has an xmlns or xmlns:P attribute, the one case the bit changes once it moves into an XML tree. Any other
-   element of an HTML tree keeps the record older releases load. */
-static int pickle_keeps_origin(th_tree *tree, const th_node *element) {
-    if (th_tree_is_xml(tree)) {
-        return 1;
+/* What th_node.html_attrs changes for an element of an HTML tree once it moves into an XML tree: there a built
+   element's xmlns or xmlns:P attribute declares (PICKLE_ORIGIN_DECLARES) and, short of one, the prefix of a name with a
+   colon resolves (PICKLE_ORIGIN_COLON), while an element an HTML parse made binds no prefix. */
+enum pickle_origin { PICKLE_ORIGIN_NONE, PICKLE_ORIGIN_DECLARES, PICKLE_ORIGIN_COLON };
+
+static enum pickle_origin pickle_origin(th_tree *tree, const th_node *element) {
+    int colon = 0;
+    for (Py_ssize_t position = 0; position < element->text_len; position++) {
+        colon |= element->text[position] == ':';
     }
     for (Py_ssize_t position = 0; position < element->attr_count; position++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, element->attrs[position].name_atom, &name_len);
         if (name_len >= 5 && memcmp(name, "xmlns", 5) == 0 && (name_len == 5 || name[5] == ':')) {
-            return 1;
+            return PICKLE_ORIGIN_DECLARES;
         }
+        colon |= memchr(name, ':', (size_t)name_len) != NULL;
     }
-    return 0;
+    return colon ? PICKLE_ORIGIN_COLON : PICKLE_ORIGIN_NONE;
+}
+
+/* Whether a pickle records the th_node.html_attrs of element: always in an XML tree when set, and in another tree
+   where the bit changes anything once element moves into an XML tree. An element with a declaration has it recorded
+   only when built, as 1.20.0 did, and one with a colon in a name either way, so the pickle of an element an HTML parse
+   made tells it apart from one older releases wrote, whose colon names load as built ones to keep what they meant
+   there. Any other element of an HTML tree keeps the record older releases load. */
+static int pickle_keeps_origin(th_tree *tree, const th_node *element) {
+    if (th_tree_is_xml(tree)) {
+        return element->html_attrs;
+    }
+    enum pickle_origin origin = pickle_origin(tree, element);
+    return origin == PICKLE_ORIGIN_COLON || (origin == PICKLE_ORIGIN_DECLARES && element->html_attrs);
 }
 
 /* The pickle payload for this node: the leaf data, the element tag and attribute
@@ -3398,10 +3415,10 @@ static PyObject *node_pickle_data(PyObject *self, th_node *node) {
         if (attrs == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
             return NULL;     /* GCOVR_EXCL_LINE: allocation-failure path */
         }
-        if (node->html_attrs && pickle_keeps_origin(tree_of(self), node)) {
+        if (pickle_keeps_origin(tree_of(self), node)) {
             /* th_node.html_attrs: in an XML tree an element an HTML parse made, whose xmlns attributes declare
                nothing; in another tree a built one, whose xmlns attributes declare once it moves into an XML tree */
-            return Py_BuildValue("(NNii)", element_get_tag(self, NULL), attrs, (int)node->ns, 1);
+            return Py_BuildValue("(NNii)", element_get_tag(self, NULL), attrs, (int)node->ns, (int)node->html_attrs);
         }
         if (node->ns == TH_NS_HTML) {
             return Py_BuildValue("(NN)", element_get_tag(self, NULL), attrs);
@@ -3705,8 +3722,11 @@ static PyObject *reconstruct_node(PyObject *module, module_state *state, int kin
                 th_tree_note_foreign(tree_of(node));
             }
             /* in an XML tree only an element an HTML parse made has a foreign namespace, which older pickles leave
-               unmarked */
-            if (html_attrs || (xml && ns != TH_NS_HTML)) {
+               unmarked; an HTML tree's element with a colon in a name they leave unmarked too, whose prefixes they
+               resolved once it moved into an XML tree, as a built element's */
+            if (html_attrs || (xml && ns != TH_NS_HTML) ||
+                (!xml && PyTuple_GET_SIZE(data) < 4 &&
+                 pickle_origin(tree_of(node), ((NodeObject *)node)->node) == PICKLE_ORIGIN_COLON)) {
                 th_node_note_html_attrs(tree_of(node), ((NodeObject *)node)->node);
             }
         }

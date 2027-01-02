@@ -504,6 +504,9 @@ from ._stubs.validate import (
     schema_compile as schema_compile,
 )
 from ._stubs.validate import (
+    schema_scope as schema_scope,
+)
+from ._stubs.validate import (
     schema_validate as schema_validate,
 )
 from .extract._structured_data import (

@@ -491,7 +491,8 @@ static int c14n_xml_scope_uses(c14n_xml_scope *scope, th_tree *tree, const th_no
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
         for (Py_ssize_t offset = 1; offset < name_len; offset++) {
-            if (name[offset] != ':' || !ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom)) {
+            if (name[offset] != ':' || !ser_xml_attr_name_wellformed(tree, node->attrs[index].name_atom) ||
+                ser_xml_marked_attr_colon(tree, node, name, name_len)) {
                 continue;
             }
             if (c14n_xml_scope_use(scope, node, name, offset, 0) < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure */
@@ -535,7 +536,7 @@ static int c14n_xml_name_left_out(c14n_xml_scope *scope, th_tree *tree, th_node 
     if (bytes < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return -1;   /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    for (Py_ssize_t index = 0; !node->html_attrs && index < node->attr_count; index++) {
+    for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
         if (name_len == bytes + 6 && memcmp(name, "xmlns:", 6) == 0 &&
@@ -815,7 +816,9 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_
         }
         c14n_xml_attr attr =
             c14n_xml_make_attr(name, name_len, node->attrs[index].value, node->attrs[index].value_len, scope, count);
-        if (!c14n_xml_attr_unbound(&attr)) {
+        /* only a name with a colon is asked whether HTML keeps it whole, so an attribute without one costs no check */
+        if (!c14n_xml_attr_unbound(&attr) &&
+            (attr.local == name || !ser_xml_marked_attr_colon(tree, node, name, name_len))) {
             attrs[count++] = attr;
         }
     }
@@ -829,6 +832,9 @@ static void c14n_xml_open_tag(sbuf *out, th_tree *tree, th_node *node, const th_
             for (Py_ssize_t index = 0; index < ancestor->attr_count; index++) {
                 Py_ssize_t name_len;
                 const char *name = th_attr_name(tree, ancestor->attrs[index].name_atom, &name_len);
+                if (ser_xml_marked_attr_colon(tree, ancestor, name, name_len)) {
+                    continue;
+                }
                 needs_base_fixup |= name_len == 8 && memcmp(name, "xml:base", 8) == 0;
                 if (name_len <= 4 || memcmp(name, "xml:", 4) != 0 ||
                     !ser_xml_attr_name_wellformed(tree, ancestor->attrs[index].name_atom) ||
