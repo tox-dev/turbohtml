@@ -34,6 +34,13 @@ _SELECT_ROW: Final[Policy] = Policy(tags=frozenset({"table", "tr", "select", "op
         pytest.param("<table><td>a</td> <td>b</td></table>", _TABLE_ROWS, id="text-after-omitted-cell"),
         pytest.param("<table><tr><select><option>x</option></select></tr></table>", _SELECT_ROW, id="select-branch"),
         pytest.param("<template><p>x</p></template>", Policy(tags=frozenset({"template", "p"})), id="template"),
+        pytest.param('<b>a\n|    "b</b>', Policy(tags=frozenset({"b"})), id="text-line-starting-with-a-bar"),
+        pytest.param("<b>a\n| <i>x</b>", Policy(tags=frozenset({"b"})), id="text-line-like-a-start-tag"),
+        pytest.param(
+            '<b title="a\n|  z">c</b>',
+            Policy(tags=frozenset({"b"}), attributes={"b": frozenset({"title"})}),
+            id="attribute-line-starting-with-a-bar",
+        ),
     ],
 )
 def test_reparse_matches_the_sanitized_tree(markup: str, policy: Policy) -> None:
@@ -53,6 +60,7 @@ def test_reparse_matches_the_sanitized_tree(markup: str, policy: Policy) -> None
         ),
         pytest.param("&#13;", "\r", Policy(), id="raw-carriage-return"),
         pytest.param("<b>a</b>", "<b>a</b><!--c-->", Policy(), id="extra-comment"),
+        pytest.param("<b>a\n|x</b>", "<b>a\n|y</b>", Policy(tags=frozenset({"b"})), id="altered-line-after-a-bar"),
     ],
 )
 def test_divergence_from_the_sanitized_tree_is_reported(markup: str, serialized: str, policy: Policy) -> None:
