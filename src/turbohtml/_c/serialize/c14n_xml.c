@@ -536,7 +536,7 @@ static int c14n_xml_name_left_out(c14n_xml_scope *scope, th_tree *tree, th_node 
     if (bytes < 0) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
         return -1;   /* GCOVR_EXCL_LINE: allocation-failure path */
     }
-    for (Py_ssize_t index = 0; !node->html_attrs && index < node->attr_count; index++) {
+    for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
         if (name_len == bytes + 6 && memcmp(name, "xmlns:", 6) == 0 &&

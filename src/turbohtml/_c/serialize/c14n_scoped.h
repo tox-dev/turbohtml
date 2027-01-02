@@ -326,7 +326,7 @@ static int c14n_ns_tag_unbound(c14n_ns *scope, const th_node *node) {
         PyErr_NoMemory(); /* GCOVR_EXCL_LINE */
         return -1;        /* GCOVR_EXCL_LINE */
     }
-    for (Py_ssize_t index = 0; !node->html_attrs && index < node->attr_count; index++) {
+    for (Py_ssize_t index = 0; index < node->attr_count; index++) {
         Py_ssize_t name_len;
         const char *name = th_attr_name(scope->tree, node->attrs[index].name_atom, &name_len);
         if (name_len == bytes + 6 && c14n_is_prefix_decl(name, name_len, &node->attrs[index]) &&

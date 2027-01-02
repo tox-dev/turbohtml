@@ -3665,6 +3665,31 @@ def test_left_out_html_apex_joins_no_base_the_html_parser_made() -> None:
     assert left_out.canonicalize(Canonical(version="1.1")) == b'<p class="c"></p>' * 300
 
 
+@pytest.mark.parametrize("declared", [pytest.param("", id="unscoped"), pytest.param(' xmlns:p="urn:p"', id="scoped")])
+def test_left_out_apex_child_joins_its_base_onto_the_ancestors(declared: str) -> None:
+    holder = parse_xml(f'<r{declared} xml:base="http://e/a/"><s/></r>').select_one("s")
+    assert holder is not None
+    left_out = Element("1a", children=[Element("b", {"xml:base": "c/"})])
+    holder.append(left_out)
+    expected = f'<b{declared} xml:base="http://e/a/c/"></b>'.encode()
+    assert left_out.canonicalize(Canonical(version="1.1")) == expected
+
+
+@pytest.mark.parametrize(
+    ("declared", "written"),
+    [
+        pytest.param("", "t", id="unbound"),
+        pytest.param(' xmlns:xlink="http://www.w3.org/1999/xlink"', "<xlink:q>t</xlink:q>", id="bound"),
+    ],
+)
+def test_built_xlink_named_element_needs_a_declaration_in_canonical_xml(declared: str, written: str) -> None:
+    # the canonical form declares no prefix of its own, so the one the serializer adds for xlink is not there
+    document = parse_xml(f'<r xmlns:p="urn:p"{declared}/>')
+    assert document.root is not None
+    document.root.append(Element("xlink:q", children=[Text("t")]))
+    assert document.canonicalize() == f'<r xmlns:p="urn:p"{declared}>{written}</r>'.encode()
+
+
 @pytest.mark.parametrize("declared", [pytest.param("", id="unscoped"), pytest.param(' xmlns:z="urn:z"', id="scoped")])
 @pytest.mark.parametrize(
     ("base", "markup"),
