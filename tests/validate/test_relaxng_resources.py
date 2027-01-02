@@ -177,16 +177,6 @@ _BASE_URI_LIMIT: Final[int] = 8192
         ),
         pytest.param(
             {
-                "main.rng": f'<grammar {_NS} datatypeLibrary="http://www.w3.org/2001/XMLSchema-datatypes">'
-                '<include href="x"/></grammar>',
-                "x": f'<grammar {_NS}><start><element name="n"><data type="integer"/></element></start></grammar>',
-            },
-            ("<n>text</n>", "<m>text</m>"),
-            [True, False],
-            id="datatype-library-not-inherited",
-        ),
-        pytest.param(
-            {
                 "main.rng": f'<grammar {_NS} datatypeLibrary=""><include href="x"/></grammar>',
                 "x": f'<grammar {_NS} datatypeLibrary="http://www.w3.org/2001/XMLSchema-datatypes"><start>'
                 '<element name="n"><data type="integer"/></element></start></grammar>',
@@ -396,6 +386,16 @@ def _compile(directory: Path, files: dict[str, str], **options: str | Path) -> R
             ValueError,
             "attributes whose names overlap",
             id="external-attribute-twice",
+        ),
+        pytest.param(
+            {
+                "main.rng": f'<grammar {_NS} datatypeLibrary="http://www.w3.org/2001/XMLSchema-datatypes">'
+                '<include href="x"/></grammar>',
+                "x": f'<grammar {_NS}><start><element name="n"><data type="integer"/></element></start></grammar>',
+            },
+            ValueError,
+            r"^RELAX NG <data> type 'integer' is not a datatype of its library$",
+            id="datatype-library-not-inherited",
         ),
     ],
 )

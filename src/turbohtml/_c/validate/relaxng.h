@@ -1075,29 +1075,41 @@ static RNG_FORCEINLINE int nc_walks(const nameclass *nc) {
     return nc->type == NC_CHOICE || nc->type == NC_EXCEPT;
 }
 
-static int rng_xsd_library(th_schema *schema, th_node *node) {
+enum { RNG_LIBRARY_BUILTIN, RNG_LIBRARY_XSD, RNG_LIBRARY_OTHER };
+
+/* The datatype library in force at a node (4.3): the empty URI, written or inherited for want of any, is the built-in
+   library of 6.2.9. */
+static int rng_library(th_schema *schema, th_node *node) {
     const th_node_attr *library = inherited_attr(schema->tree_ns, node, "datatypeLibrary", 15);
-    return library != NULL && u_eq_ascii(library->value, library->value_len, XSD_DT_NS);
+    if (library == NULL || library->value_len == 0) {
+        return RNG_LIBRARY_BUILTIN;
+    }
+    return u_eq_ascii(library->value, library->value_len, XSD_DT_NS) ? RNG_LIBRARY_XSD : RNG_LIBRARY_OTHER;
 }
 
-/* The datatype a type attribute names in the built-in or the XSD library, once 4.2 strips its whitespace. */
-static int rng_datatype_in(const th_node_attr *type, int xsd_library, int default_datatype) {
+/* The datatype a type attribute names once 4.2 strips its whitespace, DT_UNKNOWN for a name the built-in or the XSD
+   library does not hold. A library this validator does not support reads as the built-in one, with every name but
+   token a string. */
+static int rng_datatype_in(const th_node_attr *type, int library, int default_datatype) {
     if (type == NULL) {
         return default_datatype;
     }
     const Py_UCS4 *name = type->value;
     Py_ssize_t name_len = type->value_len;
     dt_trim_bound(&name, &name_len);
-    if (!xsd_library) {
-        return u_eq_ascii(name, name_len, "token") ? DT_TOKEN : DT_STRING;
+    if (library == RNG_LIBRARY_XSD) {
+        return dt_lookup(name, name_len);
     }
-    int builtin = dt_lookup(name, name_len);
-    return builtin == DT_UNKNOWN ? DT_STRING : builtin;
+    if (u_eq_ascii(name, name_len, "token")) {
+        return DT_TOKEN;
+    }
+    return library == RNG_LIBRARY_BUILTIN && !u_eq_ascii(name, name_len, "string") ? DT_UNKNOWN : DT_STRING;
 }
 
+/* The datatype of a pattern that validation builds: the compile checked its type already, so it is a known one. */
 static int rng_datatype_id(th_schema *schema, th_node *node, int default_datatype) {
     const th_node_attr *type = attr_exact(schema->tree, node, "type", 4);
-    return rng_datatype_in(type, type != NULL && rng_xsd_library(schema, node), default_datatype);
+    return rng_datatype_in(type, type == NULL ? RNG_LIBRARY_BUILTIN : rng_library(schema, node), default_datatype);
 }
 
 static int rng_local_is(th_node *node, const char *local);
@@ -1140,10 +1152,9 @@ static unsigned rng_xsd_params(int id) {
    nonNegativeInteger for the lengths and fractionDigits, a positiveInteger for totalDigits, a value of the datatype for
    a bound. The Guidelines normalize the value's whitespace first; trimming is enough, since no lexical form of these
    types holds whitespace. Returns 0, or -1 with ValueError set. */
-static int rng_check_params(th_schema *schema, th_node *data) {
-    int xsd_library = -1; /* looked up at the first parameter: most <data> elements have none */
-    int id = DT_STRING;
-    unsigned allowed = 0, seen = 0;
+static int rng_check_params(th_schema *schema, th_node *data, int xsd_library, int id) {
+    const unsigned allowed = xsd_library ? rng_xsd_params(id) : 0;
+    unsigned seen = 0;
     for (th_node *child = data->first_child; child != NULL; child = child->next_sibling) {
         if (!rng_local_is(child, "param")) {
             continue;
@@ -1152,11 +1163,6 @@ static int rng_check_params(th_schema *schema, th_node *data) {
         if (attr == NULL) { /* section 3: param ::= <param name="NCName"> string </param> */
             PyErr_SetString(PyExc_ValueError, "RELAX NG <param> is missing the required name attribute");
             return -1;
-        }
-        if (xsd_library < 0) {
-            xsd_library = rng_xsd_library(schema, data);
-            id = rng_datatype_in(attr_exact(schema->tree, data, "type", 4), xsd_library, DT_STRING);
-            allowed = xsd_library ? rng_xsd_params(id) : 0;
         }
         const Py_UCS4 *name = attr->value;
         Py_ssize_t name_len = attr->value_len;
@@ -1195,6 +1201,30 @@ static int rng_check_params(th_schema *schema, th_node *data) {
         }
     }
     return 0;
+}
+
+/* RELAX NG 4.16: "the type attribute must identify a datatype within the datatype library identified by the value of
+   the datatypeLibrary attribute", and a <data> element's parameters must be ones that datatype allows. `data` tells a
+   <data> from a <value>, whose absent type is the built-in token (4.4). A library this validator does not support is
+   exempt, as section 8 lets it be. Returns the datatype, or -1 with ValueError set. */
+static int rng_check_datatype(th_schema *schema, th_node *node, int data) {
+    const int default_datatype = data ? DT_STRING : DT_TOKEN;
+    const th_node_attr *type = attr_exact(schema->tree, node, "type", 4);
+    if (!data && type == NULL) {
+        return default_datatype;
+    }
+    const int library = rng_library(schema, node);
+    const int id = rng_datatype_in(type, library, default_datatype);
+    if (id == DT_UNKNOWN) {
+        char type_text[200];
+        PyErr_Format(PyExc_ValueError, "RELAX NG <%s> type '%s' is not a datatype of its library",
+                     data ? "data" : "value", name_utf8(type->value, type->value_len, type_text, sizeof(type_text)));
+        return -1;
+    }
+    if (data && rng_check_params(schema, node, library == RNG_LIBRARY_XSD, id) < 0) {
+        return -1;
+    }
+    return id;
 }
 
 static pattern *rng_build(th_schema *schema, th_node *node);
@@ -1399,11 +1429,13 @@ static pattern *rng_build_open(th_schema *schema, th_node *node, rng_build_frame
         if (node_pat == NULL) {          /* GCOVR_EXCL_BR_LINE: arena OOM */
             return schema->p_notallowed; /* GCOVR_EXCL_LINE */
         }
-        /* compile time only, as for <interleave>: a define validation builds was scanned at compile */
-        if (schema->intern == NULL && rng_check_params(schema, node) < 0) {
+        /* checked at compile only, as for <interleave>: a define validation builds was scanned at compile */
+        const int id =
+            schema->intern == NULL ? rng_check_datatype(schema, node, 1) : rng_datatype_id(schema, node, DT_STRING);
+        if (id < 0) {
             return schema->p_notallowed;
         }
-        node_pat->datatype_id = rng_datatype_id(schema, node, DT_STRING);
+        node_pat->datatype_id = id;
         facetset *facets = arena_alloc(&schema->mem, sizeof(*facets));
         if (facets == NULL) {            /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return schema->p_notallowed; /* GCOVR_EXCL_LINE */
@@ -1418,7 +1450,12 @@ static pattern *rng_build_open(th_schema *schema, th_node *node, rng_build_frame
         if (node_pat == NULL) {          /* GCOVR_EXCL_BR_LINE: arena OOM */
             return schema->p_notallowed; /* GCOVR_EXCL_LINE */
         }
-        node_pat->datatype_id = rng_datatype_id(schema, node, DT_TOKEN);
+        const int id =
+            schema->intern == NULL ? rng_check_datatype(schema, node, 0) : rng_datatype_id(schema, node, DT_TOKEN);
+        if (id < 0) {
+            return schema->p_notallowed;
+        }
+        node_pat->datatype_id = id;
         Py_ssize_t raw_len = 0;
         const Py_UCS4 *raw = element_text_raw(tree, node, &raw_len);
         node_pat->value_ws = dt_default_ws(node_pat->datatype_id);
@@ -3914,7 +3951,8 @@ static int rng_check_unused_refs(th_schema *schema, th_node *container) {
             }
         }
         /* 4.16 holds unreachable patterns to its constraints too */
-        if (rng_local_is(child, "data") && rng_check_params(schema, child) < 0) {
+        const int data = rng_local_is(child, "data");
+        if ((data || rng_local_is(child, "value")) && rng_check_datatype(schema, child, data) < 0) {
             return -1;
         }
         rng_check_href(child);
@@ -4099,15 +4137,17 @@ static int rng_scan(th_schema *schema, th_node *container, int depth, nodevec *p
                     goto done;                          /* GCOVR_EXCL_LINE */
                 }
                 continue;
-            default:
-                if (child->first_child != NULL && rng_local_name_is(child->text, child->text_len, "data", 4) &&
-                    rng_check_params(schema, child) < 0) {
+            default: {
+                const int data = rng_local_name_is(child->text, child->text_len, "data", 4);
+                if ((data || rng_local_name_is(child->text, child->text_len, "value", 5)) &&
+                    rng_check_datatype(schema, child, data) < 0) {
                     goto done;
                 }
                 pending->attrs |=
                     schema->rng_attributes && rng_local_name_is(child->text, child->text_len, "attribute", 9);
                 next = child->first_child;
                 break;
+            }
             }
         }
         rng_scan_frame *grown = walk_reserve(stack, local, top, &cap, sizeof(rng_scan_frame));

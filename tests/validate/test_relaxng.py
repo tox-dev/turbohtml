@@ -3341,18 +3341,12 @@ def test_rng_cdata_and_prefixed_attribute() -> None:
     assert rng_ok(schema, '<doc xmlns:p="urn:a" p:id="1"><![CDATA[body]]></doc>')
 
 
-def test_rng_default_library_string_and_unknown_xsd_type() -> None:
+def test_rng_default_library_string_and_token() -> None:
     # default datatype library: "string" (not token) exercises the DT_STRING branch
     assert rng_ok(rwrap('<element name="s"><data type="string"/></element>'), "<doc><s>x</s></doc>")
-    # an explicit non-XSD datatype library falls back to the built-in string/token library
     assert rng_ok(
         f'<element name="s" xmlns="{_RELAXNG_NS}" datatypeLibrary=""><data type="token"/></element>',
         "<s>x</s>",
-    )
-    # the XSD library with an unrecognized type name falls back to string
-    assert rng_ok(
-        f'<element name="s" xmlns="{_RELAXNG_NS}" datatypeLibrary="{_DT}"><data type="madeUp"/></element>',
-        "<s>anything</s>",
     )
 
 
@@ -6024,6 +6018,66 @@ def test_data_names_are_stripped(library: str, body: str, text: str, *, expected
         attrs=f'datatypeLibrary="{library}"',
     )
     assert check(schema, f"<r>{text}</r>").valid is expected
+
+
+@pytest.mark.parametrize(
+    ("element", "body"),
+    [
+        pytest.param("data", '<data type="integr"/>', id="xsd"),
+        pytest.param("data", '<data type="integr"><param name="pattern">a</param></data>', id="xsd-with-params"),
+        pytest.param("value", '<value type="integr">1</value>', id="xsd-value"),
+    ],
+)
+@pytest.mark.parametrize(
+    "place",
+    [
+        pytest.param('<element name="doc" xmlns="{ns}" datatypeLibrary="{lib}">{body}</element>', id="no-grammar"),
+        pytest.param(
+            '<grammar xmlns="{ns}" datatypeLibrary="{lib}"><start><element name="r">{body}</element></start></grammar>',
+            id="start",
+        ),
+        pytest.param(
+            '<grammar xmlns="{ns}" datatypeLibrary="{lib}"><start><element name="r"><ref name="v"/></element></start>'
+            '<define name="v">{body}</define></grammar>',
+            id="ref",
+        ),
+        pytest.param(
+            '<grammar xmlns="{ns}" datatypeLibrary="{lib}"><start><element name="r"><text/></element></start>'
+            '<define name="dead">{body}</define></grammar>',
+            id="unreachable",
+        ),
+    ],
+)
+def test_type_the_xsd_library_does_not_hold(place: str, element: str, body: str) -> None:
+    with pytest.raises(ValueError, match=rf"^RELAX NG <{element}> type 'integr' is not a datatype of its library$"):
+        RelaxNG(place.format(ns=_RELAXNG_NS, lib=_DT, body=body))
+
+
+@pytest.mark.parametrize(
+    ("element", "body", "name"),
+    [
+        pytest.param("data", '<data type="integer"/>', "integer", id="data"),
+        pytest.param("value", '<value type="normalizedString">a</value>', "normalizedString", id="value"),
+        pytest.param("data", '<data type="Token"/>', "Token", id="case"),
+    ],
+)
+@pytest.mark.parametrize("attrs", [pytest.param('datatypeLibrary=""', id="empty"), pytest.param("", id="absent")])
+def test_type_the_built_in_library_does_not_hold(element: str, body: str, name: str, attrs: str) -> None:
+    with pytest.raises(ValueError, match=rf"^RELAX NG <{element}> type '{name}' is not a datatype of its library$"):
+        RelaxNG(wrap(body, attrs=attrs))
+
+
+@pytest.mark.parametrize(
+    ("body", "text", "expected"),
+    [
+        pytest.param('<data type="ID"/>', "a b", True, id="data-reads-as-string"),
+        pytest.param('<value type="token">a b</value>', " a  b ", True, id="token"),
+        pytest.param('<value type="ID">a b</value>', " a  b ", False, id="value-reads-as-string"),
+    ],
+)
+def test_type_of_an_unsupported_library_reads_as_built_in(body: str, text: str, *, expected: bool) -> None:
+    schema = wrap(body, attrs='datatypeLibrary="http://relaxng.org/ns/compatibility/datatypes/1.0"')
+    assert check(schema, f"<doc>{text}</doc>").valid is expected
 
 
 def test_nameless_param_outside_data_collects_no_pattern() -> None:
