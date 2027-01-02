@@ -816,6 +816,11 @@ def test_code_elements_preserve_text(tag: str, content: str, expected: str) -> N
         pytest.param('<p><a href="t" title="a &lt; b">x</a></p>', '[x](t "a < b")', id="link-title-keeps-spaced-angle"),
         pytest.param('<a href="/t"><pre>x\ny</pre></a>', "[`x y`](/t)", id="code-block-in-link-text"),
         pytest.param('<a href="/t"><pre>x<br>y<br></pre></a>', "[`x y`](/t)", id="code-block-breaks-in-link-text"),
+        pytest.param('<a href="/t">x<br><pre> </pre></a>', "[x  \n` `](/t)", id="break-before-a-spaced-code-block"),
+        pytest.param(
+            '<br><a href="/t"><pre> </pre></a>', "\\\n[` `](/t)", id="break-before-a-link-of-a-spaced-code-block"
+        ),
+        pytest.param('<a href="/t"><br><pre><br></pre></a>', "[](/t)", id="break-before-an-empty-code-block"),
         pytest.param(
             '<a href="/t"><h1><math><mtext>a<br>b</mtext></math></h1></a>',
             "[a b](/t)",

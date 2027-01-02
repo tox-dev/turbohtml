@@ -4369,11 +4369,13 @@ static int md_is_code_span(uint16_t atom) {
 }
 
 /* Whether a code span writes anything for an element: the text md_emit_code_span would
-   collect, even spaces alone. */
-static int md_code_writes_text(md_ctx *ctx, th_node *node) {
+   collect, even spaces alone; block marks a code block written inline, whose last line
+   ending draws nothing. */
+static int md_code_writes_text(md_ctx *ctx, th_node *node, int block) {
     sbuf content = {0};
-    md_collect_code_text(ctx->tree, node, &content, ' ');
-    int writes = content.len > 0;
+    md_collect_code_text(ctx->tree, node, &content, block ? '\n' : ' ');
+    Py_ssize_t len = md_code_newlines(content.data, content.len);
+    int writes = len > (block && len > 0 && content.data[len - 1] == '\n');
     ctx->out.failed |= content.failed; /* a failed probe reads as empty, which would pick the wrong lead */
     PyMem_Free(content.data);
     return writes;
@@ -4461,8 +4463,9 @@ static inline int md_br_scan(md_ctx *ctx, th_node *node, th_node *link, th_node 
             if (ctx->opt->converters != NULL || atom == TH_TAG_IMG || atom == TH_TAG_Q) {
                 return 0;
             }
-            if (md_is_code_span(atom)) {
-                if (md_code_writes_text(ctx, cursor)) {
+            /* link text writes a code block as a code span (md_render_inline_tag) */
+            if (md_is_code_span(atom) || (link != NULL && atom == TH_TAG_PRE)) {
+                if (md_code_writes_text(ctx, cursor, atom == TH_TAG_PRE)) {
                     return 0; /* a code span writes its text, blocks and all */
                 }
             } else if (cursor->first_child != NULL) {
@@ -4841,7 +4844,7 @@ static int md_leads_with_inline(md_ctx *ctx, th_node *root, int *task, int for_l
             continue;
         }
         if (md_is_code_span(atom)) {
-            if (md_code_writes_text(ctx, child)) {
+            if (md_code_writes_text(ctx, child, 0)) {
                 return paragraph != NULL ? MD_LEAD_IN_BLOCK : MD_LEAD_INLINE;
             }
             child = child->next_sibling;
@@ -4885,7 +4888,7 @@ static int md_element_lead(md_ctx *ctx, th_node *node, uint16_t atom) {
         return MD_LEAD_INLINE; /* the opening mark is written before whatever the quote holds, a block included */
     }
     if (md_is_code_span(atom)) {
-        return md_code_writes_text(ctx, node) ? MD_LEAD_INLINE : MD_LEAD_NOTHING;
+        return md_code_writes_text(ctx, node, 0) ? MD_LEAD_INLINE : MD_LEAD_NOTHING;
     }
     if (node->first_child == NULL) {
         return atom == TH_TAG_BR || atom == TH_TAG_IMG || atom == TH_TAG_Q ? MD_LEAD_INLINE : MD_LEAD_NOTHING;
@@ -4978,7 +4981,7 @@ static int md_item_is_loose(md_ctx *ctx, th_node *node) {
             }
             if (md_is_code_span(atom)) {
                 /* a code span writes its breaks and blocks as spaces, so its text is read as it writes it */
-                visible = !in_run && md_code_writes_text(ctx, child);
+                visible = !in_run && md_code_writes_text(ctx, child, 0);
             } else {
                 /* an image, and a link even with no text, write markup of their own */
                 visible =
