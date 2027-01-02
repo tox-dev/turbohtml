@@ -11036,6 +11036,12 @@ def test_unique_particle_attribution_names_the_element_of_an_anonymous_type(body
             id="counted-rounds-of-a-sequence-that-may-take-nothing",
         ),
         pytest.param(
+            '<xs:complexType name="c"><xs:sequence><xs:sequence maxOccurs="2"/><xs:element name="a"/></xs:sequence>'
+            "</xs:complexType>",
+            "<a/>",
+            id="counted-rounds-of-an-empty-sequence-before-a-name",
+        ),
+        pytest.param(
             f'{_UPA_GROUP_A}<xs:complexType name="c"><xs:choice><xs:sequence><xs:group ref="g"/><xs:element name="c"/>'
             '</xs:sequence><xs:sequence><xs:group ref="g"/><xs:element name="e"/></xs:sequence></xs:choice>'
             "</xs:complexType>",

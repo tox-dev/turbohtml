@@ -8171,8 +8171,10 @@ static int xsd_upa_explore(th_schema *schema, xupa_state *state) {
     for (Py_ssize_t index = 0; index < search->occ_count; index++) {
         depth = Py_MAX(depth, search->occs[index].depth);
     }
+    /* a model without a count reads zero rounds at offset 0 of both arrays, which must not be NULL */
     /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
-    if (xsd_upa_search_grow(state, (void **)&search->now, &search->now_cap, depth, sizeof(int64_t)) < 0) {
+    if (xsd_upa_search_grow(state, (void **)&search->now, &search->now_cap, depth, sizeof(int64_t)) < 0 ||
+        xsd_upa_search_grow(state, (void **)&search->values, &search->value_cap, 1, sizeof(int64_t)) < 0) {
         return -1; /* GCOVR_EXCL_LINE */
     }
     /* GCOVR_EXCL_BR_STOP */
