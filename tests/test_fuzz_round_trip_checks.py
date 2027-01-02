@@ -861,6 +861,29 @@ def test_markdown_oracle_keeps_text_before_what_draws_nothing() -> None:
 
 
 @pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param('<a href="/t"><p>x<br></p>y</a>', id="paragraph-break-in-link-text"),
+        pytest.param("<table><td><p>x<br></p>y</table>", id="paragraph-break-in-a-cell"),
+        pytest.param('<a href="/t"><ul><li><br></ul>y</a>', id="break-only-item-in-link-text"),
+        pytest.param("<a><p>x<br></p>y</a>", id="paragraph-break-in-an-anchor-without-href"),
+        pytest.param("<table><td><h2><ul><li><br><p>y</table>", id="break-in-a-list-a-cell-writes-as-html"),
+        pytest.param(
+            "<table><td><ul><li><a href=~><p><br></p>y</a></ul></table>", id="link-in-a-list-a-cell-writes-as-html"
+        ),
+    ],
+)
+def test_markdown_oracle_keeps_a_block_break_on_a_flattened_line(source: str) -> None:
+    assert markdown_html_check(source) is None
+
+
+def test_markdown_oracle_sees_a_block_break_lost_on_a_flattened_line() -> None:
+    assert markdown_html_check('<a href="/t"><p>x<br></p>y</a>', lambda _node: "[x y](/t)") == (
+        "Markdown conversion changes meaning"
+    )
+
+
+@pytest.mark.parametrize(
     ("old", "new", "expected"),
     [
         pytest.param("One", "One", None, id="reopened-destination"),
