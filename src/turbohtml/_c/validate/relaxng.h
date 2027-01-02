@@ -1075,26 +1075,44 @@ static RNG_FORCEINLINE int nc_walks(const nameclass *nc) {
     return nc->type == NC_CHOICE || nc->type == NC_EXCEPT;
 }
 
-static int rng_xsd_library(th_schema *schema, th_node *node) {
+enum { RNG_LIBRARY_BUILTIN, RNG_LIBRARY_XSD, RNG_LIBRARY_OTHER };
+
+/* The datatype library in force at a node (4.3): the empty URI, written or inherited for want of any, is the built-in
+   library of 6.2.9. */
+static int rng_library(th_schema *schema, th_node *node) {
     const th_node_attr *library = inherited_attr(schema->tree_ns, node, "datatypeLibrary", 15);
-    return library != NULL && u_eq_ascii(library->value, library->value_len, XSD_DT_NS);
+    if (library == NULL || library->value_len == 0) {
+        return RNG_LIBRARY_BUILTIN;
+    }
+    return u_eq_ascii(library->value, library->value_len, XSD_DT_NS) ? RNG_LIBRARY_XSD : RNG_LIBRARY_OTHER;
 }
 
-/* The datatype a type attribute names in the built-in or the XSD library. */
-static int rng_datatype_in(const th_node_attr *type, int xsd_library, int default_datatype) {
+/* The datatype a type attribute names once 4.2 strips its whitespace, DT_UNKNOWN for a name the built-in or the XSD
+   library does not hold. A library this validator does not support reads as the built-in one, with every name but
+   token a string. */
+static int rng_datatype_in(const th_node_attr *type, int library, int default_datatype) {
     if (type == NULL) {
         return default_datatype;
     }
-    if (!xsd_library) {
-        return u_eq_ascii(type->value, type->value_len, "token") ? DT_TOKEN : DT_STRING;
+    const Py_UCS4 *name = type->value;
+    Py_ssize_t name_len = type->value_len;
+    dt_trim_bound(&name, &name_len);
+    if (library == RNG_LIBRARY_XSD) {
+        /* the library holds the built-in datatypes, primitive and derived (Guidelines section 1); anySimpleType, the
+           simple ur-type XSD 1.0 part 2 section 2.5.2 puts above every primitive, is neither */
+        const int builtin = dt_lookup(name, name_len);
+        return builtin == DT_ANY_SIMPLE_TYPE ? DT_UNKNOWN : builtin;
     }
-    int builtin = dt_lookup(type->value, type->value_len);
-    return builtin == DT_UNKNOWN ? DT_STRING : builtin;
+    if (u_eq_ascii(name, name_len, "token")) {
+        return DT_TOKEN;
+    }
+    return library == RNG_LIBRARY_BUILTIN && !u_eq_ascii(name, name_len, "string") ? DT_UNKNOWN : DT_STRING;
 }
 
+/* The datatype of a pattern that validation builds: the compile checked its type already, so it is a known one. */
 static int rng_datatype_id(th_schema *schema, th_node *node, int default_datatype) {
     const th_node_attr *type = attr_exact(schema->tree, node, "type", 4);
-    return rng_datatype_in(type, type != NULL && rng_xsd_library(schema, node), default_datatype);
+    return rng_datatype_in(type, type == NULL ? RNG_LIBRARY_BUILTIN : rng_library(schema, node), default_datatype);
 }
 
 static int rng_local_is(th_node *node, const char *local);
@@ -1110,11 +1128,10 @@ static unsigned rng_xsd_params(int id) {
     if (dt_is_list(id)) {
         return RNG_PARAM_LENGTHS;
     }
-    while (id != DT_ANY_SIMPLE_TYPE && XSD_BUILTIN_BASES[id] != DT_ANY_SIMPLE_TYPE) {
+    while (XSD_BUILTIN_BASES[id] != DT_ANY_SIMPLE_TYPE) {
         id = XSD_BUILTIN_BASES[id];
     }
     switch (id) {
-    case DT_ANY_SIMPLE_TYPE:
     case DT_BOOLEAN:
         return 0;
     case DT_DECIMAL:
@@ -1131,25 +1148,108 @@ static unsigned rng_xsd_params(int id) {
     }
 }
 
+/* Pairs of facets, as FACET_FIX_NAMES indices, that one derivation step may not state together (XSD 1.0 part 2
+   "length and minLength or maxLength", "maxInclusive and maxExclusive", "minInclusive and minExclusive"). */
+static const unsigned char RNG_FACETS_APART[][2] = {{0, 2}, {5, 7}, {4, 6}};
+
+/* Pairs of facets whose first must stay below the second, or at most equal it when the third entry is 0 (XSD 1.0 part 2
+   "minLength <= maxLength", "minInclusive <= maxInclusive", "minExclusive <= maxExclusive", "minExclusive <
+   maxInclusive", "minInclusive < maxExclusive", "fractionDigits less than or equal to totalDigits"). */
+static const unsigned char RNG_FACET_ORDER[][3] = {{1, 2, 0}, {4, 5, 0}, {6, 7, 0}, {6, 5, 1}, {4, 7, 1}, {9, 8, 0}};
+
+static int rng_count_cmp(Py_ssize_t left, Py_ssize_t right) {
+    return (left > right) - (left < right);
+}
+
+/* How the facet of FACET_FIX_NAMES index `low` stands to the one of index `high` in `own`: -1, 0, 1, or 2 for bounds
+   the datatype's order does not place. */
+static int rng_facet_cmp(int id, const facetset *own, int low, int high) {
+    switch (low) {
+    case 1:
+        return rng_count_cmp(own->limits->min_length, own->limits->max_length);
+    case 9:
+        return rng_count_cmp(own->limits->fraction_digits, own->limits->total_digits);
+    default:
+        return facet_bound_cmp(id, own, low - 4, own, high - 4);
+    }
+}
+
+/* XSD 1.0 part 2 section 4.3's constraints on facets, for the one restriction of the built-in datatype `id` the
+   parameters of a <data> element make (Guidelines section 2). The built-in type's own facets are those an integer type
+   has, its bounds and the fractionDigits of 0 that Datatypes 3.3.13 fixes, and the minLength of 1 a list type has
+   (3.3.2, 3.3.10, 3.3.12). `stated` holds the FACET_FIX_ bits of `own`. Returns 0, or -1 with ValueError set. */
+static int rng_check_facets(int id, const facetset *own, unsigned stated) {
+    facetset base;
+    facet_range base_ranges[RANGE_COUNT];
+    facet_limits base_limits = {0};
+    Py_UCS4 base_text[2][24];
+    xsd_builtin_bounds(id, &base, base_ranges, base_text);
+    base.limits = &base_limits;
+    base.has_fraction_digits = id >= DT_INTEGER && id <= DT_UNSIGNED_BYTE;
+    base.has_min_length = dt_is_list(id);
+    base_limits.min_length = 1;
+    if (base.has_fraction_digits && (stated & FACET_FIX_FRACTION_DIGITS) && own->limits->fraction_digits != 0) {
+        PyErr_SetString(PyExc_ValueError,
+                        "RELAX NG <data> parameter 'fractionDigits' changes the value its datatype fixes");
+        return -1;
+    }
+    /* clause 1.2 of "length and minLength or maxLength": a minLength beside a length must be one that a type it
+       restricts states without a length, and only a list type has a minLength of its own; a length below that minLength
+       xsd_widened_facet refuses */
+    if ((stated & FACET_FIX_LENGTH) && (stated & FACET_FIX_MIN_LENGTH) &&
+        !(base.has_min_length && own->limits->min_length == base_limits.min_length)) {
+        PyErr_SetString(PyExc_ValueError, "RELAX NG <data> parameters 'length' and 'minLength' cannot both be given");
+        return -1;
+    }
+    for (size_t pair = 0; pair < sizeof(RNG_FACETS_APART) / sizeof(RNG_FACETS_APART[0]); pair++) {
+        const unsigned char *names = RNG_FACETS_APART[pair];
+        if ((stated >> names[0] & 1) && (stated >> names[1] & 1)) {
+            PyErr_Format(PyExc_ValueError, "RELAX NG <data> parameters '%s' and '%s' cannot both be given",
+                         FACET_FIX_NAMES[names[0]], FACET_FIX_NAMES[names[1]]);
+            return -1;
+        }
+    }
+    for (size_t pair = 0; pair < sizeof(RNG_FACET_ORDER) / sizeof(RNG_FACET_ORDER[0]); pair++) {
+        const unsigned char *rule = RNG_FACET_ORDER[pair];
+        if (!(stated >> rule[0] & 1) || !(stated >> rule[1] & 1)) {
+            continue;
+        }
+        const int order = rng_facet_cmp(id, own, rule[0], rule[1]);
+        if (order == 1 || (order == 0 && rule[2])) {
+            PyErr_Format(PyExc_ValueError, "RELAX NG <data> parameters '%s' and '%s' contradict each other",
+                         FACET_FIX_NAMES[rule[0]], FACET_FIX_NAMES[rule[1]]);
+            return -1;
+        }
+    }
+    const int widened = xsd_widened_facet(own, own, &base);
+    if (widened >= 0) {
+        PyErr_Format(PyExc_ValueError, "RELAX NG <data> parameter '%s' goes outside the values of its datatype",
+                     FACET_FIX_NAMES[widened]);
+        return -1;
+    }
+    return 0;
+}
+
 /* RELAX NG 4.16: a <data> element's parameter list must be one its datatype allows (section 6.2.8). The built-in
    library's string and token allow none (6.2.9). The XSD library allows any number of patterns and each other facet
-   rng_xsd_params gives the datatype, with a value of the type XSD 1.0 part 2 section 4.3 gives that facet: a
+   rng_xsd_params gives the datatype once, with a value of the type XSD 1.0 part 2 section 4.3 gives that facet: a
    nonNegativeInteger for the lengths and fractionDigits, a positiveInteger for totalDigits, a value of the datatype for
    a bound. The Guidelines normalize the value's whitespace first; trimming is enough, since no lexical form of these
    types holds whitespace. Returns 0, or -1 with ValueError set. */
-static int rng_check_params(th_schema *schema, th_node *data) {
-    int xsd_library = -1; /* looked up at the first parameter: most <data> elements have none */
-    int id = DT_STRING;
-    unsigned allowed = 0;
+static int rng_check_params(th_schema *schema, th_node *data, int xsd_library, int id) {
+    const unsigned allowed = xsd_library ? rng_xsd_params(id) : 0;
+    unsigned seen = 0;
+    facetset own; /* the facets the parameters state, set up at the first of them */
+    facet_range ranges[RANGE_COUNT];
+    facet_limits limits;
     for (th_node *child = data->first_child; child != NULL; child = child->next_sibling) {
-        const th_node_attr *attr = rng_local_is(child, "param") ? attr_exact(schema->tree, child, "name", 4) : NULL;
-        if (attr == NULL) {
+        if (!rng_local_is(child, "param")) {
             continue;
         }
-        if (xsd_library < 0) {
-            xsd_library = rng_xsd_library(schema, data);
-            id = rng_datatype_in(attr_exact(schema->tree, data, "type", 4), xsd_library, DT_STRING);
-            allowed = xsd_library ? rng_xsd_params(id) : 0;
+        const th_node_attr *attr = attr_exact(schema->tree, child, "name", 4);
+        if (attr == NULL) { /* section 3: param ::= <param name="NCName"> string </param> */
+            PyErr_SetString(PyExc_ValueError, "RELAX NG <param> is missing the required name attribute");
+            return -1;
         }
         const Py_UCS4 *name = attr->value;
         Py_ssize_t name_len = attr->value_len;
@@ -1164,6 +1264,12 @@ static int rng_check_params(th_schema *schema, th_node *data) {
                          name_utf8(name, name_len, name_text, sizeof(name_text)));
             return -1;
         }
+        if (seen & facet) { /* Guidelines section 2: only pattern may repeat */
+            PyErr_Format(PyExc_ValueError, "RELAX NG <data> parameter '%s' is given more than once",
+                         name_utf8(name, name_len, name_text, sizeof(name_text)));
+            return -1;
+        }
+        seen |= facet;
         Py_ssize_t value_len = 0;
         const Py_UCS4 *value = element_text_raw(schema->tree, child, &value_len);
         if (PyErr_Occurred()) { /* GCOVR_EXCL_BR_LINE: lazy text OOM */
@@ -1180,8 +1286,42 @@ static int rng_check_params(th_schema *schema, th_node *data) {
                          name_utf8(value, value_len, value_text, sizeof(value_text)));
             return -1;
         }
+        if (seen == facet) {
+            facetset_init(&own, id);
+            own.ranges = ranges;
+            own.limits = &limits;
+        }
+        facet_add(schema, &own, name, name_len, value, value_len);
     }
-    return 0;
+    if (seen == 0) {
+        return 0;
+    }
+    facet_parse_ranges(&own);
+    return rng_check_facets(id, &own, seen);
+}
+
+/* RELAX NG 4.16: "the type attribute must identify a datatype within the datatype library identified by the value of
+   the datatypeLibrary attribute", and a <data> element's parameters must be ones that datatype allows. `data` tells a
+   <data> from a <value>, whose absent type is the built-in token (4.4). A library this validator does not support is
+   exempt, as section 8 lets it be. Returns the datatype, or -1 with ValueError set. */
+static int rng_check_datatype(th_schema *schema, th_node *node, int data) {
+    const int default_datatype = data ? DT_STRING : DT_TOKEN;
+    const th_node_attr *type = attr_exact(schema->tree, node, "type", 4);
+    if (!data && type == NULL) {
+        return default_datatype;
+    }
+    const int library = rng_library(schema, node);
+    const int id = rng_datatype_in(type, library, default_datatype);
+    if (id == DT_UNKNOWN) {
+        char type_text[200];
+        PyErr_Format(PyExc_ValueError, "RELAX NG <%s> type '%s' is not a datatype of its library",
+                     data ? "data" : "value", name_utf8(type->value, type->value_len, type_text, sizeof(type_text)));
+        return -1;
+    }
+    if (data && rng_check_params(schema, node, library == RNG_LIBRARY_XSD, id) < 0) {
+        return -1;
+    }
+    return id;
 }
 
 static pattern *rng_build(th_schema *schema, th_node *node);
@@ -1386,11 +1526,13 @@ static pattern *rng_build_open(th_schema *schema, th_node *node, rng_build_frame
         if (node_pat == NULL) {          /* GCOVR_EXCL_BR_LINE: arena OOM */
             return schema->p_notallowed; /* GCOVR_EXCL_LINE */
         }
-        /* compile time only, as for <interleave>: a define validation builds was scanned at compile */
-        if (schema->intern == NULL && rng_check_params(schema, node) < 0) {
+        /* checked at compile only, as for <interleave>: a define validation builds was scanned at compile */
+        const int id =
+            schema->intern == NULL ? rng_check_datatype(schema, node, 1) : rng_datatype_id(schema, node, DT_STRING);
+        if (id < 0) {
             return schema->p_notallowed;
         }
-        node_pat->datatype_id = rng_datatype_id(schema, node, DT_STRING);
+        node_pat->datatype_id = id;
         facetset *facets = arena_alloc(&schema->mem, sizeof(*facets));
         if (facets == NULL) {            /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return schema->p_notallowed; /* GCOVR_EXCL_LINE */
@@ -1405,7 +1547,12 @@ static pattern *rng_build_open(th_schema *schema, th_node *node, rng_build_frame
         if (node_pat == NULL) {          /* GCOVR_EXCL_BR_LINE: arena OOM */
             return schema->p_notallowed; /* GCOVR_EXCL_LINE */
         }
-        node_pat->datatype_id = rng_datatype_id(schema, node, DT_TOKEN);
+        const int id =
+            schema->intern == NULL ? rng_check_datatype(schema, node, 0) : rng_datatype_id(schema, node, DT_TOKEN);
+        if (id < 0) {
+            return schema->p_notallowed;
+        }
+        node_pat->datatype_id = id;
         Py_ssize_t raw_len = 0;
         const Py_UCS4 *raw = element_text_raw(tree, node, &raw_len);
         node_pat->value_ws = dt_default_ws(node_pat->datatype_id);
@@ -1447,12 +1594,13 @@ static th_node *rng_build_next(th_schema *schema, rng_build_frame *frame) {
     }
     for (; child != NULL; child = child->next_sibling) {
         if (is_schema_el(schema, child, RNG_NS, "param")) {
-            const th_node_attr *pname = attr_exact(schema->tree, child, "name", 4);
+            const th_node_attr *pname = attr_exact(schema->tree, child, "name", 4); /* rng_check_params saw it */
+            const Py_UCS4 *name = pname->value;
+            Py_ssize_t name_len = pname->value_len;
+            dt_trim_bound(&name, &name_len); /* 4.2 strips a name attribute */
             Py_ssize_t vlen = 0;
             const Py_UCS4 *value = element_text_raw(schema->tree, child, &vlen);
-            if (pname != NULL) {
-                facet_add(schema, frame->made->facets, pname->value, pname->value_len, value, vlen);
-            }
+            facet_add(schema, frame->made->facets, name, name_len, value, vlen);
         } else if (is_schema_el(schema, child, RNG_NS, "except")) {
             frame->next = child->next_sibling;
             return child;
@@ -3900,7 +4048,8 @@ static int rng_check_unused_refs(th_schema *schema, th_node *container) {
             }
         }
         /* 4.16 holds unreachable patterns to its constraints too */
-        if (rng_local_is(child, "data") && rng_check_params(schema, child) < 0) {
+        const int data = rng_local_is(child, "data");
+        if ((data || rng_local_is(child, "value")) && rng_check_datatype(schema, child, data) < 0) {
             return -1;
         }
         rng_check_href(child);
@@ -4085,15 +4234,17 @@ static int rng_scan(th_schema *schema, th_node *container, int depth, nodevec *p
                     goto done;                          /* GCOVR_EXCL_LINE */
                 }
                 continue;
-            default:
-                if (child->first_child != NULL && rng_local_name_is(child->text, child->text_len, "data", 4) &&
-                    rng_check_params(schema, child) < 0) {
+            default: {
+                const int data = rng_local_name_is(child->text, child->text_len, "data", 4);
+                if ((data || rng_local_name_is(child->text, child->text_len, "value", 5)) &&
+                    rng_check_datatype(schema, child, data) < 0) {
                     goto done;
                 }
                 pending->attrs |=
                     schema->rng_attributes && rng_local_name_is(child->text, child->text_len, "attribute", 9);
                 next = child->first_child;
                 break;
+            }
             }
         }
         rng_scan_frame *grown = walk_reserve(stack, local, top, &cap, sizeof(rng_scan_frame));

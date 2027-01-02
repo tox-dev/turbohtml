@@ -262,6 +262,9 @@ def test_data_with_xsd_library() -> None:
         pytest.param("gYearMonth", "2000-13", False, id="gYearMonth-month"),
         pytest.param("gDay", "---31", True, id="gDay"),
         pytest.param("gDay", "---32", False, id="gDay-day"),
+        pytest.param("nonNegativeInteger", "-0", True, id="nonNegativeInteger-minus-zero"),
+        pytest.param("nonNegativeInteger", "-1", False, id="nonNegativeInteger-minus-one"),
+        pytest.param("unsignedShort", "-0", False, id="unsignedShort-minus-zero"),
     ],
 )
 def test_data_xsd_scalar_builtins(
@@ -3341,26 +3344,12 @@ def test_rng_cdata_and_prefixed_attribute() -> None:
     assert rng_ok(schema, '<doc xmlns:p="urn:a" p:id="1"><![CDATA[body]]></doc>')
 
 
-def test_rng_data_param_without_name() -> None:
-    schema = (
-        f'<grammar xmlns="{_RELAXNG_NS}" datatypeLibrary="{_DT}"><start>'
-        '<element name="e"><data type="string"><param>ignored</param></data></element></start></grammar>'
-    )
-    assert rng_ok(schema, "<e>hello</e>")
-
-
-def test_rng_default_library_string_and_unknown_xsd_type() -> None:
+def test_rng_default_library_string_and_token() -> None:
     # default datatype library: "string" (not token) exercises the DT_STRING branch
     assert rng_ok(rwrap('<element name="s"><data type="string"/></element>'), "<doc><s>x</s></doc>")
-    # an explicit non-XSD datatype library falls back to the built-in string/token library
     assert rng_ok(
         f'<element name="s" xmlns="{_RELAXNG_NS}" datatypeLibrary=""><data type="token"/></element>',
         "<s>x</s>",
-    )
-    # the XSD library with an unrecognized type name falls back to string
-    assert rng_ok(
-        f'<element name="s" xmlns="{_RELAXNG_NS}" datatypeLibrary="{_DT}"><data type="madeUp"/></element>',
-        "<s>anything</s>",
     )
 
 
@@ -5683,7 +5672,8 @@ def test_rng_scan_name_ending_in_ref_is_not_a_ref(schema: str) -> None:
         pytest.param("date", "2023-02-29", False, id="date-common-year-february-29"),
         pytest.param("date", "1900-02-29", False, id="date-century-not-leap"),
         pytest.param("date", "2000-02-29", True, id="date-400-year-leap"),
-        pytest.param("date", "0000-02-29", True, id="date-year-zero-leap"),
+        pytest.param("date", "0000-02-29", False, id="date-year-zero"),
+        pytest.param("date", "-0004-02-29", True, id="date-bce-leap"),
         pytest.param("date", f"1{'0' * 399}1-02-29", False, id="date-long-common"),
         pytest.param("dateTime", "2023-02-30T12:00:00", False, id="dateTime-february-30"),
         pytest.param("dateTime", "2024-02-29T23:59:59Z", True, id="dateTime-leap-day"),
@@ -5913,7 +5903,6 @@ def test_data_length_and_digit_facets(datatype: str, facet: str, valid: str, inv
         pytest.param("date", "maxLength", id="date-length"),
         pytest.param("double", "fractionDigits", id="double-digits"),
         pytest.param("boolean", "length", id="boolean-length"),
-        pytest.param("anySimpleType", "minLength", id="any-simple-type"),
     ],
 )
 def test_data_param_the_datatype_does_not_take(datatype: str, param: str) -> None:
@@ -5993,6 +5982,276 @@ _INT_MAX_LENGTH: Final[str] = '<data type="int"><param name="maxLength">2</param
 )
 def test_data_param_checked_in_every_pattern(schema: str) -> None:
     with pytest.raises(ValueError, match=r"^RELAX NG <data> parameter 'maxLength' is not one its datatype allows$"):
+        RelaxNG(schema)
+
+
+@pytest.mark.parametrize(
+    ("datatype", "param", "values"),
+    [
+        pytest.param("string", "length", ("2", "3"), id="length"),
+        pytest.param("string", "maxLength", ("4", "4"), id="same-value"),
+        pytest.param("int", "maxInclusive", ("5", "9"), id="bound"),
+        pytest.param("decimal", "totalDigits", ("3", " 3 "), id="digits"),
+    ],
+)
+def test_data_param_given_twice(datatype: str, param: str, values: tuple[str, str]) -> None:
+    params = "".join(f'<param name="{param}">{value}</param>' for value in values)
+    schema = grammar(
+        f'<start><element name="r"><data type="{datatype}">{params}</data></element></start>',
+        attrs=f'datatypeLibrary="{_DT}"',
+    )
+    with pytest.raises(ValueError, match=rf"^RELAX NG <data> parameter '{param}' is given more than once$"):
+        RelaxNG(schema)
+
+
+@pytest.mark.parametrize(
+    ("library", "body", "text", "expected"),
+    [
+        pytest.param(_DT, '<data type="string"><param name=" length ">2</param></data>', "ab", True, id="facet-fits"),
+        pytest.param(_DT, '<data type="string"><param name=" length ">2</param></data>', "abcd", False, id="facet"),
+        pytest.param(_DT, '<data type="string"><param name="\tpattern\n">a</param></data>', "b", False, id="pattern"),
+        pytest.param(_DT, '<data type=" integer "/>', "12", True, id="xsd-type-fits"),
+        pytest.param(_DT, '<data type=" integer "/>', "x", False, id="xsd-type"),
+        pytest.param("", '<value type=" token ">a b</value>', " a  b ", True, id="built-in-type"),
+    ],
+)
+def test_data_names_are_stripped(library: str, body: str, text: str, *, expected: bool) -> None:
+    schema = grammar(
+        f'<start><element name="r"><ref name="v"/></element></start><define name="v">{body}</define>',
+        attrs=f'datatypeLibrary="{library}"',
+    )
+    assert check(schema, f"<r>{text}</r>").valid is expected
+
+
+@pytest.mark.parametrize(
+    ("element", "body"),
+    [
+        pytest.param("data", '<data type="integr"/>', id="xsd"),
+        pytest.param("data", '<data type="integr"><param name="pattern">a</param></data>', id="xsd-with-params"),
+        pytest.param("value", '<value type="integr">1</value>', id="xsd-value"),
+    ],
+)
+@pytest.mark.parametrize(
+    "place",
+    [
+        pytest.param('<element name="doc" xmlns="{ns}" datatypeLibrary="{lib}">{body}</element>', id="no-grammar"),
+        pytest.param(
+            '<grammar xmlns="{ns}" datatypeLibrary="{lib}"><start><element name="r">{body}</element></start></grammar>',
+            id="start",
+        ),
+        pytest.param(
+            '<grammar xmlns="{ns}" datatypeLibrary="{lib}"><start><element name="r"><ref name="v"/></element></start>'
+            '<define name="v">{body}</define></grammar>',
+            id="ref",
+        ),
+        pytest.param(
+            '<grammar xmlns="{ns}" datatypeLibrary="{lib}"><start><element name="r"><text/></element></start>'
+            '<define name="dead">{body}</define></grammar>',
+            id="unreachable",
+        ),
+    ],
+)
+def test_type_the_xsd_library_does_not_hold(place: str, element: str, body: str) -> None:
+    with pytest.raises(ValueError, match=rf"^RELAX NG <{element}> type 'integr' is not a datatype of its library$"):
+        RelaxNG(place.format(ns=_RELAXNG_NS, lib=_DT, body=body))
+
+
+def _params(**values: str) -> str:
+    return "".join(f'<param name="{name}">{value}</param>' for name, value in values.items())
+
+
+@pytest.mark.parametrize(
+    ("datatype", "params", "message"),
+    [
+        pytest.param(
+            "integer",
+            _params(fractionDigits="2"),
+            "parameter 'fractionDigits' changes the value its datatype fixes",
+            id="fixed-fraction-digits",
+        ),
+        pytest.param(
+            "string",
+            _params(length="3", minLength="1"),
+            "parameters 'length' and 'minLength' cannot both",
+            id="length-min",
+        ),
+        pytest.param(
+            "string",
+            _params(length="3", maxLength="5"),
+            "parameters 'length' and 'maxLength' cannot both",
+            id="length-max",
+        ),
+        pytest.param(
+            "NMTOKENS",
+            _params(length="3", minLength="2"),
+            "parameters 'length' and 'minLength' cannot both",
+            id="list-length-new-min",
+        ),
+        pytest.param(
+            "int",
+            _params(maxInclusive="9", maxExclusive="8"),
+            "parameters 'maxInclusive' and 'maxExclusive' cannot both",
+            id="max-both",
+        ),
+        pytest.param(
+            "int",
+            _params(minInclusive="1", minExclusive="0"),
+            "parameters 'minInclusive' and 'minExclusive' cannot both",
+            id="min-both",
+        ),
+        pytest.param(
+            "string",
+            _params(minLength="5", maxLength="3"),
+            "parameters 'minLength' and 'maxLength' contradict",
+            id="min-over-max-length",
+        ),
+        pytest.param(
+            "date",
+            _params(minInclusive="2020-02-01", maxInclusive="2020-01-01"),
+            "parameters 'minInclusive' and 'maxInclusive' contradict",
+            id="inclusive-order",
+        ),
+        pytest.param(
+            "float",
+            _params(minExclusive="6", maxExclusive="5"),
+            "parameters 'minExclusive' and 'maxExclusive' contradict",
+            id="exclusive-order",
+        ),
+        pytest.param(
+            "decimal",
+            _params(minExclusive="5", maxInclusive="5.0"),
+            "parameters 'minExclusive' and 'maxInclusive' contradict",
+            id="exclusive-at-inclusive",
+        ),
+        pytest.param(
+            "double",
+            _params(minInclusive="5", maxExclusive="5"),
+            "parameters 'minInclusive' and 'maxExclusive' contradict",
+            id="inclusive-at-exclusive",
+        ),
+        pytest.param(
+            "decimal",
+            _params(totalDigits="2", fractionDigits="3"),
+            "parameters 'fractionDigits' and 'totalDigits' contradict",
+            id="fraction-over-total",
+        ),
+        pytest.param(
+            "byte", _params(minExclusive="127"), "parameter 'minExclusive' goes outside the values", id="above-byte"
+        ),
+        pytest.param(
+            "unsignedByte",
+            _params(maxExclusive="0"),
+            "parameter 'maxExclusive' goes outside the values",
+            id="below-unsigned-byte",
+        ),
+        pytest.param(
+            "NMTOKENS", _params(minLength="0"), "parameter 'minLength' goes outside the values", id="list-min"
+        ),
+        pytest.param("NMTOKENS", _params(length="0"), "parameter 'length' goes outside the values", id="list-length"),
+        pytest.param("IDREFS", _params(maxLength="0"), "parameter 'maxLength' goes outside the values", id="list-max"),
+    ],
+)
+def test_data_params_the_facet_constraints_refuse(datatype: str, params: str, message: str) -> None:
+    schema = wrap(f'<data type="{datatype}">{params}</data>', attrs=f'datatypeLibrary="{_DT}"')
+    with pytest.raises(ValueError, match=rf"^RELAX NG <data> {escape(message)}"):
+        RelaxNG(schema)
+
+
+@pytest.mark.parametrize(
+    ("datatype", "params", "text", "expected"),
+    [
+        pytest.param("byte", _params(fractionDigits="0"), "5", True, id="fixed-fraction-digits-kept"),
+        pytest.param("NMTOKENS", _params(length="2", minLength="1"), "a b", True, id="list-length-inherited-min"),
+        pytest.param("NMTOKENS", _params(minLength="1", maxLength="1"), "a b", False, id="list-one-item"),
+        pytest.param("string", _params(minLength="3", maxLength="3"), "abc", True, id="equal-lengths"),
+        pytest.param("int", _params(minInclusive="1", maxInclusive="1"), "1", True, id="equal-inclusive"),
+        pytest.param("float", _params(minExclusive="5", maxExclusive="5"), "5", False, id="equal-exclusive"),
+        pytest.param("decimal", _params(totalDigits="3", fractionDigits="3"), "0.125", True, id="equal-digits"),
+        pytest.param("byte", _params(minExclusive="126"), "127", True, id="inside-byte"),
+        pytest.param(
+            "dateTime",
+            _params(minInclusive="2020-01-01T05:00:00Z", maxInclusive="2020-01-01T00:00:00"),
+            "2020-01-01T03:00:00Z",
+            False,
+            id="bounds-the-order-does-not-place",
+        ),
+        pytest.param("int", _params(minExclusive="1", maxInclusive="9"), "9", True, id="exclusive-below-inclusive"),
+    ],
+)
+def test_data_params_the_facet_constraints_allow(datatype: str, params: str, text: str, *, expected: bool) -> None:
+    schema = wrap(f'<data type="{datatype}">{params}</data>', attrs=f'datatypeLibrary="{_DT}"')
+    assert check(schema, f"<doc>{text}</doc>").valid is expected
+
+
+@pytest.mark.parametrize(
+    ("element", "body"),
+    [
+        pytest.param("data", '<data type="anySimpleType"/>', id="data"),
+        pytest.param("data", '<data type=" anySimpleType "><param name="minLength">1</param></data>', id="params"),
+        pytest.param("value", '<value type="anySimpleType">x</value>', id="value"),
+    ],
+)
+def test_type_any_simple_type_is_no_datatype_of_the_xsd_library(element: str, body: str) -> None:
+    with pytest.raises(
+        ValueError, match=rf"^RELAX NG <{element}> type '\s*anySimpleType\s*' is not a datatype of its library$"
+    ):
+        RelaxNG(wrap(body, attrs=f'datatypeLibrary="{_DT}"'))
+
+
+@pytest.mark.parametrize(
+    ("element", "body", "name"),
+    [
+        pytest.param("data", '<data type="integer"/>', "integer", id="data"),
+        pytest.param("value", '<value type="normalizedString">a</value>', "normalizedString", id="value"),
+        pytest.param("data", '<data type="Token"/>', "Token", id="case"),
+    ],
+)
+@pytest.mark.parametrize("attrs", [pytest.param('datatypeLibrary=""', id="empty"), pytest.param("", id="absent")])
+def test_type_the_built_in_library_does_not_hold(element: str, body: str, name: str, attrs: str) -> None:
+    with pytest.raises(ValueError, match=rf"^RELAX NG <{element}> type '{name}' is not a datatype of its library$"):
+        RelaxNG(wrap(body, attrs=attrs))
+
+
+@pytest.mark.parametrize(
+    ("body", "text", "expected"),
+    [
+        pytest.param('<data type="ID"/>', "a b", True, id="data-reads-as-string"),
+        pytest.param('<value type="token">a b</value>', " a  b ", True, id="token"),
+        pytest.param('<value type="ID">a b</value>', " a  b ", False, id="value-reads-as-string"),
+    ],
+)
+def test_type_of_an_unsupported_library_reads_as_built_in(body: str, text: str, *, expected: bool) -> None:
+    schema = wrap(body, attrs='datatypeLibrary="http://relaxng.org/ns/compatibility/datatypes/1.0"')
+    assert check(schema, f"<doc>{text}</doc>").valid is expected
+
+
+def test_nameless_param_outside_data_collects_no_pattern() -> None:
+    assert not check(wrap("<param>x</param><text/>"), "<doc>x</doc>").valid
+
+
+_NAMELESS_PARAM: Final[str] = '<data type="string"><param>2</param></data>'
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(wrap(_NAMELESS_PARAM, attrs=f'datatypeLibrary="{_DT}"'), id="no-grammar"),
+        pytest.param(
+            grammar(f'<start><element name="r">{_NAMELESS_PARAM}</element></start>', attrs=f'datatypeLibrary="{_DT}"'),
+            id="start",
+        ),
+        pytest.param(
+            grammar(
+                f'<start><element name="r"><text/></element></start><define name="dead">{_NAMELESS_PARAM}</define>',
+                attrs=f'datatypeLibrary="{_DT}"',
+            ),
+            id="unreachable",
+        ),
+        pytest.param(wrap('<data type="string"><param>2</param></data>'), id="built-in-library"),
+    ],
+)
+def test_data_param_without_a_name(schema: str) -> None:
+    with pytest.raises(ValueError, match=r"^RELAX NG <param> is missing the required name attribute$"):
         RelaxNG(schema)
 
 

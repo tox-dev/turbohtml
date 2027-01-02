@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import random
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 import pytest
 from fuzz.sanitize_oracles import (
@@ -18,9 +18,44 @@ from fuzz.sanitize_oracles import (
 from turbohtml import ProcessingInstruction, parse_fragment
 from turbohtml.clean import OnDisallowed, Policy, sanitize_node
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 _TABLE_ROWS: Final[Policy] = Policy(tags=frozenset({"table", "tr", "td"}))
 _TABLE_CELLS: Final[Policy] = Policy(tags=frozenset({"table", "td"}))
 _SELECT_ROW: Final[Policy] = Policy(tags=frozenset({"table", "tr", "select", "option"}))
+# the scheduled run's seed 204 finding: the fourth copy of the reopened <a> is past the serializer's clone budget
+_SEED_204: Final[str] = (
+    "<a title=\"ignobject/><var><tr><dfn foo=abc foo='bar><path name='abc'><textarea data-foo= <;><mi>"
+    '<annotation-xml encoding="><form><header><p >  </a>'
+)
+_SEED_204_POLICY: Final[Policy] = Policy(
+    tags=frozenset({
+        "a",
+        "blockquote",
+        "h5",
+        "h6",
+        "img",
+        "li",
+        "math",
+        "ol",
+        "plaintext",
+        "s",
+        "select",
+        "small",
+        "td",
+        "th",
+        "tr",
+    }),
+    attributes={"*": frozenset({"name", "ping", "title", "to"})},
+    on_disallowed_tag=OnDisallowed.STRIP,
+)
+_TITLED: Final[Policy] = Policy(
+    tags=frozenset({"a", "p", "div"}),
+    attributes={"*": frozenset({"id", "title"})},
+    on_disallowed_tag=OnDisallowed.STRIP,
+)
+_LONG_TITLE: Final[str] = "t" * 142
 
 
 @pytest.mark.parametrize(
@@ -34,11 +69,53 @@ _SELECT_ROW: Final[Policy] = Policy(tags=frozenset({"table", "tr", "select", "op
         pytest.param("<table><td>a</td> <td>b</td></table>", _TABLE_ROWS, id="text-after-omitted-cell"),
         pytest.param("<table><tr><select><option>x</option></select></tr></table>", _SELECT_ROW, id="select-branch"),
         pytest.param("<template><p>x</p></template>", Policy(tags=frozenset({"template", "p"})), id="template"),
+        pytest.param('<b>a\n|    "b</b>', Policy(tags=frozenset({"b"})), id="text-line-starting-with-a-bar"),
+        pytest.param("<b>a\n| <i>x</b>", Policy(tags=frozenset({"b"})), id="text-line-like-a-start-tag"),
+        pytest.param(
+            '<b title="a\n|  z">c</b>',
+            Policy(tags=frozenset({"b"}), attributes={"b": frozenset({"title"})}),
+            id="attribute-line-starting-with-a-bar",
+        ),
+        pytest.param(_SEED_204, _SEED_204_POLICY, id="clone-past-the-budget"),
+        pytest.param(f'<a id=i title="{_LONG_TITLE}"><form><header><p>  </a>', _TITLED, id="clone-with-two-attributes"),
     ],
 )
 def test_reparse_matches_the_sanitized_tree(markup: str, policy: Policy) -> None:
     tree = sanitize_node(parse_fragment(markup, "div", positions=False), policy)
     assert _mutation_detail(tree, tree.inner_html, policy) is None
+
+
+@pytest.mark.parametrize(
+    ("markup", "policy", "alter"),
+    [
+        pytest.param(
+            _SEED_204, _SEED_204_POLICY, lambda out: out.replace("<a>  </a>", "<a> x</a>"), id="text-after-the-clone"
+        ),
+        pytest.param(
+            f'<a id=i title="{_LONG_TITLE}"><form><header><p>  </a>',
+            _TITLED,
+            lambda out: out.replace("<a>  </a>", '<a id="i">  </a>'),
+            id="clone-keeping-some-attributes",
+        ),
+        pytest.param(
+            "<p><a title=t>1<p>2", _TITLED, lambda out: out.replace('<a title="t">2', "<a>2"), id="budget-unspent"
+        ),
+        pytest.param("<a title=t>1</a>", _TITLED, lambda out: out.replace(' title="t"', ""), id="no-earlier-copy"),
+        pytest.param(
+            f"<div title={_LONG_TITLE}>1</div><div title={_LONG_TITLE}>2</div>" * 3,
+            _TITLED,
+            lambda out: out.replace(f'<div title="{_LONG_TITLE}">2', "<div>2"),
+            id="not-a-formatting-element",
+        ),
+    ],
+)
+def test_attributes_the_clone_budget_cannot_explain_are_reported(
+    markup: str, policy: Policy, alter: Callable[[str], str]
+) -> None:
+    tree = sanitize_node(parse_fragment(markup, "div", positions=False), policy)
+    serialized = tree.inner_html
+    assert alter(serialized) != serialized
+    assert _mutation_detail(tree, alter(serialized), policy) is not None
 
 
 @pytest.mark.parametrize(
@@ -53,6 +130,7 @@ def test_reparse_matches_the_sanitized_tree(markup: str, policy: Policy) -> None
         ),
         pytest.param("&#13;", "\r", Policy(), id="raw-carriage-return"),
         pytest.param("<b>a</b>", "<b>a</b><!--c-->", Policy(), id="extra-comment"),
+        pytest.param("<b>a\n|x</b>", "<b>a\n|y</b>", Policy(tags=frozenset({"b"})), id="altered-line-after-a-bar"),
     ],
 )
 def test_divergence_from_the_sanitized_tree_is_reported(markup: str, serialized: str, policy: Policy) -> None:
@@ -81,6 +159,30 @@ def test_template_content_dumps_under_its_template() -> None:
     # html5lib's minidom builder keeps a template's children in place, with no content fragment line
     tree = parse_fragment("<template><p>x</p></template>", "div", positions=False)
     assert _mutation_detail(tree, tree.inner_html, Policy()) == "turbohtml @content != html5lib <p>"
+
+
+def test_clone_past_the_budget_after_every_kind_of_node_is_accepted() -> None:
+    # the select sends the comparison to the turbohtml re-parse, the only one that dumps template content alike, and
+    # the output before the copies funds them, so the title is longer to leave the fourth one past the budget
+    markup = f"<select></select><template>x</template><!--c--><a title={'t' * 200}><form><header><p>  </a>"
+    tree = parse_fragment(markup, "div", positions=False)
+    serialized = tree.inner_html
+    tree.append(ProcessingInstruction("target", "data"))
+    assert _mutation_detail(tree, serialized, Policy()) is None
+
+
+@pytest.mark.parametrize(
+    "leaf",
+    [
+        pytest.param("x", id="text"),
+        # the 500 start tags fund the copies, so the title outgrows them to leave the fourth one past the budget
+        pytest.param(f'<a title="{"t" * 1500}"><form><header><p>  </a>', id="clone-past-the-budget"),
+    ],
+)
+def test_tree_just_under_the_depth_cap_is_compared(leaf: str) -> None:
+    # the oracle compares trees up to 511 levels deep, so each level may take only one frame of Python's recursion
+    tree = sanitize_node(parse_fragment(f"{'<div>' * 500}{leaf}", "div", positions=False), _TITLED)
+    assert _mutation_detail(tree, tree.inner_html, _TITLED) is None
 
 
 def test_node_without_a_dump_line_stays_out_of_the_comparison() -> None:

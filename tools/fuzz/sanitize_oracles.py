@@ -3,7 +3,8 @@ Wrong-output oracles for ``turbohtml.clean.sanitize``: the ``--mode oracle`` lan
 
 A sanitizer bug usually returns unsafe or altered markup without crashing, so each oracle compares the sanitizer with
 code it does not share. ``mutation`` re-parses the output with the vendored html5lib-python and requires the tree the
-sanitizer judged, less the implied table wrappers a policy omits; ``policy`` requires that re-parsed tree to obey the
+sanitizer judged, less the implied table wrappers a policy omits and the attributes of reopened formatting elements the
+serializer's clone budget leaves out; ``policy`` requires that re-parsed tree to obey the
 random Policy that produced it; ``url`` compares each keep or drop of a URL attribute with the scheme turbohtml's WHATWG
 ``normalize_url`` reads from the decoded value.
 
@@ -114,6 +115,23 @@ _IMPLIED_WRAPPERS: Final[frozenset[tuple[str, str]]] = frozenset({
     ("tr", "tbody"),
     ("colgroup", "table"),
 })
+# the WHATWG formatting elements: the tree builder reopens only these, so only they are copies carrying attributes
+_FORMATTING: Final[frozenset[str]] = frozenset({
+    "a",
+    "b",
+    "big",
+    "code",
+    "em",
+    "font",
+    "i",
+    "nobr",
+    "s",
+    "small",
+    "strike",
+    "strong",
+    "tt",
+    "u",
+})
 
 
 def main() -> int:
@@ -209,22 +227,22 @@ def _mutation_detail(tree: Node, serialized: str, policy: Policy) -> str | None:
     # Describe where the independent re-parse of ``serialized`` first departs from ``tree``, or return None.
     #
     # The description names node shapes, not their text, so divergences that differ only in payload share a signature.
-    expected = _normalized_dump(tree, policy)
     # html5lib-python and parse5 8.0 predate the customizable <select> parsing the pinned WPT corpus expects
     # (tests/conformance/data/wpt_html_tree.json keeps <select><div>), so only turbohtml can re-parse a select
     if any(element.tag == "select" and element.namespace is Namespace.HTML for element in _elements(tree)):
         reference = "turbohtml-reparse"
+        bar = "| "
         reparsed = _normalized_dump(parse_fragment(serialized, _CONTEXT, positions=False, scripting=True), policy)
     else:
         reference = "html5lib"
         dom = _reparse(serialized)
         _unwrap_omitted(dom, policy)
-        # It nests fragment children one column deeper than the .dat files, the offset ``convertTreeDump`` strips in
-        # html5lib/tests/tree_construction.py; continuation lines of a multi-line text node carry no bar and stay as
-        # they are.
-        lines = _DOM_BUILDER(namespaceHTMLElements=False).testSerializer(dom).split("\n")[1:]
-        reparsed = "\n".join(f"| {line[3:]}" if line.startswith("|") else line for line in lines)
-    if expected == reparsed:
+        # It nests fragment children one column deeper than the .dat files. Shifting its lines back would also shift a
+        # text or attribute continuation line that starts with a bar, so the turbohtml side is dumped at its columns.
+        bar = "|  "
+        reparsed = "\n".join(_DOM_BUILDER(namespaceHTMLElements=False).testSerializer(dom).split("\n")[1:])
+    expected = "\n".join(_dump_turbohtml(tree.children, policy, layout=_DumpLayout(bar=bar)))
+    if expected == reparsed or _clone_budget_explains(tree, policy, reparsed, bar):
         return None
     return next(
         f"turbohtml {_shape(want)} != {reference} {_shape(got)}"
@@ -233,18 +251,118 @@ def _mutation_detail(tree: Node, serialized: str, policy: Policy) -> str | None:
     )
 
 
+def _clone_budget_explains(tree: Node, policy: Policy, reparsed: str, bar: str) -> bool:
+    # Whether the re-parse departs from ``tree`` only where the serializer left every attribute of a reopened
+    # formatting element out, as its clone budget does (docs/explanation/serialization.rst), at a point that budget
+    # could be spent.
+    #
+    # Each pass drops the attributes of the element whose attribute line the dumps first part at, so a copy written
+    # with only some of its attributes, or with altered ones, still parts the dumps on the next pass.
+    lines = reparsed.split("\n")
+    bare: frozenset[int] = frozenset()
+    while True:
+        owners: list[Element | None] = []
+        dumped = [
+            (line, owner)
+            for entry, owner in zip(
+                _dump_turbohtml(tree.children, policy, layout=_DumpLayout(bar=bar, bare=bare, owners=owners)),
+                owners,
+                strict=True,
+            )
+            for line in entry.split("\n")
+        ]
+        if len(dumped) == len(lines) and all(line == got for (line, _), got in zip(dumped, lines, strict=True)):
+            return _clone_budget_refuses(tree, policy, bare)
+        owner = next(
+            (owner for (line, owner), got in zip(dumped, [*lines, *[None] * len(dumped)], strict=False) if line != got),
+            None,
+        )
+        if owner is None or owner.namespace is not Namespace.HTML or owner.tag not in _FORMATTING:
+            return False
+        bare |= {id(owner)}
+
+
+def _clone_budget_refuses(tree: Node, policy: Policy, bare: frozenset[int]) -> bool:
+    # Whether serialize/internal.h ser_open_clone_refused could refuse the attributes of every element in ``bare``.
+    #
+    # It writes the first copy of a value set in full, and a later one when the attributes cost no more than the
+    # allowance plus the output so far, less twice what earlier copies wrote. Python cannot tell a copy from an element
+    # the source wrote, so this bounds that budget from above: text and markup give a floor on the output, and every
+    # earlier formatting element with attributes counts as a copy with each character escaped at its longest.
+    written = 0
+    value_sets: set[tuple[str, str, tuple[tuple[str, str], ...]]] = set()
+    copied = 0
+    allowance = 256  # TH_CLONE_ALLOWANCE (dom/tree.h), what a serializer lends copies before its output funds them
+    for node in _written_nodes(tree, policy):
+        if isinstance(node, Text):
+            written += len(node.data)
+        elif isinstance(node, Comment):
+            written += len("<!---->") + len(node.data)
+        elif isinstance(node, Element):
+            attrs = tuple((name, _attr_text(value)) for name, value in node.attrs.items())
+            value_set = (node.namespace.value, node.tag, attrs)
+            written += len("<") + len(node.tag)
+            if id(node) in bare:
+                cost = sum(len(name.encode()) + len(value) for name, value in attrs)
+                if value_set not in value_sets or cost <= allowance + written - 2 * copied:
+                    return False
+            else:
+                written += sum(len(' =""') + len(name) + len(value) for name, value in attrs)
+                if node.namespace is Namespace.HTML and node.tag in _FORMATTING:
+                    copied += sum(
+                        len(' =""') + len(name) + len(value) + 5 * sum(map(value.count, '&"<>\xa0'))
+                        for name, value in attrs
+                    )
+            value_sets.add(value_set)
+            written += len(">")
+    return True
+
+
+def _written_nodes(tree: Node, policy: Policy) -> Iterator[Node]:
+    # Yield the nodes the serializer writes, in the order it writes their start, as _dump_turbohtml walks them. A stack
+    # of walks instead of nested generators, as a tree up to _DEPTH_CAP deep would pass Python's recursion limit.
+    walks = [_unwrapped(tree.children, None, policy)]
+    while walks:
+        if (node := next(walks[-1], None)) is None:
+            walks.pop()
+            continue
+        yield node
+        if isinstance(node, Element):
+            holder = node.children[0] if node.namespace is Namespace.HTML and node.tag == "template" else node
+            walks.append(_unwrapped(holder.children, holder, policy))
+
+
 def _normalized_dump(tree: Node, policy: Policy) -> str:
     # A carriage return reaches the tree only from a character reference, which the serializer writes as ``&#13;`` and
     # every parser reads back as CR, so the dump keeps it instead of folding it to LF.
     return "\n".join(_dump_turbohtml(tree.children, policy))
 
 
-def _dump_turbohtml(nodes: Sequence[Node], policy: Policy, parent: Node | None = None, depth: int = 0) -> list[str]:
-    # Render turbohtml nodes in the html5lib-tests tree format.
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _DumpLayout:
+    # How _dump_turbohtml writes: the bar each node line opens with, the ids of the elements it dumps without their
+    # attributes, and the list that gets, per line, the element an attribute line belongs to or None.
+    bar: str = "| "
+    bare: frozenset[int] = frozenset()
+    owners: list[Element | None] | None = None
+
+
+_DAT_LAYOUT: Final[_DumpLayout] = _DumpLayout()
+
+
+def _dump_turbohtml(
+    nodes: Sequence[Node],
+    policy: Policy,
+    parent: Node | None = None,
+    depth: int = 0,
+    layout: _DumpLayout = _DAT_LAYOUT,
+) -> list[str]:
+    # Render turbohtml nodes in the html5lib-tests tree format, laid out as ``layout`` says.
     #
     # Modeled on tests/dom/test_treebuilder_conformance.py ``_dump_node``. Adjacent text merges and empty text drops,
     # since no parser produces either and html5lib's ``testSerializer`` normalizes them away.
-    pad = f"| {'  ' * depth}"
+    pad = f"{layout.bar}{'  ' * depth}"
+    owners = layout.owners
     out: list[str] = []
     pending_text = ""
     for node in _unwrapped(nodes, parent, policy):
@@ -252,27 +370,39 @@ def _dump_turbohtml(nodes: Sequence[Node], policy: Policy, parent: Node | None =
             pending_text += node.data
             continue
         if pending_text:
-            out.append(f'{pad}"{pending_text}"')
+            _dump_line(out, owners, f'{pad}"{pending_text}"')
             pending_text = ""
         if isinstance(node, Element):
             foreign = node.namespace is not Namespace.HTML
-            out.append(f"{pad}<{f'{node.namespace.value} ' if foreign else ''}{node.tag}>")
-            out.extend(
-                sorted(
-                    f'{pad}  {_attr_name(name, foreign=foreign)}="{_attr_text(value)}"'
-                    for name, value in node.attrs.items()
-                )
-            )
+            _dump_line(out, owners, f"{pad}<{f'{node.namespace.value} ' if foreign else ''}{node.tag}>")
+            _dump_attributes(out, node, pad, layout, foreign=foreign)
+            # the recursion stays in this one function, so a tree _DEPTH_CAP deep stays under Python's recursion limit
             if not foreign and node.tag == "template":
-                out.append(f"{pad}  content")
-                out.extend(_dump_turbohtml(node.children[0].children, policy, node.children[0], depth + 2))
+                _dump_line(out, owners, f"{pad}  content")
+                content = node.children[0]
+                out.extend(_dump_turbohtml(content.children, policy, content, depth + 2, layout))
             else:
-                out.extend(_dump_turbohtml(node.children, policy, node, depth + 1))
+                out.extend(_dump_turbohtml(node.children, policy, node, depth + 1, layout))
         elif isinstance(node, Comment):
-            out.append(f"{pad}<!-- {node.data} -->")
+            _dump_line(out, owners, f"{pad}<!-- {node.data} -->")
     if pending_text:
-        out.append(f'{pad}"{pending_text}"')
+        _dump_line(out, owners, f'{pad}"{pending_text}"')
     return out
+
+
+def _dump_attributes(out: list[str], element: Element, pad: str, layout: _DumpLayout, *, foreign: bool) -> None:
+    if id(element) not in layout.bare:
+        for line in sorted(
+            f'{pad}  {_attr_name(name, foreign=foreign)}="{_attr_text(value)}"' for name, value in element.attrs.items()
+        ):
+            _dump_line(out, layout.owners, line, element)
+
+
+def _dump_line(out: list[str], owners: list[Element | None] | None, line: str, owner: Element | None = None) -> None:
+    # A nested call appends its owners before the caller extends ``out`` with its lines, so both stay in line order.
+    out.append(line)
+    if owners is not None:
+        owners.append(owner)
 
 
 def _unwrapped(nodes: Sequence[Node], parent: Node | None, policy: Policy) -> Iterator[Node]:

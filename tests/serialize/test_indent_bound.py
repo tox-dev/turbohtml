@@ -461,13 +461,20 @@ def test_clones_of_many_value_sets_each_keep_their_attributes() -> None:
         pytest.param(
             f"<table><tr><td colspan=2><p><b title={_LONG_TARGET} id=i>one<p>two<p>three",
             f'<table><tbody><tr><td colspan="2"><p><b title="{_LONG_TARGET}" id="i">one</b></p>'
-            f'<p><b title="{_LONG_TARGET}" id="i">two</b></p><p><b id="i">three</b></p></td></tr></tbody></table>',
-            id="raw-html-attribute-unpaid",
+            f'<p><b title="{_LONG_TARGET}" id="i">two</b></p><p><b>three</b></p></td></tr></tbody></table>',
+            id="raw-html-clone-unpaid",
         ),
     ],
 )
 def test_markdown_clone_attributes_spend_a_budget(source: str, expected: str) -> None:
     assert parse(source).to_markdown() == expected
+
+
+def test_markdown_raw_clone_past_the_budget_writes_none_of_its_attributes() -> None:
+    # paid for one attribute at a time, a clone kept its href and target and lost the rel that guards them
+    opening = f'<a href="https://e.example/" target="_blank" rel="noopener noreferrer" title="{"t" * 14}">'
+    result = parse(f"<table><tr><td colspan=2><p>{opening}x{'<p>y' * 6}").to_markdown()
+    assert (result.count(opening), result.count("<a>"), result.count("<a ")) == (5, 2, 5)
 
 
 @pytest.mark.parametrize(

@@ -56,7 +56,7 @@ later copy of the same value set draws its attributes on a budget that the outpu
 stays linear in the size of the input. A copy the budget does not cover writes none of its attributes. The ``html``,
 ``serialize()``, ``to_source()``, ``canonicalize()`` and :class:`~turbohtml.Minify` writers share this budget, and
 ``to_text()`` funds the link targets of its copies with the padding its text provides. The Markdown writer funds its own
-copies with rendered text and start tags.
+copies with rendered text and start tags, and its raw HTML also writes all of a copy's attributes or none.
 
 ***************************
  HTML vs XML serialization
