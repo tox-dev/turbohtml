@@ -2130,10 +2130,18 @@ static TH_NOINLINE int ser_open_clone_refused(sbuf *out, Py_ssize_t start, th_tr
 }
 
 /* Whether Markdown's raw HTML leaves a clone without its attributes, spending what it writes from the budget its prose
-   funds. All of them or none, as the other writers do: dropping one at a time could keep an href and lose its rel. */
-static TH_NOINLINE int ser_markdown_clone_refused(sbuf *out, th_tree *tree, const th_node *node,
-                                                  const th_serialize_opts *opts, xml_ns_emitted emitted) {
-    Py_ssize_t cost = ser_open_attrs_cost(out, tree, node, opts, emitted);
+   funds. All of them or none, as the other writers do: dropping one at a time could keep an href and lose its rel.
+   Markdown writes no XML, so only a name CommonMark cannot read is left out; its own loop keeps ser_open_attrs_cost
+   down to the one caller the HTML writers inline. */
+static TH_NOINLINE int ser_markdown_clone_refused(th_tree *tree, const th_node *node, const th_serialize_opts *opts) {
+    Py_ssize_t cost = 0;
+    for (Py_ssize_t index = 0; index < node->attr_count; index++) {
+        Py_ssize_t name_len;
+        const char *name = th_attr_name(tree, node->attrs[index].name_atom, &name_len);
+        if (commonmark_attr_name_valid(name, name_len)) {
+            cost += name_len + node->attrs[index].value_len;
+        }
+    }
     if (cost > *opts->clone_budget) {
         return 1;
     }
@@ -2164,9 +2172,8 @@ static inline void ser_open_tag(sbuf *out, th_tree *tree, th_node *node, const t
     Py_ssize_t clone_start = opts->clone_budget == NULL ? ser_clone_start(out, node) : -1;
     int implied = (node->tag_flags & TH_ELEM_IMPLIED) != 0;
     Py_ssize_t attr_count = node->attr_count;
-    if (clone_start >= 0
-            ? ser_open_clone_refused(out, clone_start, tree, node, opts, emitted)
-            : implied && opts->clone_budget != NULL && ser_markdown_clone_refused(out, tree, node, opts, emitted)) {
+    if (clone_start >= 0 ? ser_open_clone_refused(out, clone_start, tree, node, opts, emitted)
+                         : implied && opts->clone_budget != NULL && ser_markdown_clone_refused(tree, node, opts)) {
         attr_count = 0;
     }
     for (Py_ssize_t position = 0; position < attr_count; position++) {
