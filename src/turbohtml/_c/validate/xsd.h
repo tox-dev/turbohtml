@@ -8015,9 +8015,9 @@ static void xsd_chain_reach(xchain_frame *frame, const chain_len *below) {
     }
 }
 
-/* The complex type a type derives from: A-extends-B-extends-A is a cycle; a built-in or simple-type base, or none, ends
-   the chain with -1. The type is a top-level definition, so xsd_require_derivation has given its content an
-   xs:extension or xs:restriction. */
+/* The complex type a type derives from: A-extends-B-extends-A is a cycle; a built-in or simple-type base ends the chain
+   with -1. The type is a top-level definition, so xsd_require_derivation has given its content an xs:extension or
+   xs:restriction, and xsd_require_base that a base attribute. */
 static Py_ssize_t xsd_type_base_index(th_schema *schema, th_node *ctype) {
     th_node *content = xsd_type_content(schema, ctype);
     if (content == NULL) {
@@ -8028,7 +8028,7 @@ static Py_ssize_t xsd_type_base_index(th_schema *schema, th_node *ctype) {
         deriv = first_schema_child(schema, content, XSD_NS, "restriction");
     }
     const qname *base = &schema_node_entry(schema, deriv)->base;
-    return base->local != NULL ? named_find_index(&schema->complex_types, base->local, base->local_len) : -1;
+    return named_find_index(&schema->complex_types, base->local, base->local_len);
 }
 
 /* The definition the next ref under `frame` names, or -1 once none is left. A type derives from a single base. Group

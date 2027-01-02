@@ -7202,6 +7202,10 @@ def test_xsd_content_requires_a_derivation(kind: str, content: str) -> None:
             "</xs:{kind}></xs:complexType></xs:element></xs:appinfo>",
             id="appinfo-anonymous-type",
         ),
+        pytest.param(
+            '<xs:appinfo><xs:complexType name="t"><xs:{kind}><xs:extension/></xs:{kind}></xs:complexType></xs:appinfo>',
+            id="appinfo-extension-without-base",
+        ),
     ],
 )
 @pytest.mark.parametrize(
@@ -12573,6 +12577,17 @@ def test_fixed_list_and_union_compare_values(kind: str, fixed: str, values: tupl
     assert [schema.is_valid(parse_xml(document)) for document in documents] == [True] * 4 + [False] * 4
 
 
+def test_fixed_list_against_an_xsi_type_its_fixed_value_breaks() -> None:
+    # the xsi:type takes one item, so the fixed value of two is no value of it and the single item cannot equal it
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:simpleType name="ints"><xs:list itemType="xs:int"/></xs:simpleType>'
+        '<xs:simpleType name="one"><xs:restriction base="ints"><xs:length value="1"/></xs:restriction></xs:simpleType>'
+        '<xs:element name="r" type="ints" fixed="1 2"/></xs:schema>'
+    )
+    documents = (f'<r {_XSI} xsi:type="one">1</r>', f'<r {_XSI} xsi:type="one">01 2</r>', "<r>01 2</r>")
+    assert [schema.is_valid(parse_xml(document)) for document in documents] == [False, False, True]
+
+
 def test_duplicate_ids_take_linear_steps(work_steps: WorkSteps) -> None:
     schema = XMLSchema(
         _repeated_schema('<xs:sequence><xs:element name="v" type="xs:ID" maxOccurs="unbounded"/></xs:sequence>')
@@ -12938,6 +12953,13 @@ def _restricted_content(name: str, base: str, content: str) -> str:
             _ANY_SIMPLE_CONTENT + _restricted_content("d", "c", ""),
             "the simple content of complex type 'd'",
             id="simple-content-extending-it-restated",
+        ),
+        # the inline type is refused, not the simple content it gives
+        pytest.param(
+            _ANY_SIMPLE_CONTENT
+            + _restricted_content("d", "c", '<xs:simpleType><xs:restriction base="xs:anySimpleType"/></xs:simpleType>'),
+            "an anonymous simple type",
+            id="simple-content-inline-type",
         ),
     ],
 )
