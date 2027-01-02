@@ -2200,6 +2200,14 @@ static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
     int found;
     if (xsd_names_builtin(schema, &written)) {
         found = xsd_is_builtin_type(local, local_len);
+        /* st-props-correct.2: following a simple type's {base type definition} reaches a built-in primitive or the
+           simple ur-type, never the complex xs:anyType */
+        if (found && u_eq_ascii(local, local_len, "anyType") && is_schema_el(schema, parent, XSD_NS, "simpleType") &&
+            !xsd_in_annotation(schema, node)) {
+            PyErr_SetString(PyExc_ValueError, "a simple type cannot restrict xs:anyType, which is a complex type; "
+                                              "restrict a primitive type such as xs:string");
+            return -1;
+        }
     } else if (!xsd_in_target(schema, &written)) {
         found = 0;
     } else if (is_schema_el(schema, parent, XSD_NS, "simpleType")) {

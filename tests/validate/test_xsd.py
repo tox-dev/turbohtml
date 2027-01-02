@@ -12727,6 +12727,26 @@ def test_restriction_of_any_simple_type_is_refused(types: str, subject: str) -> 
         XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
 
 
+@pytest.mark.parametrize(
+    "types",
+    [
+        pytest.param(_restricts("d", "xs:anyType", ""), id="named"),
+        pytest.param(_restricts("d", "xs:string", "") + _restricts("e", "xs:anyType", ""), id="after-a-valid-type"),
+        pytest.param(
+            '<xs:simpleType name="d"><xs:list><xs:simpleType><xs:restriction base="xs:anyType"/></xs:simpleType>'
+            "</xs:list></xs:simpleType>",
+            id="inline-item-type",
+        ),
+    ],
+)
+def test_simple_type_restriction_of_any_type_is_refused(types: str) -> None:
+    # Structures 3.14.6 st-props-correct.2: "it must be possible to reach a built-in primitive datatype or the simple
+    # ur-type definition by repeatedly following the {base type definition}"; xs:anyType is the complex ur-type
+    message = r"^a simple type cannot restrict xs:anyType, which is a complex type; restrict a primitive type such as"
+    with pytest.raises(ValueError, match=message):
+        XMLSchema(f'<xs:schema {_XS}>{types}<xs:element name="r" type="d"/></xs:schema>')
+
+
 def test_simple_content_of_any_simple_type_narrows_to_an_inline_type() -> None:
     inline = '<xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType>'
     types = _ANY_SIMPLE_CONTENT + _restricted_content("d", "c", inline)
@@ -13176,6 +13196,7 @@ def test_fixed_value_of_an_untyped_element_read_by_xsi_type(
             '<xs:simpleType name="z"><xs:list itemType="xs:anySimpleType"/></xs:simpleType>',
             id="list-of-any-simple-type",
         ),
+        pytest.param(_restricts("z", "xs:anyType", ""), id="simple-type-restriction-of-any-type"),
     ],
 )
 def test_schema_checks_skip_annotation_content(content: str, holder: str) -> None:
