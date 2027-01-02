@@ -164,19 +164,24 @@ takes no child -- ``maxOccurs="0"``, an empty ``xs:choice``, an ``xs:any`` with 
 abstract head without members -- competes with nothing, and neither does a particle reached only past one that takes no
 complete run. Validation reads the model the same way: a child only an abstract declaration names fails the content
 model, and is reported as abstract too. A group definition no content model reaches is not checked, though the anonymous
-types of its local elements are. The check compares what may follow one place of a particle at a time, so it misses a
-clash that needs two places of one particle open after the same children: one group that two references reach after the
-same children, or a counted particle whose rounds can end after different children. Such a model compiles, and
-validation tries both places. Each group definition and complex type has an allowance of its own: 16 steps and 96 bytes
-of scratch memory for each particle of its own model, plus 65,536 steps and 1 MiB. Nesting and wide models reach it
-early: 26 nested optional sequences of 20 elements (about 30 KB), 20 nested ``maxOccurs="2"`` sequences of 20, about
-2,500 optional siblings in one sequence, a choice of about 4,000 elements, an ``xs:all`` of about 3,200 members, or
-about 1,100 optional group references. A model past it compiles unchecked, as does every type that uses it as a group or
-a base, and the check goes on with the other models, so a clash elsewhere still fails whether it is defined before or
-after. A backstop for the whole check, 32 steps and 96 bytes for each element of the schema and 1 KiB for each model,
-plus about a million steps and 4 MiB, stops it for the rest of the schema. Models that each stay inside their allowance
-still reach it: a clash in a type that follows 15 types of 24 nested optional sequences of 20 (434 KB), or 164 types of
-8 such levels (1.6 MB), compiles unchecked. Documents validate as they would after a passing check.
+types of its local elements are. A run of children can leave two places of one particle open, when a counted particle's
+rounds can end after different children or two references reach one group. Take a sequence that occurs exactly twice,
+holding an optional ``c`` and a ``d`` with ``maxOccurs="2"``, followed by a ``c``: after two ``d`` one round or both may
+be done, so the next ``c`` may start a round or follow them. A model with such a count or such references is also
+searched over every open place, within 16 steps for each particle, its groups' and base's included, plus 65,536 steps,
+drawn from a share of 32 steps for each element of the schema plus about a million. Past either, the model compiles with
+the check of one place at a time and validation tries both places: such rounds after a repeated choice of about 1,100
+names, or after 20 types that each repeat a choice of 300 names before such rounds. Each group definition and complex
+type has an allowance of its own: 16 steps and 96 bytes of scratch memory for each particle of its own model, plus
+65,536 steps and 1 MiB. Nesting and wide models reach it early: 26 nested optional sequences of 20 elements (about 30
+KB), 20 nested ``maxOccurs="2"`` sequences of 20, about 2,500 optional siblings in one sequence, a choice of about 4,000
+elements, an ``xs:all`` of about 3,200 members, or about 1,100 optional group references. A model past it compiles
+unchecked, as does every type that uses it as a group or a base, and the check goes on with the other models, so a clash
+elsewhere still fails whether it is defined before or after. A backstop for the whole check, 32 steps and 96 bytes for
+each element of the schema and 1 KiB for each model, plus about a million steps and 4 MiB, stops it for the rest of the
+schema. Models that each stay inside their allowance still reach it: a clash in a type that follows 15 types of 24
+nested optional sequences of 20 (434 KB), or 164 types of 8 such levels (1.6 MB), compiles unchecked. Documents validate
+as they would after a passing check.
 
 Matching an XSD content model can leave several possible positions for the next child. Checking a particle against such
 a set costs one step per position; checking it at a single position is free. One validation call allows 1,000,000 steps,

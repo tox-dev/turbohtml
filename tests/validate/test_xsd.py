@@ -10428,6 +10428,25 @@ _UPA_WILDCARD: Final[str] = "a wildcard and an element particle can both take el
 _UPA_WILDCARDS: Final[str] = "wildcards of namespace '{}' and '{}' can both take an element of the same namespace"
 _UPA_UNREACHED: Final[str] = '<xs:element name="a" minOccurs="0"/>{}<xs:element name="a"/>'
 _UPA_GROUP_A: Final[str] = '<xs:group name="g"><xs:sequence><xs:element name="a"/></xs:sequence></xs:group>'
+# after <d/><d/> the rounds may be one or two in, so a c after them may start a round or follow the rounds
+_UPA_ROUNDS_THAT_END_APART: Final[str] = (
+    '<xs:sequence minOccurs="2" maxOccurs="2"><xs:element name="c" minOccurs="0"/><xs:element name="d" maxOccurs="2"/>'
+    "</xs:sequence>"
+)
+
+
+def _upa_doubled_groups(depth: int) -> str:
+    # each group holds the one below twice, so the model reaches 2 ** depth copies of its one particle
+    return "".join([
+        '<xs:group name="g0"><xs:sequence><xs:element name="a"/></xs:sequence></xs:group>',
+        *(
+            f'<xs:group name="g{level}"><xs:sequence><xs:group ref="g{level - 1}" minOccurs="0"/>'
+            f'<xs:group ref="g{level - 1}"/></xs:sequence></xs:group>'
+            for level in range(1, depth + 1)
+        ),
+    ])
+
+
 _UPA_AMBIGUOUS_GROUP: Final[str] = (
     '<xs:group name="g"><xs:sequence><xs:element name="a" minOccurs="0"/><xs:element name="a"/></xs:sequence>'
     "</xs:group>"
@@ -10846,6 +10865,76 @@ _UPA_SMALL_HEADS: Final[str] = (
             _UPA_WILDCARDS.format("urn:x", "urn:y urn:x"),
             id="extension-wildcard-after-a-wildcard-in-counted-rounds",
         ),
+        pytest.param(
+            "",
+            f'<xs:sequence>{_UPA_ROUNDS_THAT_END_APART}<xs:element name="c"/></xs:sequence>',
+            _UPA_ELEMENT.format("c"),
+            id="counted-rounds-that-end-after-different-children",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:sequence minOccurs="2" maxOccurs="2"><xs:element name="c" minOccurs="0"/>'
+            '<xs:element name="x" minOccurs="0" maxOccurs="0"/><xs:element name="d" maxOccurs="2"/></xs:sequence>'
+            '<xs:element name="c"/></xs:sequence>',
+            _UPA_ELEMENT.format("c"),
+            id="counted-rounds-that-end-apart-around-a-particle-that-never-occurs",
+        ),
+        pytest.param(
+            '<xs:group name="g"><xs:sequence><xs:element name="c" minOccurs="0"/><xs:element name="d" maxOccurs="2"/>'
+            "</xs:sequence></xs:group>",
+            '<xs:sequence><xs:group ref="g" minOccurs="2" maxOccurs="2"/><xs:element name="c"/></xs:sequence>',
+            _UPA_ELEMENT.format("c"),
+            id="counted-group-whose-rounds-end-after-different-children",
+        ),
+        pytest.param(
+            f'<xs:complexType name="b">{_UPA_ROUNDS_THAT_END_APART}</xs:complexType>',
+            '<xs:complexContent><xs:extension base="b"><xs:sequence><xs:element name="c"/></xs:sequence>'
+            "</xs:extension></xs:complexContent>",
+            _UPA_ELEMENT.format("c"),
+            id="extension-after-counted-rounds-that-end-after-different-children",
+        ),
+        pytest.param(
+            "",
+            '<xs:sequence><xs:sequence minOccurs="2" maxOccurs="2"><xs:any namespace="urn:x" processContents="skip"'
+            ' minOccurs="0"/><xs:element name="d" maxOccurs="2"/></xs:sequence><xs:any namespace="urn:x"'
+            ' processContents="skip"/></xs:sequence>',
+            _UPA_WILDCARDS.format("urn:x", "urn:x"),
+            id="wildcard-after-counted-rounds-that-end-after-different-children",
+        ),
+        pytest.param(
+            _UPA_GROUP_A,
+            '<xs:choice><xs:sequence><xs:group ref="g"/><xs:element name="c"/></xs:sequence><xs:sequence>'
+            '<xs:group ref="g"/><xs:element name="c"/></xs:sequence></xs:choice>',
+            _UPA_ELEMENT.format("c"),
+            id="group-twice-after-the-same-children",
+        ),
+        pytest.param(
+            _UPA_GROUP_A,
+            '<xs:sequence><xs:group ref="g" minOccurs="0"/><xs:group ref="g"/><xs:element name="a" minOccurs="0"/>'
+            "</xs:sequence>",
+            _UPA_ELEMENT.format("a"),
+            id="optional-group-then-the-same-group",
+        ),
+        pytest.param(
+            f'{_UPA_GROUP_A}<xs:group name="h"><xs:sequence><xs:group ref="g" minOccurs="0"/></xs:sequence></xs:group>',
+            '<xs:sequence><xs:group ref="h"/><xs:group ref="g"/><xs:element name="a" minOccurs="0"/></xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="group-twice-through-another-group",
+        ),
+        pytest.param(
+            f'{_UPA_GROUP_A}<xs:complexType name="b"><xs:sequence><xs:group ref="g" minOccurs="0"/></xs:sequence>'
+            "</xs:complexType>",
+            '<xs:complexContent><xs:extension base="b"><xs:sequence><xs:group ref="g"/>'
+            '<xs:element name="a" minOccurs="0"/></xs:sequence></xs:extension></xs:complexContent>',
+            _UPA_ELEMENT.format("a"),
+            id="group-twice-through-the-base",
+        ),
+        pytest.param(
+            _upa_doubled_groups(3),
+            f'<xs:sequence><xs:group ref="g3"/>{_UPA_ROUNDS_THAT_END_APART}<xs:element name="c"/></xs:sequence>',
+            _UPA_ELEMENT.format("c"),
+            id="counted-rounds-that-end-after-different-children-after-doubled-groups",
+        ),
     ],
 )
 def test_unique_particle_attribution_refuses(definitions: str, content: str, clash: str) -> None:
@@ -11190,6 +11279,56 @@ def test_unique_particle_attribution_names_the_element_of_an_anonymous_type(body
             "</xs:complexType>",
             "<d/>",
             id="counted-element-before-a-wildcard-that-takes-nothing",
+        ),
+        pytest.param(
+            f'<xs:complexType name="c"><xs:sequence>{_UPA_ROUNDS_THAT_END_APART}<xs:element name="e"/></xs:sequence>'
+            "</xs:complexType>",
+            "<d/><d/><c/><d/><e/>",
+            id="counted-rounds-that-end-after-different-children-before-another-name",
+        ),
+        pytest.param(
+            f'<xs:complexType name="c">{_UPA_ROUNDS_THAT_END_APART}</xs:complexType>',
+            "<d/><d/><c/><d/>",
+            id="counted-rounds-that-end-after-different-children",
+        ),
+        pytest.param(
+            f'<xs:complexType name="c"><xs:sequence>{_UPA_ROUNDS_THAT_END_APART}<xs:any namespace=""'
+            ' processContents="skip" minOccurs="0"/><xs:element name="e"/></xs:sequence></xs:complexType>',
+            "<d/><d/><c/><d/><e/>",
+            id="counted-rounds-that-end-after-different-children-before-a-wildcard-that-takes-nothing",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence minOccurs="2" maxOccurs="2"><xs:sequence>'
+            '<xs:element name="c" minOccurs="0"/><xs:element name="d" minOccurs="0"/></xs:sequence></xs:sequence>'
+            "</xs:complexType>",
+            "<c/><d/><c/>",
+            id="counted-rounds-of-a-sequence-that-may-take-nothing",
+        ),
+        pytest.param(
+            '<xs:complexType name="c"><xs:sequence><xs:sequence maxOccurs="2"/><xs:element name="a"/></xs:sequence>'
+            "</xs:complexType>",
+            "<a/>",
+            id="counted-rounds-of-an-empty-sequence-before-a-name",
+        ),
+        pytest.param(
+            f'{_UPA_GROUP_A}<xs:complexType name="c"><xs:choice><xs:sequence><xs:group ref="g"/><xs:element name="c"/>'
+            '</xs:sequence><xs:sequence><xs:group ref="g"/><xs:element name="e"/></xs:sequence></xs:choice>'
+            "</xs:complexType>",
+            "<a/><e/>",
+            id="group-twice-before-different-names",
+        ),
+        pytest.param(
+            f'{_UPA_GROUP_A}<xs:complexType name="c"><xs:sequence><xs:group ref="g" minOccurs="0"/>'
+            '<xs:group ref="g"/></xs:sequence></xs:complexType>',
+            "<a/><a/>",
+            id="optional-group-then-the-same-group",
+        ),
+        pytest.param(
+            f'{_UPA_GROUP_A}<xs:group name="h"><xs:sequence><xs:element name="c"/></xs:sequence></xs:group>'
+            '<xs:complexType name="c"><xs:sequence><xs:group ref="g" minOccurs="0"/><xs:group ref="h"/>'
+            '<xs:element name="a" minOccurs="0"/></xs:sequence></xs:complexType>',
+            "<a/><c/><a/>",
+            id="two-groups-then-a-name-of-the-first",
         ),
     ],
 )
@@ -11712,6 +11851,71 @@ def test_unique_particle_attribution_stops_past_the_schema_allowance(definitions
     assert schema.validate(parse_xml("<r><a/></r>")).valid
     assert schema.validate(parse_xml("<r><a/><a/></r>")).valid
     assert not schema.validate(parse_xml("<r><a/><a/><a/></r>")).valid
+
+
+_UPA_ROUNDS_CLASH: Final[str] = (
+    f'<xs:complexType name="rounds"><xs:sequence>{_UPA_ROUNDS_THAT_END_APART}<xs:element name="c"/></xs:sequence>'
+    "</xs:complexType>"
+)
+
+
+def test_unique_particle_attribution_gives_up_the_search_of_a_model_past_its_allowance() -> None:
+    # the search for a clash between two places of one particle has an allowance per model: the ambiguous model past
+    # it compiles, and the search still refuses the model after it
+    message = "the content model of complex type 'rounds' is ambiguous: two particles can take element 'c'"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}"):
+        XMLSchema(_xsd(f"{_upa_wide_rounds('wide', 2000, 'c')}{_UPA_ROUNDS_CLASH}"))
+
+
+def _upa_wide_rounds(name: str, count: int, last: str) -> str:
+    # a repeated choice of `count` names gives the search `count` states of `count` names each before the rounds
+    names = "".join(f'<xs:element name="e{index}"/>' for index in range(count))
+    return (
+        f'<xs:complexType name="{name}"><xs:sequence><xs:choice maxOccurs="unbounded">{names}</xs:choice>'
+        f'{_UPA_ROUNDS_THAT_END_APART}<xs:element name="{last}"/></xs:sequence></xs:complexType>'
+    )
+
+
+def test_unique_particle_attribution_gives_up_the_search_of_a_model_whose_groups_expand_past_its_allowance() -> None:
+    # the search builds the model with its groups in place within the allowance of a model the schema's size: 2,048
+    # copies of a group's particle are past it, where three levels of doubled groups are refused
+    schema = XMLSchema(
+        _xsd(
+            f'{_upa_doubled_groups(11)}<xs:complexType name="c"><xs:sequence><xs:group ref="g11"/>'
+            f'{_UPA_ROUNDS_THAT_END_APART}<xs:element name="c"/></xs:sequence></xs:complexType>'
+            '<xs:element name="r" type="c"/>'
+        )
+    )
+    assert schema.validate(parse_xml("<r><a/><d/><c/><d/><c/></r>")).valid
+
+
+@pytest.mark.parametrize(
+    "spending",
+    [
+        pytest.param(
+            "".join(_upa_wide_rounds(f"wide{index}", 300, "x") for index in range(40)), id="searches-of-wide-models"
+        ),
+        pytest.param(
+            "".join([
+                *(
+                    f'<xs:group name="g{index}"><xs:sequence><xs:element name="e{index}"/></xs:sequence></xs:group>'
+                    for index in range(1000)
+                ),
+                '<xs:group name="h"><xs:sequence>',
+                *(f'<xs:group ref="g{index}"/>' for index in range(1000)),
+                "</xs:sequence></xs:group>",
+                *(f'<xs:complexType name="t{index}"><xs:group ref="h"/></xs:complexType>' for index in range(1000)),
+            ]),
+            id="types-that-each-reach-a-thousand-groups",
+        ),
+    ],
+)
+def test_unique_particle_attribution_stops_searching_past_the_schema_allowance(spending: str) -> None:
+    # the searches, and the checks of which groups a model reaches twice, share one allowance over the schema: past it
+    # an ambiguous model that needs two places of one particle compiles, while the check of one place at a time still
+    # refuses the model after it
+    with pytest.raises(ValueError, match=r"^the content model of complex type 'clash' is ambiguous"):
+        XMLSchema(_xsd(f"{spending}{_UPA_ROUNDS_CLASH}{_UPA_CLASH}"))
 
 
 def test_unique_particle_attribution_gives_up_on_a_model_in_linear_time(work_steps: WorkSteps) -> None:
