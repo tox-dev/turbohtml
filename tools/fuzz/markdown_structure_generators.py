@@ -163,8 +163,11 @@ def _outermost(records: tuple[_Meaning, ...], inside: frozenset[str]) -> tuple[_
             output.extend(_outermost(children, inside))
         else:
             nested: Final[frozenset[str]] = inside | {tag} if tag in _EMPHASIS else inside
-            # a run's key only ties the pieces of one element together; the run means its tag alone
-            output.append(_Meaning(tag, () if tag in _EMPHASIS else attributes, _outermost(children, nested)))
+            # a run's key only ties the pieces of one element together, so the run means its tag alone, and a code block
+            # keeps the runs around it only for a line that flattens it
+            output.append(
+                _Meaning(tag, () if tag in _EMPHASIS or tag == "pre" else attributes, _outermost(children, nested))
+            )
     return _merge(output)
 
 
@@ -274,7 +277,11 @@ def _emphasize_block(tag: str, record: _Meaning, key: tuple[tuple[str, str], ...
         return _Meaning(record[0], record[1], _emphasis(tag, record[2], key))
     if record[0] in {"blockquote", "li", "ul", "ol", "table", "tr"}:
         return _Meaning(record[0], record[1], tuple(_emphasize_block(tag, child, key) for child in record[2]))
-    return record  # code holds literal text (CommonMark 4.5), and a rule or a boundary holds none
+    if record[0] == "pre":
+        # a code block holds literal text (CommonMark 4.5), but a line that flattens it into a code span can put that
+        # span in the run, so the block notes the run for _line
+        return _Meaning("pre", (*record[1], (tag, key[0][1])), record[2])
+    return record  # a rule or a boundary holds no text
 
 
 def _paragraph(records: list[_Meaning]) -> tuple[_Meaning, ...]:
@@ -488,11 +495,12 @@ def _line(records: tuple[_Meaning, ...], *, inline: bool, breaks: bool, join: bo
         elif record[0] == "pre":
             # the inline form of a code block is a code span (CommonMark 6.1), which reads its line endings as spaces
             text = _LINE_PATTERN.sub(" ", record[2][0][1][0][1]) if record[2] else ""
-            flat.extend((
-                space,
-                *((_Meaning("code", (), (_Meaning("#text", (("value", text),), ()),)),) if text else ()),
-                space,
-            ))
+            code: tuple[_Meaning, ...] = (
+                (_Meaning("code", (), (_Meaning("#text", (("value", text),), ()),)),) if text else ()
+            )
+            for tag, run in record[1]:
+                code = _emphasis(tag, code, (("run", run),))
+            flat.extend((space, *code, space))
         else:
             flat.extend((space, *_line(record[2], inline=False, breaks=breaks, join=join), space))
     return _spacing(_merge(_rejoin(flat) if join else flat), preserve=False, inline=inline)

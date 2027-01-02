@@ -816,6 +816,13 @@ def test_markdown_source_keeps_deep_list_paragraph() -> None:
             "Markdown conversion changes meaning",
             id="two-runs-joined",
         ),
+        pytest.param("<h2><ul><li><em><pre>x</pre></em></li></ul></h2>", "## *`x`*", None, id="run-around-code-alone"),
+        pytest.param(
+            "<h2><ul><li><em><pre>x</pre></em></li></ul></h2>",
+            "## `x`",
+            "Markdown conversion changes meaning",
+            id="run-around-code-dropped",
+        ),
     ],
 )
 def test_markdown_oracle_flattens_spread_emphasis_as_one_run(source: str, markdown: str, expected: str | None) -> None:
