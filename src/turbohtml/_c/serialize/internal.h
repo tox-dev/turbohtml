@@ -1184,11 +1184,11 @@ static inline int ser_xml_marked_colon_name(const th_tree *tree, const th_node *
    XLink namespace, while an HTML tree keeps the whole name as the local name of an element in its own namespace, which
    XML has no spelling for; an element moved to another tree is a copy there, worked out anew. */
 static inline int ser_xml_element_name_class(const th_tree *tree, th_node *element) {
-    /* read past the cache: a copy into an XSLT result loses the mark, which its output clears */
-    if (ser_xml_marked_colon_name(tree, element)) {
-        return TH_XML_NAME_INVALID;
-    }
     if (element->xml_name_class == TH_XML_NAME_UNKNOWN) {
+        /* left uncached: the output of an XSLT result clears the mark, and with it the reason */
+        if (ser_xml_marked_colon_name(tree, element)) {
+            return TH_XML_NAME_INVALID;
+        }
         int name_class = th_xml_element_name_class(element->text, element->text_len);
         if (name_class == TH_XML_NAME_RESERVED) {
             name_class = tree->xml ? TH_XML_NAME_BARE : TH_XML_NAME_INVALID;
