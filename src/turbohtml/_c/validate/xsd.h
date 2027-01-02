@@ -5960,6 +5960,7 @@ typedef struct {
     int frozen;           /* first and tail are built: a type's are only once an extension names it as its base */
     int unchecked;        /* it, or a group or base it uses, ran out of its allowance, so it compiles unchecked */
     unsigned counted : 1; /* a particle it reaches, through its groups and base too, tells its rounds apart */
+    unsigned refs : 2;    /* the group references it reaches, through its groups and base too, counted up to two */
 } xupa_summary;
 
 /* An entry of the state under construction, with the entry its chain had before it: the same hash slot for a name, the
@@ -6074,6 +6075,7 @@ typedef struct {
     th_node **stack;   /* the particles and definitions the model is built from */
     Py_ssize_t *below; /* the particle each entry of stack goes under */
     Py_ssize_t stack_cap, below_cap;
+    int repeated; /* two group references put one particle in the model twice */
 } xupa_search;
 typedef struct {
     arena mem;                 /* everything the check builds, freed when it ends */
@@ -6116,7 +6118,14 @@ typedef struct {
     int overspent;                    /* the whole check ran out of its allowance and stops */
     xupa_search search;
     int64_t search_steps; /* left to the searches of the whole check */
-    unsigned counted;     /* the definition being walked reaches a particle that tells its rounds apart */
+    th_node **referred; /* the group definitions the definition being walked refers to; then the reuse check's queue */
+    Py_ssize_t referred_count, referred_cap;
+    th_node ***lists; /* by xnodes index, the group definitions a definition's own particles refer to, then NULL; set
+                         up at the first reference */
+    int *visits;      /* by xnodes index, the last walk that met a group definition or a particle */
+    int walk;
+    unsigned counted; /* the definition being walked reaches a particle that tells its rounds apart */
+    unsigned refs;    /* the group references the definition being walked reaches, counted up to two */
 } xupa_state;
 
 /* The allowance of a model whose particles are not counted yet. */
@@ -7251,15 +7260,27 @@ static const xupa_first *xsd_upa_first(th_schema *schema, xupa_state *state, th_
     return memo;
 }
 
-/* Checks each state inside a group reference: its tail meets what follows the reference. */
+/* Checks each state inside a group reference: its tail meets what follows the reference. Keeps the group for the
+   check of groups reached twice. */
 static int xsd_upa_reference(th_schema *schema, xupa_state *state, th_node *particle) {
-    const xupa_summary *summary = xsd_upa_summary(schema, state, xsd_group_target(schema, particle), 1);
+    th_node *target = xsd_group_target(schema, particle);
+    const xupa_summary *summary = xsd_upa_summary(schema, state, target, 1);
     if (summary->conflict != 0) {
         state->conflict = summary->conflict;
         state->clash = summary->clash;
         return -1;
     }
     state->counted |= summary->counted;
+    state->refs = Py_MIN(state->refs + 1U + summary->refs, 2U);
+    if (state->referred_count == state->referred_cap) {
+        /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+        if (xsd_upa_grow(state, (void **)&state->referred, &state->referred_cap, state->referred_count + 1,
+                         sizeof(th_node *), XUPA_PREPAID) < 0) {
+            return -1; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+    }
+    state->referred[state->referred_count++] = target;
     for (Py_ssize_t index = 0; index < summary->tail_count; index++) {
         if (xsd_upa_query(state, schema, &summary->tail[index]) < 0) {
             return -1;
@@ -7516,6 +7537,8 @@ static const xupa_summary *xsd_upa_build(th_schema *schema, xupa_state *state, t
     const xupa_first *first = NULL;
     state->conflict = 0;
     state->counted = inherited != NULL && inherited->counted;
+    state->refs = inherited != NULL ? inherited->refs : 0U;
+    state->referred_count = 0;
     if (model != NULL && reached && xsd_upa_definition(schema, state, model, &first) < 0) {
         if (state->conflict == 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return NULL;            /* GCOVR_EXCL_LINE */
@@ -7523,6 +7546,24 @@ static const xupa_summary *xsd_upa_build(th_schema *schema, xupa_state *state, t
         return xsd_upa_keep_clash(state, summary) < 0 ? NULL : summary;
     }
     summary->counted = state->counted;
+    summary->refs = state->refs;
+    if (state->referred_count > 0) {
+        const size_t nodes = (size_t)schema->sqname_count, count = (size_t)state->referred_count;
+        if (state->lists == NULL) {
+            state->lists = xsd_upa_take(state, nodes * sizeof(th_node **), XUPA_PREPAID);
+            if (state->lists == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return NULL;            /* GCOVR_EXCL_LINE */
+            }
+            memset(state->lists, 0, nodes * sizeof(th_node **));
+        }
+        th_node **groups = xsd_upa_take(state, (count + 1) * sizeof(th_node *), XUPA_PREPAID);
+        if (groups == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return NULL;      /* GCOVR_EXCL_LINE */
+        }
+        memcpy(groups, state->referred, count * sizeof(th_node *));
+        groups[count] = NULL;
+        state->lists[xsd_upa_index(schema, definition)] = groups;
+    }
     /* the type's content is the base's then its own: it starts as the base does, or as its own part does where the
        base may be empty, and it ends as its own part does, or as the base does where its own part may be empty */
     const Py_ssize_t first_count = first != NULL ? first->count : 0, tail_count = first != NULL ? state->tail_count : 0;
@@ -7623,9 +7664,10 @@ static const xupa_summary *xsd_upa_summary(th_schema *schema, xupa_state *state,
    same children, and then what may follow either is one state. The search builds a complexType's model with its base's
    content and its groups' particles in place and runs the subset construction over configurations: it follows each
    configuration alone to find the states several configurations reach, and checks each such state as the walk checks
-   one. A model only searches when it counts rounds and two configurations of one particle can follow one state, and
-   within an allowance of its own, drawn from one that the searches of the whole check share: past either, it compiles
-   with the check of one configuration at a time. */
+   one. Two references to one group put its particles in the model twice under one name each, which the subset
+   construction reads the same way. A model only searches when it counts rounds or reaches one group twice, and two
+   configurations of one particle can follow one state, and within an allowance of its own, drawn from one that the
+   searches of the whole check share: past either, it compiles with the check of one configuration at a time. */
 
 /* The memory the search takes costs it a step per this many bytes, so its step allowance bounds both. */
 #define XUPA_SEARCH_BYTES 8
@@ -8048,6 +8090,9 @@ static int xsd_upa_expand(th_schema *schema, xupa_state *state, th_node *type) {
                 if (search->occs[id].first == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
                     return -1;                        /* GCOVR_EXCL_LINE */
                 }
+                const size_t at = xsd_upa_index(schema, node);
+                search->repeated |= state->visits[at] == state->walk;
+                state->visits[at] = state->walk;
             }
             if (own->maximum == 0 || leaf) {
                 continue;
@@ -8101,7 +8146,7 @@ static int xsd_upa_diverges(xupa_search *search) {
             }
         }
     }
-    int diverges = 0;
+    int diverges = search->repeated;
     for (Py_ssize_t index = 0; index < search->occ_count; index++) {
         xupa_occ *occ = &search->occs[index];
         if (occ->parent >= 0) {
@@ -8158,6 +8203,7 @@ static int xsd_upa_search(th_schema *schema, xupa_state *state, th_node *type) {
     const int64_t left = state->search_steps;
     state->bytes = state->total_steps = state->total_bytes = XUPA_UNCOUNTED;
     state->conflict = 0;
+    state->walk++;
     /* the model is built within what a model the size of the schema may spend, then searched within its own size's */
     state->steps = Py_MIN(left, TH_XSD_UPA_MODEL_STEPS(schema->sqname_count));
     const int64_t start = state->steps;
@@ -8184,6 +8230,56 @@ static int xsd_upa_search(th_schema *schema, xupa_state *state, th_node *type) {
     state->total_steps = total_steps;
     state->total_bytes = total_bytes;
     return no_memory ? -1 : 0; /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+}
+
+/* Queues the group definitions a definition's own particles refer to, charging the searches' allowance. */
+static int xsd_upa_refer(xupa_state *state, size_t at) {
+    th_node *const *groups = state->lists[at];
+    Py_ssize_t count = 0;
+    while (groups != NULL && groups[count] != NULL) {
+        count++;
+    }
+    state->search_steps -= 1 + count;
+    /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+    if (xsd_upa_grow(state, (void **)&state->referred, &state->referred_cap, state->referred_count + count,
+                     sizeof(th_node *), XUPA_PREPAID) < 0) {
+        return -1; /* GCOVR_EXCL_LINE */
+    }
+    /* GCOVR_EXCL_BR_STOP */
+    if (count > 0) {
+        memcpy(state->referred + state->referred_count, groups, (size_t)count * sizeof(th_node *));
+        state->referred_count += count;
+    }
+    return 0;
+}
+
+/* Whether complexType `type`'s model reaches one group definition twice, through its own references, those of its
+   base's chain and those of the groups they reach, which puts the group's particles in it twice; what it walks is
+   charged to the searches' allowance, and 0 when that runs out. */
+static int xsd_upa_reuses(th_schema *schema, xupa_state *state, th_node *type) {
+    state->walk++;
+    state->referred_count = 0;
+    for (th_node *definition = type; definition != NULL;) {
+        /* GCOVR_EXCL_BR_START: arena OOM is unforceable */
+        if (xsd_upa_refer(state, xsd_upa_index(schema, definition)) < 0) {
+            return 0; /* GCOVR_EXCL_LINE */
+        }
+        /* GCOVR_EXCL_BR_STOP */
+        th_node *base = NULL;
+        xsd_upa_model(schema, definition, &base);
+        definition = base;
+    }
+    int reuses = 0;
+    while (!reuses && state->referred_count > 0 && state->search_steps > 0) {
+        const size_t at = xsd_upa_index(schema, state->referred[--state->referred_count]);
+        reuses = state->visits[at] == state->walk;
+        state->visits[at] = state->walk;
+        if (xsd_upa_refer(state, at) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+            return 0;                       /* GCOVR_EXCL_LINE */
+        }
+    }
+    state->referred_count = 0;
+    return reuses;
 }
 
 /* How an error names a complexType: by its name, or by the element whose anonymous type it is. */
@@ -8219,10 +8315,21 @@ static int xsd_upa_type(th_schema *schema, xupa_state *state, th_node *type) {
     if (summary == NULL) {
         return -1;
     }
-    /* two configurations of one particle can only follow one state when rounds are told apart */
-    if (summary->conflict == 0 && !summary->unchecked && summary->counted && state->search_steps > 0) {
-        if (xsd_upa_search(schema, state, type) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-            return -1;                                 /* GCOVR_EXCL_LINE */
+    /* two configurations of one particle can only follow one state when rounds are told apart or a group is reached
+       twice */
+    if (summary->conflict == 0 && !summary->unchecked && (summary->counted || summary->refs > 1) &&
+        state->search_steps > 0) {
+        if (state->visits == NULL) {
+            state->visits = xsd_upa_take(state, (size_t)schema->sqname_count * sizeof(int), XUPA_PREPAID);
+            if (state->visits == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return -1;               /* GCOVR_EXCL_LINE */
+            }
+            memset(state->visits, 0, (size_t)schema->sqname_count * sizeof(int));
+        }
+        if (summary->counted || xsd_upa_reuses(schema, state, type)) {
+            if (xsd_upa_search(schema, state, type) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
+                return -1;                                 /* GCOVR_EXCL_LINE */
+            }
         }
     }
     if (summary->conflict == 0) {

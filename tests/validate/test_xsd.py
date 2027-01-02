@@ -10629,6 +10629,34 @@ _UPA_SMALL_HEADS: Final[str] = (
             id="wildcard-after-counted-rounds-that-end-after-different-children",
         ),
         pytest.param(
+            _UPA_GROUP_A,
+            '<xs:choice><xs:sequence><xs:group ref="g"/><xs:element name="c"/></xs:sequence><xs:sequence>'
+            '<xs:group ref="g"/><xs:element name="c"/></xs:sequence></xs:choice>',
+            _UPA_ELEMENT.format("c"),
+            id="group-twice-after-the-same-children",
+        ),
+        pytest.param(
+            _UPA_GROUP_A,
+            '<xs:sequence><xs:group ref="g" minOccurs="0"/><xs:group ref="g"/><xs:element name="a" minOccurs="0"/>'
+            "</xs:sequence>",
+            _UPA_ELEMENT.format("a"),
+            id="optional-group-then-the-same-group",
+        ),
+        pytest.param(
+            f'{_UPA_GROUP_A}<xs:group name="h"><xs:sequence><xs:group ref="g" minOccurs="0"/></xs:sequence></xs:group>',
+            '<xs:sequence><xs:group ref="h"/><xs:group ref="g"/><xs:element name="a" minOccurs="0"/></xs:sequence>',
+            _UPA_ELEMENT.format("a"),
+            id="group-twice-through-another-group",
+        ),
+        pytest.param(
+            f'{_UPA_GROUP_A}<xs:complexType name="b"><xs:sequence><xs:group ref="g" minOccurs="0"/></xs:sequence>'
+            "</xs:complexType>",
+            '<xs:complexContent><xs:extension base="b"><xs:sequence><xs:group ref="g"/>'
+            '<xs:element name="a" minOccurs="0"/></xs:sequence></xs:extension></xs:complexContent>',
+            _UPA_ELEMENT.format("a"),
+            id="group-twice-through-the-base",
+        ),
+        pytest.param(
             _upa_doubled_groups(3),
             f'<xs:sequence><xs:group ref="g3"/>{_UPA_ROUNDS_THAT_END_APART}<xs:element name="c"/></xs:sequence>',
             _UPA_ELEMENT.format("c"),
@@ -11002,6 +11030,26 @@ def test_unique_particle_attribution_names_the_element_of_an_anonymous_type(body
             "</xs:complexType>",
             "<c/><d/><c/>",
             id="counted-rounds-of-a-sequence-that-may-take-nothing",
+        ),
+        pytest.param(
+            f'{_UPA_GROUP_A}<xs:complexType name="c"><xs:choice><xs:sequence><xs:group ref="g"/><xs:element name="c"/>'
+            '</xs:sequence><xs:sequence><xs:group ref="g"/><xs:element name="e"/></xs:sequence></xs:choice>'
+            "</xs:complexType>",
+            "<a/><e/>",
+            id="group-twice-before-different-names",
+        ),
+        pytest.param(
+            f'{_UPA_GROUP_A}<xs:complexType name="c"><xs:sequence><xs:group ref="g" minOccurs="0"/>'
+            '<xs:group ref="g"/></xs:sequence></xs:complexType>',
+            "<a/><a/>",
+            id="optional-group-then-the-same-group",
+        ),
+        pytest.param(
+            f'{_UPA_GROUP_A}<xs:group name="h"><xs:sequence><xs:element name="c"/></xs:sequence></xs:group>'
+            '<xs:complexType name="c"><xs:sequence><xs:group ref="g" minOccurs="0"/><xs:group ref="h"/>'
+            '<xs:element name="a" minOccurs="0"/></xs:sequence></xs:complexType>',
+            "<a/><c/><a/>",
+            id="two-groups-then-a-name-of-the-first",
         ),
     ],
 )
@@ -11568,11 +11616,25 @@ def test_unique_particle_attribution_gives_up_the_search_of_a_model_whose_groups
         pytest.param(
             "".join(_upa_wide_rounds(f"wide{index}", 300, "x") for index in range(40)), id="searches-of-wide-models"
         ),
+        pytest.param(
+            "".join([
+                *(
+                    f'<xs:group name="g{index}"><xs:sequence><xs:element name="e{index}"/></xs:sequence></xs:group>'
+                    for index in range(1000)
+                ),
+                '<xs:group name="h"><xs:sequence>',
+                *(f'<xs:group ref="g{index}"/>' for index in range(1000)),
+                "</xs:sequence></xs:group>",
+                *(f'<xs:complexType name="t{index}"><xs:group ref="h"/></xs:complexType>' for index in range(1000)),
+            ]),
+            id="types-that-each-reach-a-thousand-groups",
+        ),
     ],
 )
 def test_unique_particle_attribution_stops_searching_past_the_schema_allowance(spending: str) -> None:
-    # the searches share one allowance over the schema: past it an ambiguous model that needs two places of one particle
-    # compiles, while the check of one place at a time still refuses the model after it
+    # the searches, and the checks of which groups a model reaches twice, share one allowance over the schema: past it
+    # an ambiguous model that needs two places of one particle compiles, while the check of one place at a time still
+    # refuses the model after it
     with pytest.raises(ValueError, match=r"^the content model of complex type 'clash' is ambiguous"):
         XMLSchema(_xsd(f"{spending}{_UPA_ROUNDS_CLASH}{_UPA_CLASH}"))
 
