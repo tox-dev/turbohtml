@@ -2201,11 +2201,16 @@ static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
     if (xsd_names_builtin(schema, &written)) {
         found = xsd_is_builtin_type(local, local_len);
         /* st-props-correct.2: following a simple type's {base type definition} reaches a built-in primitive or the
-           simple ur-type, never the complex xs:anyType */
-        if (found && u_eq_ascii(local, local_len, "anyType") && is_schema_el(schema, parent, XSD_NS, "simpleType") &&
+           simple ur-type, never the complex xs:anyType; src-ct.2.1: a simpleContent extension extends a simple type
+           or a complex type with simple content, and xs:anyType's content is mixed */
+        const int simple_type = is_schema_el(schema, parent, XSD_NS, "simpleType");
+        if (found && u_eq_ascii(local, local_len, "anyType") &&
+            (simple_type || (kind == XSD_EXTENSION && is_schema_el(schema, parent, XSD_NS, "simpleContent"))) &&
             !xsd_in_annotation(schema, node)) {
-            PyErr_SetString(PyExc_ValueError, "a simple type cannot restrict xs:anyType, which is a complex type; "
-                                              "restrict a primitive type such as xs:string");
+            PyErr_SetString(PyExc_ValueError, simple_type ? "a simple type cannot restrict xs:anyType, which is a "
+                                                            "complex type; restrict a primitive type such as xs:string"
+                                                          : "an xs:extension of simple content cannot extend "
+                                                            "xs:anyType, whose content is not simple");
             return -1;
         }
     } else if (!xsd_in_target(schema, &written)) {

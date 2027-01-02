@@ -7671,6 +7671,25 @@ def test_simple_content_restriction_of_no_complex_type_is_refused(base: str, inl
         XMLSchema(schema)
 
 
+@pytest.mark.parametrize(
+    "extension",
+    [
+        pytest.param('<xs:extension base="xs:anyType"/>', id="bare"),
+        pytest.param('<xs:extension base="xs:anyType"><xs:attribute name="u"/></xs:extension>', id="with-attribute"),
+    ],
+)
+def test_simple_content_extension_of_any_type_is_refused(extension: str) -> None:
+    # Structures 3.4.3 src-ct.2.1: the base is "a complex type definition whose {content type} is a simple type
+    # definition" or, "only if the <extension> alternative is also chosen, a simple type definition"; the content of
+    # xs:anyType is mixed
+    content = f"<xs:simpleContent>{extension}</xs:simpleContent>"
+    message = r"^an xs:extension of simple content cannot extend xs:anyType, whose content is not simple$"
+    with pytest.raises(ValueError, match=message):
+        XMLSchema(
+            f'<xs:schema {_XS}><xs:element name="v"><xs:complexType>{content}</xs:complexType></xs:element></xs:schema>'
+        )
+
+
 def test_simple_content_restriction_of_any_type_takes_its_inline_type() -> None:
     inline = '<xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType>'
     content = f'<xs:simpleContent><xs:restriction base="xs:anyType">{inline}</xs:restriction></xs:simpleContent>'
@@ -13197,6 +13216,11 @@ def test_fixed_value_of_an_untyped_element_read_by_xsi_type(
             id="list-of-any-simple-type",
         ),
         pytest.param(_restricts("z", "xs:anyType", ""), id="simple-type-restriction-of-any-type"),
+        pytest.param(
+            '<xs:complexType name="z"><xs:simpleContent><xs:extension base="xs:anyType"/></xs:simpleContent>'
+            "</xs:complexType>",
+            id="simple-content-extension-of-any-type",
+        ),
     ],
 )
 def test_schema_checks_skip_annotation_content(content: str, holder: str) -> None:
