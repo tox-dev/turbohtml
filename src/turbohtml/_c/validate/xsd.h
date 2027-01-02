@@ -1482,7 +1482,7 @@ static int xsd_gather_facets(th_schema *schema, xfacet_entry *entry, int content
 
 static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, int kind);
 static int xsd_require_one_base(th_schema *schema, th_node *node);
-static int xsd_require_bare_extension(th_schema *schema, th_node *node, const qname *name, int kind);
+static int xsd_require_extension_child(th_schema *schema, th_node *node, const qname *name, int kind, int simple);
 static int xsd_check_all_slot(th_schema *schema, th_node *node);
 static int xsd_record_facets(th_schema *schema, th_node *node, int content);
 static int xsd_child_kind(const qname *name);
@@ -1650,9 +1650,8 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
     if (xsd) {
         if (xsd_check_names(schema, node, name, kind) < 0 ||
             (kind == XSD_SIMPLE_TYPE && parent->kind == XSD_RESTRICTION && xsd_require_one_base(schema, node) < 0) ||
-            (parent != NULL && parent->kind == XSD_EXTENSION && parent->up->kind == XSD_SIMPLE_CONTENT &&
-             (kind == XSD_SIMPLE_TYPE || kind == XSD_CHILD_KINDS) &&
-             xsd_require_bare_extension(schema, node, name, kind) < 0)) {
+            (parent != NULL && parent->kind == XSD_EXTENSION &&
+             xsd_require_extension_child(schema, node, name, kind, parent->up->kind == XSD_SIMPLE_CONTENT) < 0)) {
             return NULL;
         }
         if (kind == XSD_SIMPLE_CONTENT || kind == XSD_SIMPLE_TYPE) {
@@ -2122,19 +2121,26 @@ static TH_NOINLINE int xsd_is_builtin_type(const Py_UCS4 *local, Py_ssize_t loca
 }
 
 /* The schema for schemas gives a simpleContent extension the content (annotation?, ((attribute | attributeGroup)*,
-   anyAttribute?)) (Structures 3.4.2): its content type is its base's, so it states no facet and no inline type. Read at
-   an XSD child of such an extension, which the walk tells by the kinds of the child's parent and grandparent. */
-static int xsd_require_bare_extension(th_schema *schema, th_node *node, const qname *name, int kind) {
-    if ((kind != XSD_SIMPLE_TYPE && facet_fix_bit(name->local, name->local_len) == 0 &&
-         !u_eq_ascii(name->local, name->local_len, "pattern") &&
-         !u_eq_ascii(name->local, name->local_len, "enumeration")) ||
+   anyAttribute?)), whose content type is its base's, so it states no facet and no inline type, and a complexContent
+   extension (annotation?, ((group | all | choice | sequence)?, ((attribute | attributeGroup)*, anyAttribute?)))
+   (Structures 3.4.2). Read at an XSD child of an extension, `simple` when the extension is of simple content; the
+   order and count of the children are left alone. */
+static int xsd_require_extension_child(th_schema *schema, th_node *node, const qname *name, int kind, int simple) {
+    const unsigned attributes = (1U << XSD_ATTRIBUTE) | (1U << XSD_ATTRIBUTE_GROUP) | (1U << XSD_ANY_ATTRIBUTE);
+    const unsigned models = (1U << XSD_SEQUENCE) | (1U << XSD_CHOICE) | (1U << XSD_ALL) | (1U << XSD_GROUP);
+    const unsigned allowed = simple ? attributes : attributes | models;
+    if ((kind < XSD_CHILD_KINDS && ((allowed >> kind) & 1U) != 0) ||
+        (kind == XSD_CHILD_KINDS && u_eq_ascii(name->local, name->local_len, "annotation")) ||
         xsd_in_annotation(schema, node)) {
         return 0;
     }
+    const int narrows = kind == XSD_SIMPLE_TYPE || facet_fix_bit(name->local, name->local_len) != 0 ||
+                        u_eq_ascii(name->local, name->local_len, "pattern") ||
+                        u_eq_ascii(name->local, name->local_len, "enumeration");
     char buffer[32];
-    PyErr_Format(PyExc_ValueError,
-                 "an xs:extension of simple content cannot hold xs:%s; narrow the content in an xs:restriction",
-                 name_utf8(name->local, name->local_len, buffer, sizeof(buffer)));
+    PyErr_Format(PyExc_ValueError, "an xs:extension of %s content cannot hold xs:%s%s", simple ? "simple" : "complex",
+                 name_utf8(name->local, name->local_len, buffer, sizeof(buffer)),
+                 simple && narrows ? "; narrow the content in an xs:restriction" : "");
     return -1;
 }
 

@@ -6158,6 +6158,67 @@ def test_simple_content_extension_narrowing_its_content_is_refused(content: str,
         XMLSchema(schema)
 
 
+@pytest.mark.parametrize(
+    ("content", "base", "children", "child"),
+    [
+        pytest.param(
+            "simple", "xs:int", '<xs:sequence><xs:element name="a"/></xs:sequence>', "sequence", id="sequence"
+        ),
+        pytest.param("simple", "xs:int", '<xs:group ref="g"/>', "group", id="group"),
+        pytest.param("simple", "xs:int", '<xs:element name="a"/>', "element", id="element"),
+        pytest.param("simple", "xs:int", "<xs:unknown/>", "unknown", id="unknown-name"),
+        pytest.param("complex", "xs:anyType", '<xs:maxLength value="1"/>', "maxLength", id="facet"),
+        pytest.param("complex", "xs:anyType", '<xs:element name="a"/>', "element", id="complex-element"),
+        pytest.param(
+            "complex",
+            "xs:anyType",
+            '<xs:simpleType><xs:restriction base="xs:int"/></xs:simpleType>',
+            "simpleType",
+            id="inline-type",
+        ),
+        pytest.param(
+            "complex",
+            "xs:anyType",
+            '<xs:complexContent><xs:extension base="xs:anyType"/></xs:complexContent>',
+            "complexContent",
+            id="nested-content",
+        ),
+    ],
+)
+def test_extension_holding_a_child_its_content_does_not_take_is_refused(
+    content: str, base: str, children: str, child: str
+) -> None:
+    # Structures 3.4.2 gives a simpleContent extension the content (annotation?, ((attribute | attributeGroup)*,
+    # anyAttribute?)) and a complexContent extension (annotation?, ((group | all | choice | sequence)?, ((attribute |
+    # attributeGroup)*, anyAttribute?)))
+    schema = (
+        f'<xs:schema {_XS}><xs:group name="g"><xs:sequence/></xs:group><xs:element name="r"><xs:complexType>'
+        f'<xs:{content}Content><xs:extension base="{base}">{children}</xs:extension></xs:{content}Content>'
+        "</xs:complexType></xs:element></xs:schema>"
+    )
+    with pytest.raises(ValueError, match=f"^an xs:extension of {content} content cannot hold xs:{child}$"):
+        XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    "children",
+    [
+        pytest.param("<xs:annotation/><xs:sequence/>", id="sequence"),
+        pytest.param('<xs:choice minOccurs="0"/>', id="choice"),
+        pytest.param("<xs:all/>", id="all"),
+        pytest.param('<xs:group ref="g"/>', id="group"),
+        pytest.param('<xs:attribute name="u"/><xs:attributeGroup ref="a"/><xs:anyAttribute/>', id="attributes"),
+    ],
+)
+def test_complex_content_extension_holding_its_content_compiles(children: str) -> None:
+    schema = XMLSchema(
+        f'<xs:schema {_XS}><xs:group name="g"><xs:sequence/></xs:group><xs:attributeGroup name="a"/>'
+        '<xs:element name="r"><xs:complexType><xs:complexContent><xs:extension base="xs:anyType">'
+        f"{children}</xs:extension></xs:complexContent></xs:complexType></xs:element></xs:schema>"
+    )
+    assert schema.is_valid(parse_xml("<r/>"))
+
+
 def test_simple_content_extension_holding_an_annotation_compiles() -> None:
     extension = (
         '<xs:extension base="xs:int"><xs:annotation><xs:documentation>units</xs:documentation></xs:annotation>'
@@ -12022,9 +12083,9 @@ _ANNOTATED_GROUP: Final[str] = (
             id="type-second-content-child-not-followed",
         ),
         pytest.param(
-            f'<xs:schema {_XS}><xs:complexType name="T"><xs:complexContent><xs:extension base="xs:anyType">'
+            f'<xs:schema {_XS}><xs:complexType name="T"><xs:complexContent><xs:restriction base="xs:anyType">'
             '<xs:complexContent><xs:extension base="T"/></xs:complexContent>'
-            "</xs:extension></xs:complexContent></xs:complexType>"
+            "</xs:restriction></xs:complexContent></xs:complexType>"
             '<xs:element name="r" type="T"/></xs:schema>',
             "<r/>",
             True,
@@ -13377,6 +13438,11 @@ def test_fixed_value_of_an_untyped_element_read_by_xsi_type(
         pytest.param(
             '<xs:complexType name="z"><xs:complexContent><xs:extension/></xs:complexContent></xs:complexType>',
             id="extension-without-base",
+        ),
+        pytest.param(
+            '<xs:complexType name="z"><xs:complexContent><xs:extension base="xs:anyType"><xs:length value="1"/>'
+            "</xs:extension></xs:complexContent></xs:complexType>",
+            id="complex-content-extension-holding-a-facet",
         ),
     ],
 )
