@@ -1098,7 +1098,10 @@ static int rng_datatype_in(const th_node_attr *type, int library, int default_da
     Py_ssize_t name_len = type->value_len;
     dt_trim_bound(&name, &name_len);
     if (library == RNG_LIBRARY_XSD) {
-        return dt_lookup(name, name_len);
+        /* the library holds the built-in datatypes, primitive and derived (Guidelines section 1); anySimpleType, the
+           simple ur-type XSD 1.0 part 2 section 2.5.2 puts above every primitive, is neither */
+        const int builtin = dt_lookup(name, name_len);
+        return builtin == DT_ANY_SIMPLE_TYPE ? DT_UNKNOWN : builtin;
     }
     if (u_eq_ascii(name, name_len, "token")) {
         return DT_TOKEN;
@@ -1125,11 +1128,10 @@ static unsigned rng_xsd_params(int id) {
     if (dt_is_list(id)) {
         return RNG_PARAM_LENGTHS;
     }
-    while (id != DT_ANY_SIMPLE_TYPE && XSD_BUILTIN_BASES[id] != DT_ANY_SIMPLE_TYPE) {
+    while (XSD_BUILTIN_BASES[id] != DT_ANY_SIMPLE_TYPE) {
         id = XSD_BUILTIN_BASES[id];
     }
     switch (id) {
-    case DT_ANY_SIMPLE_TYPE:
     case DT_BOOLEAN:
         return 0;
     case DT_DECIMAL:

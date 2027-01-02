@@ -5899,7 +5899,6 @@ def test_data_length_and_digit_facets(datatype: str, facet: str, valid: str, inv
         pytest.param("date", "maxLength", id="date-length"),
         pytest.param("double", "fractionDigits", id="double-digits"),
         pytest.param("boolean", "length", id="boolean-length"),
-        pytest.param("anySimpleType", "minLength", id="any-simple-type"),
     ],
 )
 def test_data_param_the_datatype_does_not_take(datatype: str, param: str) -> None:
@@ -6051,6 +6050,21 @@ def test_data_names_are_stripped(library: str, body: str, text: str, *, expected
 def test_type_the_xsd_library_does_not_hold(place: str, element: str, body: str) -> None:
     with pytest.raises(ValueError, match=rf"^RELAX NG <{element}> type 'integr' is not a datatype of its library$"):
         RelaxNG(place.format(ns=_RELAXNG_NS, lib=_DT, body=body))
+
+
+@pytest.mark.parametrize(
+    ("element", "body"),
+    [
+        pytest.param("data", '<data type="anySimpleType"/>', id="data"),
+        pytest.param("data", '<data type=" anySimpleType "><param name="minLength">1</param></data>', id="params"),
+        pytest.param("value", '<value type="anySimpleType">x</value>', id="value"),
+    ],
+)
+def test_type_any_simple_type_is_no_datatype_of_the_xsd_library(element: str, body: str) -> None:
+    with pytest.raises(
+        ValueError, match=rf"^RELAX NG <{element}> type '\s*anySimpleType\s*' is not a datatype of its library$"
+    ):
+        RelaxNG(wrap(body, attrs=f'datatypeLibrary="{_DT}"'))
 
 
 @pytest.mark.parametrize(
