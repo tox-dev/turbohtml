@@ -821,6 +821,7 @@ def test_code_elements_preserve_text(tag: str, content: str, expected: str) -> N
             '<br><a href="/t"><pre> </pre></a>', "\\\n[` `](/t)", id="break-before-a-link-of-a-spaced-code-block"
         ),
         pytest.param('<a href="/t"><br><pre><br></pre></a>', "[](/t)", id="break-before-an-empty-code-block"),
+        pytest.param('<a href="/t">x<br><pre></pre>y</a>', "[x  \ny](/t)", id="break-over-an-empty-code-block"),
         pytest.param(
             '<a href="/t"><h1><math><mtext>a<br>b</mtext></math></h1></a>',
             "[a b](/t)",
@@ -1382,6 +1383,7 @@ _LOOSE_NAV_HTML: Final[str] = (
         pytest.param(
             "<ul><li><code>a<p>b</p></code></li><li>c</li></ul>", "- `a b`\n- c", id="code-span-holding-a-block-item"
         ),
+        pytest.param("<ul><li>x<p><code></code></p></li></ul>", "- x", id="empty-code-span-block-item"),
         pytest.param(
             "<ul><li><p>a</p><p>b</p></li><li>c</li></ul>",
             "- a\n\n  b\n\n- c",
@@ -6280,6 +6282,12 @@ def test_quote_around_a_block_opens_a_line_only_for_a_mark_it_writes(html: str, 
             '<table><tr><td><h1><a href="/t"><ul><li>a<br>b</li></ul></a></h1></td></tr></table>',
             "| [a b](/t) |\n| --- |",
             id="table-heading-link-list-break-in-cell",
+        ),
+        pytest.param("<table><tr><th>a<br>b</th></tr></table>", "| a<br>b |\n| --- |", id="table-break-in-header-cell"),
+        pytest.param(
+            '<table><tr><td><a href="/t"><ul><li>a<br>b</li></ul></a></td></tr></table>',
+            "| [a<br>b](/t) |\n| --- |",
+            id="table-link-list-break-in-cell",
         ),
         pytest.param(
             "<table><tr><td><ul>\n<li>a</li>\n</ul></td></tr></table>",
