@@ -7680,8 +7680,8 @@ def test_simple_content_restriction_of_no_complex_type_is_refused(base: str, inl
 )
 def test_simple_content_extension_of_any_type_is_refused(extension: str) -> None:
     # Structures 3.4.3 src-ct.2.1: the base is "a complex type definition whose {content type} is a simple type
-    # definition" or, "only if the <extension> alternative is also chosen, a simple type definition"; the content of
-    # xs:anyType is mixed
+    # definition" or, "only if the <extension> alternative is also chosen, a simple type definition", and the ur-type
+    # has mixed content
     content = f"<xs:simpleContent>{extension}</xs:simpleContent>"
     message = r"^an xs:extension of simple content cannot extend xs:anyType, whose content is not simple$"
     with pytest.raises(ValueError, match=message):
