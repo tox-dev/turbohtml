@@ -3341,14 +3341,6 @@ def test_rng_cdata_and_prefixed_attribute() -> None:
     assert rng_ok(schema, '<doc xmlns:p="urn:a" p:id="1"><![CDATA[body]]></doc>')
 
 
-def test_rng_data_param_without_name() -> None:
-    schema = (
-        f'<grammar xmlns="{_RELAXNG_NS}" datatypeLibrary="{_DT}"><start>'
-        '<element name="e"><data type="string"><param>ignored</param></data></element></start></grammar>'
-    )
-    assert rng_ok(schema, "<e>hello</e>")
-
-
 def test_rng_default_library_string_and_unknown_xsd_type() -> None:
     # default datatype library: "string" (not token) exercises the DT_STRING branch
     assert rng_ok(rwrap('<element name="s"><data type="string"/></element>'), "<doc><s>x</s></doc>")
@@ -5993,6 +5985,32 @@ _INT_MAX_LENGTH: Final[str] = '<data type="int"><param name="maxLength">2</param
 )
 def test_data_param_checked_in_every_pattern(schema: str) -> None:
     with pytest.raises(ValueError, match=r"^RELAX NG <data> parameter 'maxLength' is not one its datatype allows$"):
+        RelaxNG(schema)
+
+
+_NAMELESS_PARAM: Final[str] = '<data type="string"><param>2</param></data>'
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(wrap(_NAMELESS_PARAM, attrs=f'datatypeLibrary="{_DT}"'), id="no-grammar"),
+        pytest.param(
+            grammar(f'<start><element name="r">{_NAMELESS_PARAM}</element></start>', attrs=f'datatypeLibrary="{_DT}"'),
+            id="start",
+        ),
+        pytest.param(
+            grammar(
+                f'<start><element name="r"><text/></element></start><define name="dead">{_NAMELESS_PARAM}</define>',
+                attrs=f'datatypeLibrary="{_DT}"',
+            ),
+            id="unreachable",
+        ),
+        pytest.param(wrap('<data type="string"><param>2</param></data>'), id="built-in-library"),
+    ],
+)
+def test_data_param_without_a_name(schema: str) -> None:
+    with pytest.raises(ValueError, match=r"^RELAX NG <param> is missing the required name attribute$"):
         RelaxNG(schema)
 
 

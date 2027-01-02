@@ -1142,9 +1142,13 @@ static int rng_check_params(th_schema *schema, th_node *data) {
     int id = DT_STRING;
     unsigned allowed = 0;
     for (th_node *child = data->first_child; child != NULL; child = child->next_sibling) {
-        const th_node_attr *attr = rng_local_is(child, "param") ? attr_exact(schema->tree, child, "name", 4) : NULL;
-        if (attr == NULL) {
+        if (!rng_local_is(child, "param")) {
             continue;
+        }
+        const th_node_attr *attr = attr_exact(schema->tree, child, "name", 4);
+        if (attr == NULL) { /* section 3: param ::= <param name="NCName"> string </param> */
+            PyErr_SetString(PyExc_ValueError, "RELAX NG <param> is missing the required name attribute");
+            return -1;
         }
         if (xsd_library < 0) {
             xsd_library = rng_xsd_library(schema, data);
@@ -1447,12 +1451,10 @@ static th_node *rng_build_next(th_schema *schema, rng_build_frame *frame) {
     }
     for (; child != NULL; child = child->next_sibling) {
         if (is_schema_el(schema, child, RNG_NS, "param")) {
-            const th_node_attr *pname = attr_exact(schema->tree, child, "name", 4);
+            const th_node_attr *pname = attr_exact(schema->tree, child, "name", 4); /* rng_check_params saw it */
             Py_ssize_t vlen = 0;
             const Py_UCS4 *value = element_text_raw(schema->tree, child, &vlen);
-            if (pname != NULL) {
-                facet_add(schema, frame->made->facets, pname->value, pname->value_len, value, vlen);
-            }
+            facet_add(schema, frame->made->facets, pname->value, pname->value_len, value, vlen);
         } else if (is_schema_el(schema, child, RNG_NS, "except")) {
             frame->next = child->next_sibling;
             return child;
