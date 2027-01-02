@@ -8831,9 +8831,10 @@ static int xsd_bound_outside_type(const xfacet_entry *entry) {
 
 /* Whether a derivation restricts xs:anySimpleType itself, which no atomic type may name as its base (Structures 3.14.1,
    cos-st-restricts.1.1): a simpleType restriction of it, or a simpleContent restriction of a type whose content an
-   extension of it gives. A restriction of a schema type that restricts xs:anySimpleType is refused at that type. */
+   extension of it gives. A restriction of a schema type that restricts xs:anySimpleType is refused at that type. A
+   list or union folds to xs:string, so a chain that ends in one never reads as xs:anySimpleType. */
 static int xsd_restricts_any_simple_type(th_schema *schema, const xfacet_entry *entry) {
-    if (entry->facets.base_id != DT_ANY_SIMPLE_TYPE || entry->root != NULL || entry->inner != NULL) {
+    if (entry->facets.base_id != DT_ANY_SIMPLE_TYPE || entry->inner != NULL) {
         return 0;
     }
     if (!is_schema_el(schema, entry->node, XSD_NS, "simpleType") &&
