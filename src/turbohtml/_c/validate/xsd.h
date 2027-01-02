@@ -2965,10 +2965,15 @@ enum { XSD_QNAME_APART = 0x110000, XSD_QNAME_UNBOUND = 0x110001 };
    q:a and p:a key alike when both prefixes name one namespace. The prefix resolves on the schema element
    ctx->qname_scope, else in the instance's scope. A value whose prefix is bound nowhere keys as written, behind
    XSD_QNAME_UNBOUND, and equals no resolved name. Returns -1 when memory runs out. */
+static qname xsd_value_qname(valctx *ctx, const Py_UCS4 *value, Py_ssize_t len) {
+    th_schema *schema = ctx->schema;
+    return ctx->qname_scope != NULL ? node_qname(schema->tree_ns, ctx->qname_scope, value, len)
+                                    : node_qname_scoped(schema, value, len, 0);
+}
+
 static int xsd_qname_key(valctx *ctx, int primitive, const Py_UCS4 *value, Py_ssize_t len) {
     th_schema *schema = ctx->schema;
-    const qname name = ctx->qname_scope != NULL ? node_qname(schema->tree_ns, ctx->qname_scope, value, len)
-                                                : node_qname_scoped(schema, value, len, 0);
+    const qname name = xsd_value_qname(ctx, value, len);
     const int unbound = name.uri == NULL && name.local != value;
     Py_UCS4 *at = dt_key_room(schema, 2 + (unbound ? len : name.uri_len + name.local_len));
     if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
@@ -2984,6 +2989,13 @@ static int xsd_qname_key(valctx *ctx, int primitive, const Py_UCS4 *value, Py_ss
     *at++ = XSD_QNAME_APART;
     dt_key_digits(at, name.local, name.local_len);
     return 0;
+}
+
+/* Whether a NOTATION value names a notation the schema declares, the value space of NOTATION (Datatypes 3.2.19). */
+static int xsd_names_notation(valctx *ctx, const Py_UCS4 *value, Py_ssize_t len) {
+    const qname name = xsd_value_qname(ctx, value, len);
+    return (name.uri != NULL || name.local == value) && xsd_in_target(ctx->schema, &name) &&
+           named_find(&ctx->schema->notations, name.local, name.local_len) != NULL;
 }
 
 /* Whether a key holds an expanded name, whose text does not tell it apart from another. */
@@ -3027,6 +3039,12 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
         char buffer[128];
         report(ctx, node, "datatype", "value '%s' is not a valid %s", name_utf8(norm, norm_len, buffer, sizeof(buffer)),
                DT_NAMES[facets->base_id].name);
+        return -1;
+    }
+    if (facets->base_id == DT_NOTATION && !xsd_names_notation(ctx, norm, norm_len)) {
+        char buffer[128];
+        report(ctx, node, "datatype", "value '%s' names no notation the schema declares",
+               name_utf8(norm, norm_len, buffer, sizeof(buffer)));
         return -1;
     }
     const Py_ssize_t units = dt_length_units(facets, norm, norm_len);
@@ -7761,6 +7779,10 @@ static int xsd_compile(th_schema *schema) {
         } else if (is_schema_el(schema, child, XSD_NS, "attributeGroup")) {
             bucket = &schema->attr_groups;
             kind = "attributeGroup";
+        } else if (name_len > 0 && is_schema_el(schema, child, XSD_NS, "notation")) {
+            /* a notation without a name declares no name a NOTATION value can hold */
+            bucket = &schema->notations;
+            kind = "notation";
         }
         if (bucket == NULL) {
             continue;
@@ -7780,8 +7802,8 @@ static int xsd_compile(th_schema *schema) {
         }
         named_push(schema, bucket, name, name_len, child);
     }
-    named_vec *tables[] = {&schema->elements,   &schema->complex_types, &schema->simple_types,
-                           &schema->attributes, &schema->groups,        &schema->attr_groups};
+    named_vec *tables[] = {&schema->elements, &schema->complex_types, &schema->simple_types, &schema->attributes,
+                           &schema->groups,   &schema->attr_groups,   &schema->notations};
     for (size_t index = 0; index < sizeof(tables) / sizeof(tables[0]); index++) {
         if (named_index(schema, tables[index]) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             PyErr_NoMemory();                         /* GCOVR_EXCL_LINE */

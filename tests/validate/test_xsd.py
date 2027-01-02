@@ -81,7 +81,6 @@ _XS: Final[str] = 'xmlns:xs="http://www.w3.org/2001/XMLSchema"'
         pytest.param("xs:anySimpleType", "éè", id="anySimpleType-unicode"),
         pytest.param("xs:ID", "abc", id="ID"),
         pytest.param("xs:ENTITY", "a.b", id="ENTITY"),
-        pytest.param("xs:NOTATION", "xs:foo", id="NOTATION"),
         pytest.param("xs:gYear", "-0044Z", id="gYear-bce-tz"),
         pytest.param("xs:gYear", "2000-01:00", id="gYear-offset"),
         pytest.param("xs:gYear", "12000", id="gYear-five-digits"),
@@ -7389,13 +7388,73 @@ def test_attribute_form_default_qualified() -> None:
     assert xsd_ok(schema, '<r id="1"/>')
 
 
-def test_global_notation_is_ignored() -> None:
-    schema = (
-        f"<xs:schema {_XS}>"
-        '<xs:notation name="jpeg" public="image/jpeg"/>'
-        '<xs:element name="r" type="xs:string"/></xs:schema>'
-    )
+@pytest.mark.parametrize("notation", ['<xs:notation name="jpeg" public="image/jpeg"/>', '<xs:notation public="x"/>'])
+def test_global_notation_is_ignored(notation: str) -> None:
+    schema = f'<xs:schema {_XS}>{notation}<xs:element name="r" type="xs:string"/></xs:schema>'
     assert xsd_ok(schema, "<r>x</r>")
+
+
+def _notations(declared: str, enumerated: str, target: str = "") -> str:
+    return (
+        f"<xs:schema {_XS} {target}>{declared}<xs:simpleType name='d'><xs:restriction base='xs:NOTATION'>"
+        f"<xs:enumeration value='{enumerated}'/></xs:restriction></xs:simpleType><xs:element name='r'>"
+        "<xs:complexType><xs:attribute name='a' type='xs:NOTATION'/></xs:complexType></xs:element>"
+        "<xs:element name='v' type='xs:NOTATION'/></xs:schema>"
+    )
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(_notations("", "jpeg"), id="none-declared"),
+        pytest.param(_notations("<xs:notation name='png' public='png'/>", "jpeg"), id="another-declared"),
+        pytest.param(
+            _notations("<xs:notation name='jpeg' public='jpeg'/>", "jpeg", "targetNamespace='urn:t'"),
+            id="declared-in-the-target-namespace",
+        ),
+        pytest.param(
+            _notations("<xs:notation name='jpeg' public='jpeg'/>", "q:jpeg", "xmlns:q='urn:q'"), id="other-namespace"
+        ),
+    ],
+)
+def test_notation_enumeration_naming_no_declared_notation_is_refused(schema: str) -> None:
+    # Datatypes 3.2.19: "The value space of NOTATION is the set of QNames of notations declared in the current schema"
+    message = r"^simple type 'd' gives enumeration the value '(q:)?jpeg', which its base type does not allow$"
+    with pytest.raises(ValueError, match=message):
+        XMLSchema(schema)
+
+
+def test_fixed_value_naming_no_declared_notation_is_refused() -> None:
+    schema = f"<xs:schema {_XS}><xs:element name='v' type='xs:NOTATION' fixed='png'/></xs:schema>"
+    with pytest.raises(ValueError, match=r"^element 'v' has a fixed value its type does not allow$"):
+        XMLSchema(schema)
+
+
+@pytest.mark.parametrize(
+    ("document", "valid"),
+    [
+        pytest.param("<r a='jpeg'/>", True, id="attribute-declared"),
+        pytest.param("<r a='png'/>", False, id="attribute-undeclared"),
+        pytest.param("<r xmlns:t='urn:t' a='t:jpeg'/>", False, id="attribute-other-namespace"),
+        pytest.param("<r a='t:jpeg'/>", False, id="attribute-unbound-prefix"),
+        pytest.param("<v>jpeg</v>", True, id="element-declared"),
+        pytest.param("<v>png</v>", False, id="element-undeclared"),
+    ],
+)
+def test_notation_value_names_a_declared_notation(document: str, *, valid: bool) -> None:
+    # Datatypes 3.2.19: "The value space of NOTATION is the set of QNames of notations declared in the current schema"
+    schema = XMLSchema(_notations("<xs:notation name='jpeg' public='jpeg'/>", "jpeg"))
+    assert schema.is_valid(parse_xml(document)) is valid
+
+
+def test_notation_value_in_the_target_namespace_names_its_notation() -> None:
+    schema = XMLSchema(
+        f"<xs:schema {_XS} targetNamespace='urn:t' xmlns:t='urn:t'><xs:notation name='jpeg' public='jpeg'/>"
+        "<xs:simpleType name='d'><xs:restriction base='xs:NOTATION'><xs:enumeration value='t:jpeg'/>"
+        "</xs:restriction></xs:simpleType><xs:element name='r' type='t:d'/></xs:schema>"
+    )
+    documents = ("<r xmlns='urn:t' xmlns:p='urn:t'>p:jpeg</r>", "<r xmlns='urn:t'>jpeg</r>")
+    assert [schema.is_valid(parse_xml(document)) for document in documents] == [True, True]
 
 
 def test_empty_attribute_value() -> None:
@@ -12132,7 +12191,6 @@ def test_xsd_compile_rejects_unresolved_type_and_nameless_global(declarations: s
     ("type_name", "value"),
     [
         pytest.param("anyType", "plain", id="anyType"),
-        pytest.param("NOTATION", "xs:known", id="notation-name"),
         pytest.param("ID", "known", id="id"),
         pytest.param("ENTITY", "known", id="entity"),
         pytest.param("ENTITIES", "known other", id="entities"),
