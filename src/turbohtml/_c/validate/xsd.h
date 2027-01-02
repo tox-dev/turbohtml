@@ -6653,7 +6653,7 @@ static xupa_pair *xsd_upa_slot(xupa_state *state, const xupa_table *left, const 
     const size_t slot = xsd_upa_pair_at(state, low, high);
     if (state->pairs[slot].low == NULL) {
         /* the memo grows to fewer than four slots per pair, and the arena keeps each array it grew from */
-        xsd_upa_charge(state, 8 * XUPA_PAIR_BYTES, XUPA_MODEL);
+        xsd_upa_charge(state, 8 * (int64_t)XUPA_PAIR_BYTES, XUPA_MODEL);
         state->pair_count++;
         state->pairs[slot] = (xupa_pair){low, high, NULL, 0, 0};
     }
@@ -7107,7 +7107,7 @@ static xupa_item *xsd_upa_freeze(xupa_state *state, const th_schema *schema, con
     }
     *table = (xupa_table){.items = entries, .wilds = wild_items, .id = state->tables++};
     /* the tables a state shows grow to fewer than two slots per table, and the arena keeps each array it grew from */
-    xsd_upa_charge(state, 4 * XUPA_WORD_BYTES, XUPA_MODEL);
+    xsd_upa_charge(state, 4 * (int64_t)XUPA_WORD_BYTES, XUPA_MODEL);
     Py_ssize_t at = 0;
     for (Py_ssize_t index = 0; index < count; index++) {
         const xupa_item *item = &items[index];
@@ -7211,7 +7211,7 @@ static const xupa_table *xsd_upa_group_table(th_schema *schema, xupa_state *stat
     }
     qsort(entries, (size_t)count, sizeof(xupa_entry), xsd_upa_entry_order);
     *table = (xupa_table){.items = entries, .count = count, .id = state->tables++, .head = head};
-    xsd_upa_charge(state, 4 * XUPA_WORD_BYTES, XUPA_SHARED);
+    xsd_upa_charge(state, 4 * (int64_t)XUPA_WORD_BYTES, XUPA_SHARED);
     /* the members of a head are global, so all share its namespace */
     table->spaced[xsd_upa_space(&head->want)] = count > 0 ? &head->want : NULL;
     if (xsd_upa_hold(state, table) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
