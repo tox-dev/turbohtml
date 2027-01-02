@@ -221,10 +221,14 @@ def _holds_block(record: _Meaning) -> bool:
 
 
 def _emphasis(tag: str, children: tuple[_Meaning, ...], key: tuple[tuple[str, str], ...] = ()) -> tuple[_Meaning, ...]:
-    if all(record[0] == "#text" and not record[1][0][1].strip(" \t\n\f\r") for record in children):
+    if all(map(_blank, children)):
         return children  # a delimiter run cannot wrap whitespace alone (CommonMark 6.2)
     before, inner, after = _edges(children)
     return (*before, *((_Meaning(tag, key, inner),) if inner else ()), *after)
+
+
+def _blank(record: _Meaning) -> bool:
+    return record[0] == "#text" and not record[1][0][1].strip(" \t\n\f\r")
 
 
 def _edges(children: tuple[_Meaning, ...]) -> _Edges:
@@ -280,15 +284,20 @@ def _paragraph(records: list[_Meaning]) -> tuple[_Meaning, ...]:
 
 def _block_end(records: tuple[_Meaning, ...]) -> tuple[_Meaning, ...]:
     # a hard break that ends a block draws no line in a browser and does nothing in CommonMark (6.7), and a link with
-    # no content draws nothing, so a break before one ends the block too
+    # no content draws nothing, so a break before one ends the block too; the spaces before what draws nothing end the
+    # line, where they collapse away (CSS Text 3, 4.1.2), whatever run or link they sit in
     tail = len(records)
-    while tail and (records[tail - 1][0] == "br" or _draws_nothing(records[tail - 1])):
+    while tail and (records[tail - 1][0] == "br" or _draws_nothing(records[tail - 1]) or _blank(records[tail - 1])):
         tail -= 1
     kept: Final[tuple[_Meaning, ...]] = tuple(record for record in records[tail:] if record[0] != "br")
-    if len(kept) == len(records) - tail or not tail or records[tail - 1][0] != "#text":
-        return (*records[:tail], *kept)
-    text: Final[str] = records[tail - 1][1][0][1].rstrip(" \t\n\f\r")
-    return (*records[: tail - 1], *((_Meaning("#text", (("value", text),), ()),) if text else ()), *kept)
+    if not tail:
+        return kept
+    last: _Meaning = records[tail - 1]
+    if last[0] == "#text":
+        last = _Meaning("#text", (("value", last[1][0][1].rstrip(" \t\n\f\r")),), ())
+    elif last[0] in {"a", *_EMPHASIS}:
+        last = _Meaning(last[0], last[1], _block_end(last[2]))
+    return (*records[: tail - 1], last, *kept)
 
 
 def _draws_nothing(record: _Meaning) -> bool:

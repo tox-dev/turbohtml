@@ -825,6 +825,23 @@ def test_markdown_oracle_flattens_spread_emphasis_as_one_run(source: str, markdo
 
 
 @pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("x <br><a href=~>", id="space-and-break-before-an-empty-link"),
+        pytest.param("y <a href=~><br>", id="space-before-a-link-of-a-break"),
+        pytest.param("<br><a href=~><a href=~><hr>", id="break-before-spaced-empty-links"),
+        pytest.param("<b><p>x <a href=~></a></p></b>", id="space-in-a-spread-run-before-an-empty-link"),
+    ],
+)
+def test_markdown_oracle_ends_the_line_before_what_draws_nothing(source: str) -> None:
+    assert markdown_html_check(source) is None
+
+
+def test_markdown_oracle_keeps_text_before_what_draws_nothing() -> None:
+    assert markdown_html_check("x <br><a href=~>", lambda _node: "[](~)") == "Markdown conversion changes meaning"
+
+
+@pytest.mark.parametrize(
     ("old", "new", "expected"),
     [
         pytest.param("One", "One", None, id="reopened-destination"),
