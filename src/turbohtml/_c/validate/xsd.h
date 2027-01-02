@@ -305,13 +305,14 @@ typedef struct {
 /* A schema element as xsd_cache_facets classified it on its visit, so its children read the kind instead of asking
    again. */
 typedef struct xnode {
-    int kind;         /* its XSD_CHILD_NAMES kind, or XSD_CHILD_KINDS */
     size_t children;  /* its child entry, or XSD_NO_ENTRY */
     struct xnode *up; /* its parent's record, NULL for the root */
     /* An xs:element or xs:attribute as validation reads it on every instance node, resolved once xsd_compile has
        checked the schema (see xsd_resolve_decls): the expected name and the declaration a ref names (else the node
        itself), and for an attribute its own use. want.decl stays NULL until then. */
     edecl want;
+    /* An attribute use: the node whose fixed value it keeps, its own or else its declaration's, or NULL. */
+    th_node *fixed;
     uint64_t hash; /* named_hash of want.local, for an attribute */
     xwild *wild;
     th_node *reference;
@@ -335,6 +336,8 @@ typedef struct xnode {
        `heads` bits in schema->stand_ins, the k-th set when it may stand in for the head k steps up its chain, and
        member_count counts the elements that may stand in for it. */
     int heads, enter, leave;
+    /* its XSD_CHILD_NAMES kind, or XSD_CHILD_KINDS; here, beside the other ints, so no padding grows the record */
+    int kind;
     size_t stand_ins;
     Py_ssize_t member_count;
 } xnode;
@@ -1335,8 +1338,6 @@ typedef struct xfacet_entry {
     int keeps_ws;        /* an extension keeps the whiteSpace rule of its named base */
     facetset facets;     /* the built-in type, whiteSpace rule and scalar facets the chain folds to */
     facet_levels levels; /* the derivations of the chain that state enumerations and patterns */
-    int self_contained;  /* folding the chain reads nothing of the facets it starts from; see xsd_self_contained */
-    unsigned stated;     /* the facets some derivation of the chain states, as facet_stated gives them */
 } xfacet_entry;
 
 static int xsd_member_push(th_schema *schema, xfacet_entry *entry, th_node *type, int builtin) {
@@ -1482,7 +1483,7 @@ static int xsd_gather_facets(th_schema *schema, xfacet_entry *entry, int content
 
 static int xsd_check_names(th_schema *schema, th_node *node, const qname *name, int kind);
 static int xsd_require_one_base(th_schema *schema, th_node *node);
-static int xsd_require_bare_extension(th_schema *schema, th_node *node, const qname *name, int kind);
+static int xsd_require_extension_child(th_schema *schema, th_node *node, const qname *name, int kind, int simple);
 static int xsd_check_all_slot(th_schema *schema, th_node *node);
 static int xsd_record_facets(th_schema *schema, th_node *node, int content);
 static int xsd_child_kind(const qname *name);
@@ -1650,9 +1651,8 @@ static xnode *xsd_cache_facets_at(th_schema *schema, th_node *node, xnode *paren
     if (xsd) {
         if (xsd_check_names(schema, node, name, kind) < 0 ||
             (kind == XSD_SIMPLE_TYPE && parent->kind == XSD_RESTRICTION && xsd_require_one_base(schema, node) < 0) ||
-            (parent != NULL && parent->kind == XSD_EXTENSION && parent->up->kind == XSD_SIMPLE_CONTENT &&
-             (kind == XSD_SIMPLE_TYPE || kind == XSD_CHILD_KINDS) &&
-             xsd_require_bare_extension(schema, node, name, kind) < 0)) {
+            (parent != NULL && parent->kind == XSD_EXTENSION &&
+             xsd_require_extension_child(schema, node, name, kind, parent->up->kind == XSD_SIMPLE_CONTENT) < 0)) {
             return NULL;
         }
         if (kind == XSD_SIMPLE_CONTENT || kind == XSD_SIMPLE_TYPE) {
@@ -2087,13 +2087,23 @@ static int xsd_require_members(th_schema *schema, th_node *node, const char *att
     for (th_node *child = node->first_child; child != NULL; child = child->next_sibling) {
         count += is_schema_el(schema, child, XSD_NS, "simpleType");
     }
-    if (list ? count == 1 : count > 0) {
+    if (list ? count != 1 : count == 0) {
+        PyErr_Format(PyExc_ValueError,
+                     list ? "xs:list requires one item type: an %s attribute or a simpleType child"
+                          : "xs:union requires a member type: a %s attribute or a simpleType child",
+                     attr);
+        return -1;
+    }
+    /* cos-st-restricts.2.1: a list's item type has a {variety} of atomic or union, and xs:anySimpleType has none
+       (Structures 3.14.7) */
+    const qname *item = list && refs->member_count == 1 ? &refs->members[0].name : NULL;
+    if (item == NULL || !xsd_names_builtin(schema, item) ||
+        !u_eq_ascii(item->local, item->local_len, "anySimpleType") || xsd_in_annotation(schema, node)) {
         return 0;
     }
-    PyErr_Format(PyExc_ValueError,
-                 list ? "xs:list requires one item type: an %s attribute or a simpleType child"
-                      : "xs:union requires a member type: a %s attribute or a simpleType child",
-                 attr);
+    PyErr_SetString(PyExc_ValueError,
+                    "xs:list cannot take xs:anySimpleType as its item type, which has no variety; name an atomic or "
+                    "union type");
     return -1;
 }
 
@@ -2112,19 +2122,26 @@ static TH_NOINLINE int xsd_is_builtin_type(const Py_UCS4 *local, Py_ssize_t loca
 }
 
 /* The schema for schemas gives a simpleContent extension the content (annotation?, ((attribute | attributeGroup)*,
-   anyAttribute?)) (Structures 3.4.2): its content type is its base's, so it states no facet and no inline type. Read at
-   an XSD child of such an extension, which the walk tells by the kinds of the child's parent and grandparent. */
-static int xsd_require_bare_extension(th_schema *schema, th_node *node, const qname *name, int kind) {
-    if ((kind != XSD_SIMPLE_TYPE && facet_fix_bit(name->local, name->local_len) == 0 &&
-         !u_eq_ascii(name->local, name->local_len, "pattern") &&
-         !u_eq_ascii(name->local, name->local_len, "enumeration")) ||
+   anyAttribute?)), whose content type is its base's, so it states no facet and no inline type, and a complexContent
+   extension (annotation?, ((group | all | choice | sequence)?, ((attribute | attributeGroup)*, anyAttribute?)))
+   (Structures 3.4.2). Read at an XSD child of an extension, `simple` when the extension is of simple content; the
+   order and count of the children are left alone. */
+static int xsd_require_extension_child(th_schema *schema, th_node *node, const qname *name, int kind, int simple) {
+    const unsigned attributes = (1U << XSD_ATTRIBUTE) | (1U << XSD_ATTRIBUTE_GROUP) | (1U << XSD_ANY_ATTRIBUTE);
+    const unsigned models = (1U << XSD_SEQUENCE) | (1U << XSD_CHOICE) | (1U << XSD_ALL) | (1U << XSD_GROUP);
+    const unsigned allowed = simple ? attributes : attributes | models;
+    if ((kind < XSD_CHILD_KINDS && ((allowed >> kind) & 1U) != 0) ||
+        (kind == XSD_CHILD_KINDS && u_eq_ascii(name->local, name->local_len, "annotation")) ||
         xsd_in_annotation(schema, node)) {
         return 0;
     }
+    const int narrows = kind == XSD_SIMPLE_TYPE || facet_fix_bit(name->local, name->local_len) != 0 ||
+                        u_eq_ascii(name->local, name->local_len, "pattern") ||
+                        u_eq_ascii(name->local, name->local_len, "enumeration");
     char buffer[32];
-    PyErr_Format(PyExc_ValueError,
-                 "an xs:extension of simple content cannot hold xs:%s; narrow the content in an xs:restriction",
-                 name_utf8(name->local, name->local_len, buffer, sizeof(buffer)));
+    PyErr_Format(PyExc_ValueError, "an xs:extension of %s content cannot hold xs:%s%s", simple ? "simple" : "complex",
+                 name_utf8(name->local, name->local_len, buffer, sizeof(buffer)),
+                 simple && narrows ? "; narrow the content in an xs:restriction" : "");
     return -1;
 }
 
@@ -2158,6 +2175,22 @@ static int xsd_require_one_base(th_schema *schema, th_node *node) {
     return -1;
 }
 
+/* src-ct.2.1: the base of a simpleContent restriction is a complex type, one with simple content or, holding the inline
+   xs:simpleType clause 2.2 then asks for, one with mixed and emptiable content such as xs:anyType; only an extension
+   takes a simple type (2.1.3). Read at a restriction whose base names a built-in or a simple type of the schema. */
+static int xsd_require_complex_base(th_schema *schema, th_node *node, const qname *base) {
+    const int any_type = xsd_names_builtin(schema, base) && u_eq_ascii(base->local, base->local_len, "anyType");
+    if ((any_type && first_schema_child(schema, node, XSD_NS, "simpleType") != NULL) ||
+        xsd_in_annotation(schema, node)) {
+        return 0;
+    }
+    PyErr_SetString(PyExc_ValueError, any_type ? "an xs:restriction of simple content with base xs:anyType needs an "
+                                                 "inline xs:simpleType"
+                                               : "an xs:restriction of simple content needs a complex type as its "
+                                                 "base; only an xs:extension of simple content takes a simple type");
+    return -1;
+}
+
 static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
     xnode *own = xsd_xnode(schema, schema_node_qname(schema, node));
     own->reference = NULL;
@@ -2165,7 +2198,15 @@ static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
     Py_ssize_t base_len = 0;
     const Py_UCS4 *base = xsd_attr(tree, node, "base", &base_len);
     if (base == NULL) {
-        return kind == XSD_RESTRICTION ? xsd_require_restricted(schema, node) : 0;
+        if (kind == XSD_RESTRICTION) {
+            return xsd_require_restricted(schema, node);
+        }
+        /* the schema for schemas gives xs:extensionType <xs:attribute name="base" type="xs:QName" use="required"/> */
+        if (xsd_in_annotation(schema, node)) {
+            return 0;
+        }
+        PyErr_SetString(PyExc_ValueError, "an xs:extension needs a base attribute naming the type it extends");
+        return -1;
     }
     const qname written = schema_node_entry(schema, node)->base;
     const Py_UCS4 *local = written.local;
@@ -2174,6 +2215,19 @@ static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
     int found;
     if (xsd_names_builtin(schema, &written)) {
         found = xsd_is_builtin_type(local, local_len);
+        /* st-props-correct.2: following a simple type's {base type definition} reaches a built-in primitive or the
+           simple ur-type, never the complex xs:anyType; src-ct.2.1: a simpleContent extension extends a simple type
+           or a complex type with simple content, and xs:anyType's content is mixed */
+        const int simple_type = is_schema_el(schema, parent, XSD_NS, "simpleType");
+        if (found && u_eq_ascii(local, local_len, "anyType") &&
+            (simple_type || (kind == XSD_EXTENSION && is_schema_el(schema, parent, XSD_NS, "simpleContent"))) &&
+            !xsd_in_annotation(schema, node)) {
+            PyErr_SetString(PyExc_ValueError, simple_type ? "a simple type cannot restrict xs:anyType, which is a "
+                                                            "complex type; restrict a primitive type such as xs:string"
+                                                          : "an xs:extension of simple content cannot extend "
+                                                            "xs:anyType, whose content is not simple");
+            return -1;
+        }
     } else if (!xsd_in_target(schema, &written)) {
         found = 0;
     } else if (is_schema_el(schema, parent, XSD_NS, "simpleType")) {
@@ -2184,7 +2238,10 @@ static int xsd_require_base(th_schema *schema, th_node *node, int kind) {
                                            named_find(&schema->simple_types, local, local_len) != NULL);
     }
     if (found) {
-        return 0;
+        return kind == XSD_RESTRICTION && own->reference == NULL &&
+                       is_schema_el(schema, parent, XSD_NS, "simpleContent")
+                   ? xsd_require_complex_base(schema, node, &written)
+                   : 0;
     }
     char buffer[256];
     PyErr_Format(PyExc_ValueError, "base type '%s' does not resolve to a declared type",
@@ -2431,32 +2488,17 @@ static int xsd_take_folded(arena *mem, facetset *facets, const facetset *folded)
     return 0;
 }
 
-/* Lay the fold of `inner` over `facets`, as folding its chain there would: the chain starts over at a built-in type,
-   so its type and whiteSpace rule replace those below, and each facet some derivation of it states replaces the one
-   below, fixed attribute included. */
-static int xsd_lay_over(arena *mem, facetset *facets, const xfacet_entry *inner) {
-    const unsigned fixed = (facets->fixed & ~inner->stated) | inner->facets.fixed;
-    facets->base_id = inner->facets.base_id;
-    if (facet_inherit(mem, facets, &inner->facets) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-        return -1;                                        /* GCOVR_EXCL_LINE */
-    }
-    facets->ws = inner->facets.ws;
-    facets->fixed = fixed;
-    return 0;
-}
-
-/* Fold `root` into `facets`: each derivation's named base first, then its inline type, then its own facets. A later
-   scalar facet replaces an earlier one, and every enumeration and pattern on the way applies, so only a pointer to each
-   derivation that states some is kept. Inline types nest as deep as the schema, so the derivations under way sit on an
-   explicit stack. With `shared`, the derivations are folded after the ones they derive from, and the first one the
-   walk meets before it has folded anything is taken whole as it was folded and set in *shared, whose enumerations and
-   patterns the caller adds: a chain is folded once, not once for each type below it. A simpleContent restriction that
-   took its base so narrows an inline type beside it, whose fold is laid over the base's and set in *referenced, for
-   the caller to refer to its enumerations and patterns rather than copy them. Without `shared`, a chain may loop, and
-   a hop counts toward XSD_MAX_BASE_DEPTH from the type being linked. Returns the built-in type reached, or -1 when out
-   of memory. */
+/* Fold `root` into `facets`: each derivation's named base or inline type first, then its own facets. A simpleContent
+   restriction that holds an inline type restricts that type, not its base's content type (Structures 3.4.2, {content
+   type} clause 1.1), so its base is not folded. A later scalar facet replaces an earlier one, and every enumeration and
+   pattern on the way applies, so only a pointer to each derivation that states some is kept. Inline types nest as deep
+   as the schema, so the derivations under way sit on an explicit stack. With `shared`, the derivations are folded
+   after the ones they derive from, and the one the type being linked derives from is taken whole as it was folded and
+   set in *shared, whose enumerations and patterns the caller adds: a chain is folded once, not once for each type below
+   it. Without `shared`, a chain may loop, and a hop counts toward XSD_MAX_BASE_DEPTH from the type being linked.
+   Returns the built-in type reached, or -1 when out of memory. */
 static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facets, xfacet_fold *fold,
-                           const xfacet_entry **shared, const xfacet_entry **referenced) {
+                           const xfacet_entry **shared) {
     xfacet_frame local[16];
     xfacet_frame *stack = local;
     Py_ssize_t depth = 1, cap = 16;
@@ -2480,7 +2522,8 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
             }
             top->base_id = facets->base_id;
             if (entry->base_id >= 0) {
-                if (entry->base != NULL && (shared != NULL || top->depth < XSD_MAX_BASE_DEPTH)) {
+                if (entry->base != NULL && entry->inner == NULL &&
+                    (shared != NULL || top->depth < XSD_MAX_BASE_DEPTH)) {
                     next = entry->base;
                 } else {
                     top->base_id = entry->base_id;
@@ -2511,17 +2554,6 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
                 pristine = 0;
                 continue;
             }
-            /* past the base taken whole, the type being linked meets only its inline type; that is a simple type, which
-               states no base beside it, so its levels refer to no other list */
-            if (shared != NULL && depth == 1 && next->self_contained) {
-                if (xsd_lay_over(mem, facets, next) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
-                    result = -1;                           /* GCOVR_EXCL_LINE */
-                    break;                                 /* GCOVR_EXCL_LINE */
-                }
-                top->base_id = result = next->facets.base_id;
-                *referenced = next;
-                continue;
-            }
             xfacet_frame *grown = walk_reserve(stack, local, depth, &cap, sizeof(xfacet_frame));
             if (grown == NULL) { /* GCOVR_EXCL_BR_LINE: allocation failure cannot be forced from a test */
                 result = -1;     /* GCOVR_EXCL_LINE */
@@ -2537,43 +2569,23 @@ static int xsd_fold_facets(arena *mem, const xfacet_entry *root, facetset *facet
     return result;
 }
 
-/* The levels a walk folded, ahead of a reference to `sub`, the levels of the inline type whose fold it laid over, when
-   there are any, ahead of `tail`, the levels of the derivation it took whole. */
-static int xsd_keep_levels(arena *mem, const xfacet_levels *levels, const facet_level *sub, Py_ssize_t sub_count,
-                           const facet_level *tail, Py_ssize_t tail_count, const facet_level **kept,
-                           Py_ssize_t *count) {
+/* The levels a walk folded, ahead of `tail`, the levels of the derivation it took whole. */
+static int xsd_keep_levels(arena *mem, const xfacet_levels *levels, const facet_level *tail, Py_ssize_t tail_count,
+                           const facet_level **kept, Py_ssize_t *count) {
     *kept = tail;
-    *count = tail_count + sub_count + (Py_ssize_t)levels->count;
-    const size_t referred = sub != NULL;
-    if (levels->count + referred == 0) {
+    *count = tail_count + (Py_ssize_t)levels->count;
+    if (levels->count == 0) {
         return 0;
     }
-    facet_level *nodes = arena_alloc(mem, (levels->count + referred) * sizeof(*nodes));
+    facet_level *nodes = arena_alloc(mem, levels->count * sizeof(*nodes));
     if (nodes == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;       /* GCOVR_EXCL_LINE */
     }
-    if (referred) {
-        nodes[levels->count] = (facet_level){NULL, sub, tail};
-        *kept = &nodes[levels->count];
-    }
     for (size_t index = 0; index < levels->count; index++) {
-        nodes[index] = (facet_level){levels->items[index], NULL, *kept};
+        nodes[index] = (facet_level){levels->items[index], *kept};
         *kept = &nodes[index];
     }
     return 0;
-}
-
-/* Whether folding `entry` reads nothing of the facets the fold starts from, given the derivations below it: it states
-   facets of its own, and its chain ends in a built-in type through one base or inline type at each step. Only an
-   inline type and the simple types below it are asked, and a simple type keeps no whiteSpace rule from below its
-   built-in, so the chain starts from that built-in's. */
-static int xsd_self_contained(const xfacet_entry *entry) {
-    const xfacet_entry *base = entry->base_id >= 0 ? entry->base : NULL;
-    if (entry->own == NULL || (base != NULL && entry->inner != NULL)) {
-        return 0;
-    }
-    const xfacet_entry *below = base != NULL ? base : entry->inner;
-    return below != NULL ? below->self_contained : entry->base_id >= 0;
 }
 
 /* The list or union that the chain of restrictions from each entry ends in, so a value of a restriction of a list is
@@ -2696,29 +2708,24 @@ static int xsd_link_facets(th_schema *schema) {
         facetset *facets = &entry->facets;
         facetset_init(facets, DT_STRING);
         fold.enums.count = fold.patterns.count = 0;
-        const xfacet_entry *shared = NULL, *referenced = NULL;
-        const int folded = xsd_fold_facets(&schema->mem, entry, facets, &fold, cyclic ? NULL : &shared, &referenced);
+        const xfacet_entry *shared = NULL;
+        const int folded = xsd_fold_facets(&schema->mem, entry, facets, &fold, cyclic ? NULL : &shared);
         if (folded < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;    /* GCOVR_EXCL_LINE */
         }
         facet_parse_ranges(facets);
         static const xfacet_entry none = {0};
         const xfacet_entry *taken = shared != NULL ? shared : &none;
-        const xfacet_entry *laid = referenced != NULL ? referenced : &none;
         /* each level keys its enumerations once xsd_check_values has checked them, so the levels are kept by pointer */
-        const int kept_enums =
-            xsd_keep_levels(&schema->mem, &fold.enums, laid->levels.enums, laid->levels.enum_count, taken->levels.enums,
-                            taken->levels.enum_count, &entry->levels.enums, &entry->levels.enum_count);
-        const int kept_patterns = xsd_keep_levels(
-            &schema->mem, &fold.patterns, laid->levels.patterns, laid->levels.pattern_count, taken->levels.patterns,
-            taken->levels.pattern_count, &entry->levels.patterns, &entry->levels.pattern_count);
+        const int kept_enums = xsd_keep_levels(&schema->mem, &fold.enums, taken->levels.enums, taken->levels.enum_count,
+                                               &entry->levels.enums, &entry->levels.enum_count);
+        const int kept_patterns =
+            xsd_keep_levels(&schema->mem, &fold.patterns, taken->levels.patterns, taken->levels.pattern_count,
+                            &entry->levels.patterns, &entry->levels.pattern_count);
         if (kept_enums < 0 || kept_patterns < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             return -1;                             /* GCOVR_EXCL_LINE */
         }
-        entry->self_contained = !cyclic && xsd_self_contained(entry);
-        const xfacet_entry *below = entry->base_id >= 0 && entry->base != NULL ? entry->base : entry->inner;
-        entry->stated = (entry->own != NULL ? facet_stated(entry->own) : 0) | (below != NULL ? below->stated : 0);
-        entry->checks = taken->checks + laid->checks;
+        entry->checks = taken->checks;
         for (size_t level = 0; level < fold.enums.count; level++) {
             entry->checks += (fold.enums.items[level]->enum_count + 19) / 20;
         }
@@ -2819,9 +2826,7 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
    a union's as written. Such a value needs no key. */
 static int xsd_texts_listed(const facet_levels *levels, const Py_UCS4 *value, Py_ssize_t len) {
     const strspan text = {value, len, NULL};
-    const facet_level *resume = NULL;
-    for (const facet_level *level = facet_level_enter(levels->enums, &resume); level != NULL;
-         level = facet_level_step(level, &resume)) {
+    for (const facet_level *level = levels->enums; level != NULL; level = level->next) {
         const facet_checked *checked = level->set->checked;
         if (checked == NULL || !dt_key_listed(checked->texts, level->set->enum_count, &text)) {
             return 0;
@@ -2967,32 +2972,51 @@ static int xsd_check_union(valctx *ctx, th_node *node, const xfacet_entry *choic
     return passed ? ws : -1;
 }
 
-/* Characters past the last code point, so no text holds them: one parts a QName key's namespace from its local name,
-   the other opens the key of a QName whose prefix is bound nowhere. */
-enum { XSD_QNAME_APART = 0x110000, XSD_QNAME_UNBOUND = 0x110001 };
+/* A character past the last code point, so no text holds it, that parts a QName key's namespace from its local name. */
+enum { XSD_QNAME_APART = 0x110000 };
 
-/* Adds to the key buffer the key of a QName or NOTATION value: its expanded name (Datatypes 3.2.18 and 3.2.19), so
-   q:a and p:a key alike when both prefixes name one namespace. The prefix resolves on the schema element
-   ctx->qname_scope, else in the instance's scope. A value whose prefix is bound nowhere keys as written, behind
-   XSD_QNAME_UNBOUND, and equals no resolved name. Returns -1 when memory runs out. */
+/* The expanded name a QName or NOTATION value holds, its prefix resolved on the schema element ctx->qname_scope, else
+   in the instance's scope. */
+static qname xsd_value_qname(valctx *ctx, const Py_UCS4 *value, Py_ssize_t len) {
+    th_schema *schema = ctx->schema;
+    return ctx->qname_scope != NULL ? node_qname(schema->tree_ns, ctx->qname_scope, value, len)
+                                    : node_qname_scoped(schema, value, len, 0);
+}
+
+/* Adds to the key buffer the key of a valid QName or NOTATION value: its expanded name (Datatypes 3.2.18 and 3.2.19),
+   so q:a and p:a key alike when both prefixes name one namespace. Returns -1 when memory runs out. */
 static int xsd_qname_key(valctx *ctx, int primitive, const Py_UCS4 *value, Py_ssize_t len) {
     th_schema *schema = ctx->schema;
-    const qname name = ctx->qname_scope != NULL ? node_qname(schema->tree_ns, ctx->qname_scope, value, len)
-                                                : node_qname_scoped(schema, value, len, 0);
-    const int unbound = name.uri == NULL && name.local != value;
-    Py_UCS4 *at = dt_key_room(schema, 2 + (unbound ? len : name.uri_len + name.local_len));
+    const qname name = xsd_value_qname(ctx, value, len);
+    Py_UCS4 *at = dt_key_room(schema, 2 + name.uri_len + name.local_len);
     if (at == NULL) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
         return -1;    /* GCOVR_EXCL_LINE */
     }
     *at++ = primitive == DT_QNAME ? 'Q' : 'N';
-    if (unbound) {
-        *at++ = XSD_QNAME_UNBOUND;
-        dt_key_digits(at, value, len);
-        return 0;
-    }
     at = dt_key_digits(at, name.uri, name.uri_len);
     *at++ = XSD_QNAME_APART;
     dt_key_digits(at, name.local, name.local_len);
+    return 0;
+}
+
+/* Whether a QName or NOTATION value names something, reporting on `node` when it does not: a QName's prefix must be
+   bound (Datatypes 3.2.18), and the value space of NOTATION is the notations the schema declares (3.2.19). Kept out of
+   line so the check of every other type carries none of it. */
+static TH_NOINLINE int xsd_qname_names(valctx *ctx, th_node *node, int primitive, const Py_UCS4 *value,
+                                       Py_ssize_t len) {
+    const qname name = xsd_value_qname(ctx, value, len);
+    const char *problem = NULL;
+    if (name.uri == NULL && name.local != value) {
+        problem = "has a prefix bound to no namespace";
+    } else if (primitive == DT_NOTATION && (!xsd_in_target(ctx->schema, &name) ||
+                                            named_find(&ctx->schema->notations, name.local, name.local_len) == NULL)) {
+        problem = "names no notation the schema declares";
+    }
+    if (problem == NULL) {
+        return 1;
+    }
+    char buffer[128];
+    report(ctx, node, "datatype", "value '%s' %s", name_utf8(value, len, buffer, sizeof(buffer)), problem);
     return 0;
 }
 
@@ -3039,6 +3063,10 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
                DT_NAMES[facets->base_id].name);
         return -1;
     }
+    if (TH_UNLIKELY(facets->base_id == DT_QNAME || facets->base_id == DT_NOTATION) &&
+        !xsd_qname_names(ctx, node, facets->base_id, norm, norm_len)) {
+        return -1;
+    }
     const Py_ssize_t units = dt_length_units(facets, norm, norm_len);
     int passed;
     if (ctx->want_key || levels->enum_count > 0) {
@@ -3071,20 +3099,52 @@ static int xsd_check_simple(valctx *ctx, th_node *node, int builtin_id, th_node 
     return facets->ws;
 }
 
-/* Whether a value equals the fixed value the schema element `decl` states. A QName or NOTATION compares its expanded
-   name, the instance's prefix resolved in the instance's scope and the fixed value's on `decl`. */
-static int xsd_matches_fixed(th_schema *schema, th_node *decl, int builtin, th_node *simple, int ws,
-                             const Py_UCS4 *value, Py_ssize_t len, const Py_UCS4 *fixed, Py_ssize_t fixed_len) {
+/* Whether a value of a list or union, valid against `simple`, has the key of the fixed value `decl` states: the keys of
+   a list's items, or the one the member that accepts a union's value gives it. Keying checks each value again, which
+   leaves no error, key or identity behind. */
+static int xsd_fixed_key_matches(valctx *ctx, th_node *decl, th_node *simple, const Py_UCS4 *value, Py_ssize_t len,
+                                 const Py_UCS4 *fixed, Py_ssize_t fixed_len) {
+    th_schema *schema = ctx->schema;
+    const int want_key = ctx->want_key, collect_errors = ctx->collect_errors;
+    const Py_ssize_t error_count = ctx->error_count, start = schema->key_len, identities = schema->identities.len;
+    ctx->want_key = 1;
+    ctx->collect_errors = 0;
+    xsd_check_simple(ctx, decl, 0, simple, value, len, 0);
+    const Py_ssize_t middle = schema->key_len;
+    ctx->qname_scope = decl;
+    const int valid = xsd_check_simple(ctx, decl, 0, simple, fixed, fixed_len, 0) >= 0;
+    ctx->qname_scope = NULL;
+    const Py_UCS4 *keys = schema->key_buffer;
+    const int equal = valid && schema->key_len - middle == middle - start &&
+                      memcmp(keys + start, keys + middle, (size_t)(middle - start) * sizeof(*keys)) == 0;
+    schema->key_len = start;
+    schema->identities.len = identities;
+    ctx->error_count = error_count;
+    ctx->collect_errors = collect_errors;
+    ctx->want_key = want_key;
+    return equal;
+}
+
+/* Whether a value equals the fixed value the schema element `decl` states, in the value space of its type (Structures
+   3.3.4 clause 5.2.2.2.2, 3.5.4). A QName or NOTATION compares its expanded name, the instance's prefix resolved in the
+   instance's scope and the fixed value's on `decl`. */
+static int xsd_matches_fixed(valctx *ctx, th_node *decl, int builtin, th_node *simple, int ws, const Py_UCS4 *value,
+                             Py_ssize_t len, const Py_UCS4 *fixed, Py_ssize_t fixed_len) {
     if (value == fixed) {
         return 1;
     }
+    th_schema *schema = ctx->schema;
+    const xfacet_entry *entry = simple != NULL ? xsd_facet_entry(schema, simple) : NULL;
+    if (entry != NULL && entry->root != NULL) {
+        return xsd_fixed_key_matches(ctx, decl, simple, value, len, fixed, fixed_len);
+    }
     value = dt_normalize_ws_arena(&schema->mem, ws, value, len, &len);
     fixed = dt_normalize_ws(schema, ws, fixed, fixed_len, &fixed_len);
-    const int type = simple == NULL ? builtin : xsd_facet_entry(schema, simple)->facets.base_id;
+    const int type = entry == NULL ? builtin : entry->facets.base_id;
     if (type == DT_QNAME || type == DT_NOTATION) {
         const qname got = node_qname_scoped(schema, value, len, 0);
         const qname want = node_qname(schema->tree_ns, decl, fixed, fixed_len);
-        return (got.uri != NULL || got.local == value) && u_eq_u(got.uri, got.uri_len, want.uri, want.uri_len) &&
+        return u_eq_u(got.uri, got.uri_len, want.uri, want.uri_len) &&
                u_eq_u(got.local, got.local_len, want.local, want.local_len);
     }
     if (dt_is_decimal_family(type)) {
@@ -3244,10 +3304,11 @@ static th_node *xsd_attr_type(th_schema *schema, th_node *decl, int *base_id) {
     return xsd_xnode(schema, schema_node_qname(schema, decl))->simple_type;
 }
 
-static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *effective, const th_node_attr *present,
-                                    const char *name_bytes) {
+/* `effective` is the attribute's declaration, and `fixed_at` the node whose fixed value the value must equal, or NULL.
+ */
+static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *effective, th_node *fixed_at,
+                                    const th_node_attr *present, const char *name_bytes) {
     th_schema *schema = ctx->schema;
-    th_tree *tree = schema->tree;
     const Py_UCS4 *value = present->value;
     if (value == NULL) {    /* GCOVR_EXCL_BR_LINE: an XML attribute always has a value */
         value = EMPTY_UCS4; /* GCOVR_EXCL_LINE */
@@ -3256,10 +3317,12 @@ static void xsd_validate_attr_value(valctx *ctx, th_node *instance, th_node *eff
     int base_id = DT_STRING;
     th_node *named = xsd_attr_type(schema, effective, &base_id);
     const int ws = xsd_check_simple(ctx, instance, base_id, named, value, value_len, 0);
+    if (fixed_at == NULL || ws < 0) {
+        return;
+    }
     Py_ssize_t fixed_len = 0;
-    const Py_UCS4 *fixed = xsd_attr(tree, effective, "fixed", &fixed_len);
-    if (fixed != NULL && ws >= 0 &&
-        !xsd_matches_fixed(schema, effective, base_id, named, ws, value, value_len, fixed, fixed_len)) {
+    const Py_UCS4 *fixed = xsd_attr(schema->tree, fixed_at, "fixed", &fixed_len);
+    if (!xsd_matches_fixed(ctx, fixed_at, base_id, named, ws, value, value_len, fixed, fixed_len)) {
         report(ctx, instance, "structure", "attribute '%s' must equal its fixed value", name_bytes);
     }
 }
@@ -3318,7 +3381,7 @@ static XSD_FORCEINLINE void xsd_validate_attr_decl(valctx *ctx, th_node *instanc
         report(ctx, instance, "structure", "attribute '%s' is prohibited", name_bytes);
         return;
     }
-    xsd_validate_attr_value(ctx, instance, use->want.decl, present, name_bytes);
+    xsd_validate_attr_value(ctx, instance, use->want.decl, use->fixed, present, name_bytes);
 }
 
 /* Resolve every xs:element and xs:attribute once xsd_compile has checked their refs, for validation to read on each
@@ -3342,6 +3405,13 @@ static void xsd_resolve_decls(th_schema *schema) {
             effective = named_find(&schema->attributes, ref->local, ref->local_len);
         }
         own->want = (edecl){.decl = effective};
+        /* Structures 3.5.4 cvc-au: an item matches "the attribute use's {value constraint} value", which a reference
+           writes itself or takes from its declaration (3.2.2) */
+        own->fixed = (own->value_constraint & XSD_VALUE_FIXED) != 0 ? decl
+                     : effective != decl && (xsd_xnode(schema, schema_node_qname(schema, effective))->value_constraint &
+                                             XSD_VALUE_FIXED) != 0
+                         ? effective
+                         : NULL;
         own->want.local = xsd_attr(tree, effective, "name", &own->want.local_len);
         if (own->want.local != NULL) {
             own->want.uri = xsd_attr_decl_uri(schema, effective, &own->want.uri_len);
@@ -3471,7 +3541,8 @@ static void xsd_validate_wild_attr(valctx *ctx, th_node *instance, int mode, con
         decl = named_find(&schema->attributes, scratch, len);
     }
     if (decl != NULL) {
-        xsd_validate_attr_value(ctx, instance, decl, present, name);
+        xsd_validate_attr_value(ctx, instance, decl, xsd_xnode(schema, schema_node_qname(schema, decl))->fixed, present,
+                                name);
     } else if (mode == WILD_STRICT) {
         report(ctx, instance, "structure", "attribute '%s' is not declared", name);
     }
@@ -4725,8 +4796,7 @@ static void xsd_element_value(valctx *ctx, th_node *instance, th_node *decl, int
     /* a value the declaration gives is a QName of the schema, whose prefixes resolve where it is written */
     const int ws = xsd_check_simple(ctx, instance, builtin, simple, value, len, 0);
     ctx->qname_scope = NULL;
-    if (fixed != NULL && ws >= 0 &&
-        !xsd_matches_fixed(ctx->schema, decl, builtin, simple, ws, value, len, fixed, fixed_len)) {
+    if (fixed != NULL && ws >= 0 && !xsd_matches_fixed(ctx, decl, builtin, simple, ws, value, len, fixed, fixed_len)) {
         report(ctx, instance, "structure", "element must equal its fixed value");
     }
 }
@@ -8531,6 +8601,10 @@ static int xsd_compile(th_schema *schema) {
         } else if (is_schema_el(schema, child, XSD_NS, "attributeGroup")) {
             bucket = &schema->attr_groups;
             kind = "attributeGroup";
+        } else if (name_len > 0 && is_schema_el(schema, child, XSD_NS, "notation")) {
+            /* a notation without a name declares no name a NOTATION value can hold */
+            bucket = &schema->notations;
+            kind = "notation";
         }
         if (bucket == NULL) {
             continue;
@@ -8550,8 +8624,8 @@ static int xsd_compile(th_schema *schema) {
         }
         named_push(schema, bucket, name, name_len, child);
     }
-    named_vec *tables[] = {&schema->elements,   &schema->complex_types, &schema->simple_types,
-                           &schema->attributes, &schema->groups,        &schema->attr_groups};
+    named_vec *tables[] = {&schema->elements, &schema->complex_types, &schema->simple_types, &schema->attributes,
+                           &schema->groups,   &schema->attr_groups,   &schema->notations};
     for (size_t index = 0; index < sizeof(tables) / sizeof(tables[0]); index++) {
         if (named_index(schema, tables[index]) < 0) { /* GCOVR_EXCL_BR_LINE: arena OOM is unforceable */
             PyErr_NoMemory();                         /* GCOVR_EXCL_LINE */
@@ -8719,9 +8793,9 @@ static void xsd_chain_reach(xchain_frame *frame, const chain_len *below) {
     }
 }
 
-/* The complex type a type derives from: A-extends-B-extends-A is a cycle; a built-in or simple-type base, or none, ends
-   the chain with -1. The type is a top-level definition, so xsd_require_derivation has given its content an
-   xs:extension or xs:restriction. */
+/* The complex type a type derives from: A-extends-B-extends-A is a cycle; a built-in or simple-type base ends the chain
+   with -1. The type is a top-level definition, so xsd_require_derivation has given its content an xs:extension or
+   xs:restriction, and xsd_require_base that a base attribute. */
 static Py_ssize_t xsd_type_base_index(th_schema *schema, th_node *ctype) {
     th_node *content = xsd_type_content(schema, ctype);
     if (content == NULL) {
@@ -8732,7 +8806,7 @@ static Py_ssize_t xsd_type_base_index(th_schema *schema, th_node *ctype) {
         deriv = first_schema_child(schema, content, XSD_NS, "restriction");
     }
     const qname *base = &schema_node_entry(schema, deriv)->base;
-    return base->local != NULL ? named_find_index(&schema->complex_types, base->local, base->local_len) : -1;
+    return named_find_index(&schema->complex_types, base->local, base->local_len);
 }
 
 /* The definition the next ref under `frame` names, or -1 once none is left. A type derives from a single base. Group
@@ -9377,23 +9451,6 @@ static void xsd_value_check_close(xsd_value_check *check) {
     }
 }
 
-/* The primitive a simple type reaches: its own for a built-in, else the one its atomic chain folds to; -1 for a list
-   or union. */
-static int xsd_value_primitive(const th_schema *schema, int builtin, th_node *simple) {
-    int id = builtin;
-    if (simple != NULL) {
-        const xfacet_entry *entry = xsd_facet_entry(schema, simple);
-        if (entry->root != NULL) {
-            return -1;
-        }
-        id = entry->facets.base_id;
-    }
-    while (id != DT_ANY_SIMPLE_TYPE && XSD_BUILTIN_BASES[id] != DT_ANY_SIMPLE_TYPE) {
-        id = XSD_BUILTIN_BASES[id];
-    }
-    return id;
-}
-
 static th_schema *xsd_value_session(xsd_value_check *check, th_schema *schema) {
     if (!check->open) {
         schema_session(&check->session, schema);
@@ -9404,9 +9461,9 @@ static th_schema *xsd_value_session(xsd_value_check *check, th_schema *schema) {
 }
 
 /* Whether `value`, written on the schema element `at`, is a value of a simple type: the simpleType or simpleContent
-   `simple` of the schema, or else the built-in `builtin`. A QName or NOTATION value's prefix must be bound where the
-   value is written (Datatypes 3.2.18). `passed`, when given, holds the tails of the type's levels the value is known to
-   pass, which are not checked again. A check that runs out of pattern steps cannot tell, and counts as valid; -1 when
+   `simple` of the schema, or else the built-in `builtin`. A QName or NOTATION value's prefix resolves where the value
+   is written. `passed`, when given, holds the tails of the type's levels the value is known to pass, which are not
+   checked again. A check that runs out of pattern steps cannot tell, and counts as valid; -1 when
    memory runs out. */
 static int xsd_value_valid(xsd_value_check *check, th_schema *schema, th_node *at, int builtin, th_node *simple,
                            const Py_UCS4 *value, Py_ssize_t len, strspan *key, const facet_levels *passed) {
@@ -9435,26 +9492,7 @@ static int xsd_value_valid(xsd_value_check *check, th_schema *schema, th_node *a
         }
         return 1;
     }
-    if (check->ctx.error_count > 0) {
-        return 0;
-    }
-    const int primitive = xsd_value_primitive(schema, builtin, simple);
-    if (primitive != DT_QNAME && primitive != DT_NOTATION) {
-        return 1;
-    }
-    dt_trim_bound(&value, &len);
-    const Py_UCS4 *local, *prefix;
-    Py_ssize_t local_len = 0, prefix_len = 0;
-    split_prefix(value, len, &local, &local_len, &prefix, &prefix_len);
-    if (prefix_len == 0) {
-        return 1;
-    }
-    const Py_ssize_t mark = session->ns.undo_count;
-    ns_scope_enter_ancestors(session, schema->tree, at);
-    ns_scope_enter(session, schema->tree, at);
-    const qname name = node_qname_scoped(session, value, len, 0);
-    ns_scope_leave(session, mark);
-    return name.uri != NULL;
+    return check->ctx.error_count == 0;
 }
 
 static int xsd_key_order(const void *left, const void *right) {
@@ -9571,9 +9609,10 @@ static int xsd_bound_outside_type(const xfacet_entry *entry) {
 
 /* Whether a derivation restricts xs:anySimpleType itself, which no atomic type may name as its base (Structures 3.14.1,
    cos-st-restricts.1.1): a simpleType restriction of it, or a simpleContent restriction of a type whose content an
-   extension of it gives. A restriction of a schema type that restricts xs:anySimpleType is refused at that type. */
+   extension of it gives. A restriction of a schema type that restricts xs:anySimpleType is refused at that type. A
+   list or union folds to xs:string, so a chain that ends in one never reads as xs:anySimpleType. */
 static int xsd_restricts_any_simple_type(th_schema *schema, const xfacet_entry *entry) {
-    if (entry->facets.base_id != DT_ANY_SIMPLE_TYPE || entry->root != NULL || entry->inner != NULL) {
+    if (entry->facets.base_id != DT_ANY_SIMPLE_TYPE || entry->inner != NULL) {
         return 0;
     }
     if (!is_schema_el(schema, entry->node, XSD_NS, "simpleType") &&
@@ -9630,7 +9669,10 @@ static int xsd_check_restrictions(th_schema *schema) {
         if (base == NULL) {
             continue;
         }
-        const unsigned kept = base->fixed & stated;
+        unsigned kept = base->fixed & stated;
+        if (kept != 0 && xsd_in_annotation(schema, entry->node)) {
+            kept = 0;
+        }
         for (int facet = 0; kept != 0 && facet < (int)(sizeof(FACET_FIX_NAMES) / sizeof(FACET_FIX_NAMES[0])); facet++) {
             if ((kept >> facet & 1) && !xsd_facet_same(entry->facets.base_id, &entry->facets, base, facet)) {
                 char subject[256];
