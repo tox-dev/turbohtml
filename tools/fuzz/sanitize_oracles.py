@@ -259,7 +259,7 @@ def _clone_budget_explains(tree: Node, policy: Policy, reparsed: str, bar: str) 
     # Each pass drops the attributes of the element whose attribute line the dumps first part at, so a copy written
     # with only some of its attributes, or with altered ones, still parts the dumps on the next pass.
     lines = reparsed.split("\n")
-    bare: frozenset[int] = frozenset()
+    bare: frozenset[Element] = frozenset()
     while True:
         owners: list[Element | None] = []
         dumped = [
@@ -279,10 +279,10 @@ def _clone_budget_explains(tree: Node, policy: Policy, reparsed: str, bar: str) 
         )
         if owner is None or owner.namespace is not Namespace.HTML or owner.tag not in _FORMATTING:
             return False
-        bare |= {id(owner)}
+        bare |= {owner}
 
 
-def _clone_budget_refuses(tree: Node, policy: Policy, bare: frozenset[int]) -> bool:
+def _clone_budget_refuses(tree: Node, policy: Policy, bare: frozenset[Element]) -> bool:
     # Whether serialize/internal.h ser_open_clone_refused could refuse the attributes of every element in ``bare``.
     #
     # It writes the first copy of a value set in full, and a later one when the attributes cost no more than the
@@ -302,7 +302,7 @@ def _clone_budget_refuses(tree: Node, policy: Policy, bare: frozenset[int]) -> b
             attrs = tuple((name, _attr_text(value)) for name, value in node.attrs.items())
             value_set = (node.namespace.value, node.tag, attrs)
             written += len("<") + len(node.tag)
-            if id(node) in bare:
+            if node in bare:
                 cost = sum(len(name.encode()) + len(value) for name, value in attrs)
                 if value_set not in value_sets or cost <= allowance + written - 2 * copied:
                     return False
@@ -340,10 +340,11 @@ def _normalized_dump(tree: Node, policy: Policy) -> str:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class _DumpLayout:
-    # How _dump_turbohtml writes: the bar each node line opens with, the ids of the elements it dumps without their
-    # attributes, and the list that gets, per line, the element an attribute line belongs to or None.
+    # How _dump_turbohtml writes: the bar each node line opens with, the elements it dumps without their attributes,
+    # and the list that gets, per line, the element an attribute line belongs to or None. Elements are matched by node
+    # equality, as a free-threaded build hands out a new wrapper, with a new id, each time a node is reached.
     bar: str = "| "
-    bare: frozenset[int] = frozenset()
+    bare: frozenset[Element] = frozenset()
     owners: list[Element | None] | None = None
 
 
@@ -391,7 +392,7 @@ def _dump_turbohtml(
 
 
 def _dump_attributes(out: list[str], element: Element, pad: str, layout: _DumpLayout, *, foreign: bool) -> None:
-    if id(element) not in layout.bare:
+    if element not in layout.bare:
         for line in sorted(
             f'{pad}  {_attr_name(name, foreign=foreign)}="{_attr_text(value)}"' for name, value in element.attrs.items()
         ):
