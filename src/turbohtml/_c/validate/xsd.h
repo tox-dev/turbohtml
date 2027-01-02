@@ -7943,7 +7943,10 @@ static int xsd_upa_reach(th_schema *schema, xupa_state *state, int several) {
     xupa_search *search = &state->search;
     const xupa_pick *picks = search->picks;
     const Py_ssize_t count = search->pick_count;
-    qsort(search->picks, (size_t)count, sizeof(xupa_pick), xsd_upa_pick_order);
+    /* the picks stay unallocated until the first one, and qsort takes no null array even when empty */
+    if (count > 1) {
+        qsort(search->picks, (size_t)count, sizeof(xupa_pick), xsd_upa_pick_order);
+    }
     xsd_upa_spend(state, count);
     if (several) {
         /* the picks paid for the check, which stays within the state they hold */
