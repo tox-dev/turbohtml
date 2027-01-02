@@ -875,6 +875,8 @@ def test_markdown_oracle_keeps_text_before_what_draws_nothing() -> None:
         pytest.param("<table><td><h1><table><td>a<br>b</table></table>", id="break-in-a-heading-table-in-a-cell"),
         pytest.param("<table><td><ul><li><h2>a<br>b</ul></table>", id="heading-break-in-a-list-a-cell-writes-as-html"),
         pytest.param("<a href=~><table><td><ul><li><h2><br>y</table></a>", id="heading-break-in-a-table-in-link-text"),
+        pytest.param("<h1><p>z <a href=~><p>x", id="space-before-an-empty-link-in-a-heading-block"),
+        pytest.param("<h1><table><td>y<div><a href=~></table>x", id="space-before-an-empty-link-in-a-heading-table"),
     ],
 )
 def test_markdown_oracle_keeps_a_block_break_on_a_flattened_line(source: str) -> None:

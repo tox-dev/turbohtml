@@ -365,15 +365,16 @@ def _text(text: str, *, preserve: bool) -> tuple[_Meaning, ...]:
 
 
 def _inner_line(element: _TreeNode, line: _Line) -> _Line:
-    # link text and a table cell put their blocks on one line (CommonMark 6.3, GFM 4.10), where a block's last break
-    # still ends a line that more of the line follows, so a block there leaves its breaks to the line's end; a cell
-    # writes a list or table as HTML, which keeps the blocks in it, cells and links included, as they are; a table in
-    # link text flattens into it, cells and all
+    # link text, a heading and a table cell put their blocks on one line (CommonMark 6.3, 4.2, GFM 4.10), where a
+    # block's last break or space still ends a line that more of the line follows, so a block there leaves its breaks
+    # and spaces to the line's end; a cell writes a list or table as HTML, which keeps the blocks in it, cells and
+    # links included, as they are; a table in link text flattens into it, cells and all
     if line == "html" or (line == "cell" and element.tag in {"ul", "ol", "table"}):
         return "html"
     if element.tag in {"td", "th"} and line != "link":
         return "cell"
-    return "link" if element.tag == "a" and "href" in element.attrib else line
+    flat: Final[bool] = (element.tag == "a" and "href" in element.attrib) or (element.tag in _HEADINGS and not line)
+    return "link" if flat else line
 
 
 def _element(element: _TreeNode, parent: str, *, preserve: bool, line: _Line) -> tuple[_Meaning, ...]:
@@ -438,8 +439,11 @@ def _record(tag: str, element: _TreeNode, children: tuple[_Meaning, ...], *, lin
         # a heading is one line of inline content (CommonMark 4.2), so its blocks and breaks flatten onto it as spaces;
         # a table cell holds inline content too (GFM 4.10), but a raw <br> keeps its break there, unless only blocks
         # that draw nothing follow it, which leaves it ending the cell; a cell writes a list or table as HTML, which
-        # keeps the breaks no heading inside it holds
-        children = _block_end(_line(children, inline=False, breaks=tag == "td", join=tag != "td", html=line == "cell"))
+        # keeps the breaks no heading inside it holds; one flattened into a line ends no line of its own
+        flat: Final[tuple[_Meaning, ...]] = _line(
+            children, inline=False, breaks=tag == "td", join=tag != "td", html=line == "cell"
+        )
+        children = flat if line == "link" else _block_end(flat)
     return (_Meaning(tag, _attributes(tag, element.attrib), children),)
 
 
