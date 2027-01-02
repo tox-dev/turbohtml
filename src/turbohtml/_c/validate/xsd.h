@@ -8927,7 +8927,10 @@ static int xsd_check_restrictions(th_schema *schema) {
         if (base == NULL) {
             continue;
         }
-        const unsigned kept = base->fixed & stated;
+        unsigned kept = base->fixed & stated;
+        if (kept != 0 && xsd_in_annotation(schema, entry->node)) {
+            kept = 0;
+        }
         for (int facet = 0; kept != 0 && facet < (int)(sizeof(FACET_FIX_NAMES) / sizeof(FACET_FIX_NAMES[0])); facet++) {
             if ((kept >> facet & 1) && !xsd_facet_same(entry->facets.base_id, &entry->facets, base, facet)) {
                 char subject[256];

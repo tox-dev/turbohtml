@@ -13444,6 +13444,12 @@ def test_fixed_value_of_an_untyped_element_read_by_xsi_type(
             "</xs:extension></xs:complexContent></xs:complexType>",
             id="complex-content-extension-holding-a-facet",
         ),
+        pytest.param(
+            '<xs:element name="z"><xs:simpleType><xs:restriction><xs:simpleType><xs:restriction base="xs:int">'
+            '<xs:maxInclusive value="5" fixed="true"/></xs:restriction></xs:simpleType><xs:maxInclusive value="4"/>'
+            "</xs:restriction></xs:simpleType></xs:element>",
+            id="bound-its-inline-base-fixes",
+        ),
     ],
 )
 def test_schema_checks_skip_annotation_content(content: str, holder: str) -> None:
