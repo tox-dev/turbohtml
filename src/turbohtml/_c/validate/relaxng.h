@@ -1148,6 +1148,88 @@ static unsigned rng_xsd_params(int id) {
     }
 }
 
+/* Pairs of facets, as FACET_FIX_NAMES indices, that one derivation step may not state together (XSD 1.0 part 2
+   "length and minLength or maxLength", "maxInclusive and maxExclusive", "minInclusive and minExclusive"). */
+static const unsigned char RNG_FACETS_APART[][2] = {{0, 2}, {5, 7}, {4, 6}};
+
+/* Pairs of facets whose first must stay below the second, or at most equal it when the third entry is 0 (XSD 1.0 part 2
+   "minLength <= maxLength", "minInclusive <= maxInclusive", "minExclusive <= maxExclusive", "minExclusive <
+   maxInclusive", "minInclusive < maxExclusive", "fractionDigits less than or equal to totalDigits"). */
+static const unsigned char RNG_FACET_ORDER[][3] = {{1, 2, 0}, {4, 5, 0}, {6, 7, 0}, {6, 5, 1}, {4, 7, 1}, {9, 8, 0}};
+
+static int rng_count_cmp(Py_ssize_t left, Py_ssize_t right) {
+    return (left > right) - (left < right);
+}
+
+/* How the facet of FACET_FIX_NAMES index `low` stands to the one of index `high` in `own`: -1, 0, 1, or 2 for bounds
+   the datatype's order does not place. */
+static int rng_facet_cmp(int id, const facetset *own, int low, int high) {
+    switch (low) {
+    case 1:
+        return rng_count_cmp(own->limits->min_length, own->limits->max_length);
+    case 9:
+        return rng_count_cmp(own->limits->fraction_digits, own->limits->total_digits);
+    default:
+        return facet_bound_cmp(id, own, low - 4, own, high - 4);
+    }
+}
+
+/* XSD 1.0 part 2 section 4.3's constraints on facets, for the one restriction of the built-in datatype `id` the
+   parameters of a <data> element make (Guidelines section 2). The built-in type's own facets are those an integer type
+   has, its bounds and the fractionDigits of 0 that Datatypes 3.3.13 fixes, and the minLength of 1 a list type has
+   (3.3.2, 3.3.10, 3.3.12). `stated` holds the FACET_FIX_ bits of `own`. Returns 0, or -1 with ValueError set. */
+static int rng_check_facets(int id, const facetset *own, unsigned stated) {
+    facetset base;
+    facet_range base_ranges[RANGE_COUNT];
+    facet_limits base_limits = {0};
+    Py_UCS4 base_text[2][24];
+    xsd_builtin_bounds(id, &base, base_ranges, base_text);
+    base.limits = &base_limits;
+    base.has_fraction_digits = id >= DT_INTEGER && id <= DT_UNSIGNED_BYTE;
+    base.has_min_length = dt_is_list(id);
+    base_limits.min_length = 1;
+    if (base.has_fraction_digits && (stated & FACET_FIX_FRACTION_DIGITS) && own->limits->fraction_digits != 0) {
+        PyErr_SetString(PyExc_ValueError,
+                        "RELAX NG <data> parameter 'fractionDigits' changes the value its datatype fixes");
+        return -1;
+    }
+    /* clause 1.2 of "length and minLength or maxLength": a minLength beside a length must be one that a type it
+       restricts states without a length, and only a list type has a minLength of its own; a length below that minLength
+       xsd_widened_facet refuses */
+    if ((stated & FACET_FIX_LENGTH) && (stated & FACET_FIX_MIN_LENGTH) &&
+        !(base.has_min_length && own->limits->min_length == base_limits.min_length)) {
+        PyErr_SetString(PyExc_ValueError, "RELAX NG <data> parameters 'length' and 'minLength' cannot both be given");
+        return -1;
+    }
+    for (size_t pair = 0; pair < sizeof(RNG_FACETS_APART) / sizeof(RNG_FACETS_APART[0]); pair++) {
+        const unsigned char *names = RNG_FACETS_APART[pair];
+        if ((stated >> names[0] & 1) && (stated >> names[1] & 1)) {
+            PyErr_Format(PyExc_ValueError, "RELAX NG <data> parameters '%s' and '%s' cannot both be given",
+                         FACET_FIX_NAMES[names[0]], FACET_FIX_NAMES[names[1]]);
+            return -1;
+        }
+    }
+    for (size_t pair = 0; pair < sizeof(RNG_FACET_ORDER) / sizeof(RNG_FACET_ORDER[0]); pair++) {
+        const unsigned char *rule = RNG_FACET_ORDER[pair];
+        if (!(stated >> rule[0] & 1) || !(stated >> rule[1] & 1)) {
+            continue;
+        }
+        const int order = rng_facet_cmp(id, own, rule[0], rule[1]);
+        if (order == 1 || (order == 0 && rule[2])) {
+            PyErr_Format(PyExc_ValueError, "RELAX NG <data> parameters '%s' and '%s' contradict each other",
+                         FACET_FIX_NAMES[rule[0]], FACET_FIX_NAMES[rule[1]]);
+            return -1;
+        }
+    }
+    const int widened = xsd_widened_facet(own, own, &base);
+    if (widened >= 0) {
+        PyErr_Format(PyExc_ValueError, "RELAX NG <data> parameter '%s' goes outside the values of its datatype",
+                     FACET_FIX_NAMES[widened]);
+        return -1;
+    }
+    return 0;
+}
+
 /* RELAX NG 4.16: a <data> element's parameter list must be one its datatype allows (section 6.2.8). The built-in
    library's string and token allow none (6.2.9). The XSD library allows any number of patterns and each other facet
    rng_xsd_params gives the datatype once, with a value of the type XSD 1.0 part 2 section 4.3 gives that facet: a
@@ -1157,6 +1239,9 @@ static unsigned rng_xsd_params(int id) {
 static int rng_check_params(th_schema *schema, th_node *data, int xsd_library, int id) {
     const unsigned allowed = xsd_library ? rng_xsd_params(id) : 0;
     unsigned seen = 0;
+    facetset own; /* the facets the parameters state, set up at the first of them */
+    facet_range ranges[RANGE_COUNT];
+    facet_limits limits;
     for (th_node *child = data->first_child; child != NULL; child = child->next_sibling) {
         if (!rng_local_is(child, "param")) {
             continue;
@@ -1201,8 +1286,18 @@ static int rng_check_params(th_schema *schema, th_node *data, int xsd_library, i
                          name_utf8(value, value_len, value_text, sizeof(value_text)));
             return -1;
         }
+        if (seen == facet) {
+            facetset_init(&own, id);
+            own.ranges = ranges;
+            own.limits = &limits;
+        }
+        facet_add(schema, &own, name, name_len, value, value_len);
     }
-    return 0;
+    if (seen == 0) {
+        return 0;
+    }
+    facet_parse_ranges(&own);
+    return rng_check_facets(id, &own, seen);
 }
 
 /* RELAX NG 4.16: "the type attribute must identify a datatype within the datatype library identified by the value of

@@ -6052,6 +6052,133 @@ def test_type_the_xsd_library_does_not_hold(place: str, element: str, body: str)
         RelaxNG(place.format(ns=_RELAXNG_NS, lib=_DT, body=body))
 
 
+def _params(**values: str) -> str:
+    return "".join(f'<param name="{name}">{value}</param>' for name, value in values.items())
+
+
+@pytest.mark.parametrize(
+    ("datatype", "params", "message"),
+    [
+        pytest.param(
+            "integer",
+            _params(fractionDigits="2"),
+            "parameter 'fractionDigits' changes the value its datatype fixes",
+            id="fixed-fraction-digits",
+        ),
+        pytest.param(
+            "string",
+            _params(length="3", minLength="1"),
+            "parameters 'length' and 'minLength' cannot both",
+            id="length-min",
+        ),
+        pytest.param(
+            "string",
+            _params(length="3", maxLength="5"),
+            "parameters 'length' and 'maxLength' cannot both",
+            id="length-max",
+        ),
+        pytest.param(
+            "NMTOKENS",
+            _params(length="3", minLength="2"),
+            "parameters 'length' and 'minLength' cannot both",
+            id="list-length-new-min",
+        ),
+        pytest.param(
+            "int",
+            _params(maxInclusive="9", maxExclusive="8"),
+            "parameters 'maxInclusive' and 'maxExclusive' cannot both",
+            id="max-both",
+        ),
+        pytest.param(
+            "int",
+            _params(minInclusive="1", minExclusive="0"),
+            "parameters 'minInclusive' and 'minExclusive' cannot both",
+            id="min-both",
+        ),
+        pytest.param(
+            "string",
+            _params(minLength="5", maxLength="3"),
+            "parameters 'minLength' and 'maxLength' contradict",
+            id="min-over-max-length",
+        ),
+        pytest.param(
+            "date",
+            _params(minInclusive="2020-02-01", maxInclusive="2020-01-01"),
+            "parameters 'minInclusive' and 'maxInclusive' contradict",
+            id="inclusive-order",
+        ),
+        pytest.param(
+            "float",
+            _params(minExclusive="6", maxExclusive="5"),
+            "parameters 'minExclusive' and 'maxExclusive' contradict",
+            id="exclusive-order",
+        ),
+        pytest.param(
+            "decimal",
+            _params(minExclusive="5", maxInclusive="5.0"),
+            "parameters 'minExclusive' and 'maxInclusive' contradict",
+            id="exclusive-at-inclusive",
+        ),
+        pytest.param(
+            "double",
+            _params(minInclusive="5", maxExclusive="5"),
+            "parameters 'minInclusive' and 'maxExclusive' contradict",
+            id="inclusive-at-exclusive",
+        ),
+        pytest.param(
+            "decimal",
+            _params(totalDigits="2", fractionDigits="3"),
+            "parameters 'fractionDigits' and 'totalDigits' contradict",
+            id="fraction-over-total",
+        ),
+        pytest.param(
+            "byte", _params(minExclusive="127"), "parameter 'minExclusive' goes outside the values", id="above-byte"
+        ),
+        pytest.param(
+            "unsignedByte",
+            _params(maxExclusive="0"),
+            "parameter 'maxExclusive' goes outside the values",
+            id="below-unsigned-byte",
+        ),
+        pytest.param(
+            "NMTOKENS", _params(minLength="0"), "parameter 'minLength' goes outside the values", id="list-min"
+        ),
+        pytest.param("NMTOKENS", _params(length="0"), "parameter 'length' goes outside the values", id="list-length"),
+        pytest.param("IDREFS", _params(maxLength="0"), "parameter 'maxLength' goes outside the values", id="list-max"),
+    ],
+)
+def test_data_params_the_facet_constraints_refuse(datatype: str, params: str, message: str) -> None:
+    schema = wrap(f'<data type="{datatype}">{params}</data>', attrs=f'datatypeLibrary="{_DT}"')
+    with pytest.raises(ValueError, match=rf"^RELAX NG <data> {escape(message)}"):
+        RelaxNG(schema)
+
+
+@pytest.mark.parametrize(
+    ("datatype", "params", "text", "expected"),
+    [
+        pytest.param("byte", _params(fractionDigits="0"), "5", True, id="fixed-fraction-digits-kept"),
+        pytest.param("NMTOKENS", _params(length="2", minLength="1"), "a b", True, id="list-length-inherited-min"),
+        pytest.param("NMTOKENS", _params(minLength="1", maxLength="1"), "a b", False, id="list-one-item"),
+        pytest.param("string", _params(minLength="3", maxLength="3"), "abc", True, id="equal-lengths"),
+        pytest.param("int", _params(minInclusive="1", maxInclusive="1"), "1", True, id="equal-inclusive"),
+        pytest.param("float", _params(minExclusive="5", maxExclusive="5"), "5", False, id="equal-exclusive"),
+        pytest.param("decimal", _params(totalDigits="3", fractionDigits="3"), "0.125", True, id="equal-digits"),
+        pytest.param("byte", _params(minExclusive="126"), "127", True, id="inside-byte"),
+        pytest.param(
+            "dateTime",
+            _params(minInclusive="2020-01-01T05:00:00Z", maxInclusive="2020-01-01T00:00:00"),
+            "2020-01-01T03:00:00Z",
+            False,
+            id="bounds-the-order-does-not-place",
+        ),
+        pytest.param("int", _params(minExclusive="1", maxInclusive="9"), "9", True, id="exclusive-below-inclusive"),
+    ],
+)
+def test_data_params_the_facet_constraints_allow(datatype: str, params: str, text: str, *, expected: bool) -> None:
+    schema = wrap(f'<data type="{datatype}">{params}</data>', attrs=f'datatypeLibrary="{_DT}"')
+    assert check(schema, f"<doc>{text}</doc>").valid is expected
+
+
 @pytest.mark.parametrize(
     ("element", "body"),
     [
